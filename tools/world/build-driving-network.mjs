@@ -14,8 +14,11 @@ import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 const ctx = loadPipelineContext(routeIdFromArgv());
 const cfg = ctx.worldConfig;
 const PATCHES_ROADS = ctx.patches.roads;
+const PATCHES_INTERSECTIONS = ctx.patches.intersections ?? {};
 const PATCHES_STRUCTURES = ctx.patches.structures;
 const PATCHES_TURNAROUNDS = ctx.patches.terminusTurnarounds;
+const TURN_RESTRICTIONS = PATCHES_INTERSECTIONS.TURN_RESTRICTIONS ?? [];
+const TURN_LANE_EXCEPTIONS = PATCHES_INTERSECTIONS.TURN_LANE_EXCEPTIONS ?? [];
 const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.routeFile));
 const transportFile = path.resolve(valueAfter("--transportation") ?? ctx.resolveRoot(cfg.output.plateauTransportation));
 const terrainFile = path.resolve(valueAfter("--terrain") ?? ctx.resolveRoot(cfg.output.plateauTerrain));
@@ -2044,6 +2047,17 @@ function buildTrafficGraph() {
         if (!(length > 2)) continue;
         const maxJump = graphMaxHeadingJump(samples);
         const id = `way-${road.id}-${segmentIndex}-${direction > 0 ? "f" : "r"}-lane-${lane}`;
+        const rawTurnLanes = directions.length === 1
+          ? tags["turn:lanes"]
+          : (direction > 0 ? tags["turn:lanes:forward"] : tags["turn:lanes:backward"]);
+        let turnTokens = null;
+        if (rawTurnLanes) {
+          const parsed = String(rawTurnLanes).split("|").map((part) => part.split(";").map((t) => t.trim()).filter(Boolean));
+          if (parsed.length === laneCount) {
+            const osmIdx = (laneCount - 1) - lane;
+            turnTokens = parsed[osmIdx] ?? null;
+          }
+        }
         const edge = {
           id,
           wayId: road.id,
@@ -2059,6 +2073,7 @@ function buildTrafficGraph() {
           sourceToNode: direction > 0 ? effEndNodeId : effStartNodeId,
           segmentIndex,
           routeAligned: laneResult.aligned,
+          turnTokens,
           points: samples,
           length: +length.toFixed(3),
           physicsSafe: maxJump < Math.PI / 4,
@@ -2230,15 +2245,70 @@ function buildTrafficGraph() {
       const isLeft = delta > Math.PI / 5 && delta < Math.PI * 0.8;
       const isRight = delta < -Math.PI / 5 && delta > -Math.PI * 0.8;
       const isTurn = isRight || isLeft;
-      // Keep one deterministic target lane per road movement.  Source lanes
-      // remain unrestricted because this model has no pre-junction lane
-      // changing; restricting them would strand agents at intersections.
-      const targetLane = isLeft
-        ? outgoing.laneCount - 1
-        : isRight
-          ? 0
-          : Math.min(incoming.lane, outgoing.laneCount - 1);
-      if (outgoing.lane !== targetLane) continue;
+      const turnDirection = isRight ? "right" : isLeft ? "left" : "straight";
+      const viaNodeId = String(node.id).startsWith("osm:") ? Number(String(node.id).slice(4)) : null;
+
+      let blockedByRestriction = false;
+      for (const r of TURN_RESTRICTIONS) {
+        if (Number(r.fromWayId) !== Number(incoming.wayId)) continue;
+        if (r.viaNodeId != null && Number(r.viaNodeId) !== viaNodeId) continue;
+        const toMatches = r.toWayId == null || Number(r.toWayId) === Number(outgoing.wayId);
+        const rule = r.restriction;
+        if (rule === "no_right_turn" && isRight && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_left_turn" && isLeft && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_straight_on" && !isTurn && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_u_turn" && toMatches && incoming.wayId === outgoing.wayId) { blockedByRestriction = true; break; }
+        if (rule === "only_left_turn" && (!isLeft || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+        if (rule === "only_right_turn" && (!isRight || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+        if (rule === "only_straight_on" && (isTurn || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+      }
+      if (blockedByRestriction) continue;
+
+      // Enforce Japanese Road Traffic Act turn-lane rules (leftmost lane -> left turn,
+      // rightmost lane -> right turn), unless overridden by OSM turn:lanes or
+      // an explicit intersection multi-lane turn exception.
+      const fromLeft = (incoming.laneCount - 1) - incoming.lane;
+      const matchedEx = TURN_LANE_EXCEPTIONS.find((ex) =>
+        Number(ex.fromWayId) === Number(incoming.wayId)
+        && (ex.viaNodeId == null || Number(ex.viaNodeId) === viaNodeId)
+        && (ex.toWayId == null || Number(ex.toWayId) === Number(outgoing.wayId))
+        && ex.turnDirection === turnDirection,
+      ) ?? null;
+
+      let laneAllowed = true;
+      let targetLane;
+      if (matchedEx) {
+        if (turnDirection === "right") {
+          laneAllowed = (matchedEx.allowedLanesFromRight ?? [0]).includes(incoming.lane);
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        } else if (turnDirection === "left") {
+          laneAllowed = (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft);
+          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+        } else {
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        }
+      } else if (incoming.turnTokens?.length) {
+        const tokens = incoming.turnTokens;
+        if (isLeft) {
+          laneAllowed = tokens.some((tk) => tk === "left" || tk === "slight_left" || tk === "sharp_left");
+          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+        } else if (isRight) {
+          laneAllowed = tokens.some((tk) => tk === "right" || tk === "slight_right" || tk === "sharp_right");
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        } else {
+          laneAllowed = tokens.some((tk) => tk === "through" || tk === "none" || tk === "");
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        }
+      } else if (isLeft) {
+        laneAllowed = incoming.lane === incoming.laneCount - 1;
+        targetLane = outgoing.laneCount - 1;
+      } else if (isRight) {
+        laneAllowed = incoming.lane === 0;
+        targetLane = 0;
+      } else {
+        targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+      }
+      if (!laneAllowed || outgoing.lane !== targetLane) continue;
       const a = incoming.points.at(-1), b = outgoing.points[0];
       const inVector = [Math.sin(inHeading), Math.cos(inHeading)];
       const outVector = [Math.sin(outHeading), Math.cos(outHeading)];
@@ -2312,6 +2382,7 @@ function buildTrafficGraph() {
       });
     }
   }
+  for (const edge of edges) delete edge.turnTokens;
   return { version: 3, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
 }
 

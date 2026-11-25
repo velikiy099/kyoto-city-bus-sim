@@ -171,6 +171,8 @@ const tessellateConnector = (points, divisions = 24) => {
   }
   return result;
 };
+const TURN_RESTRICTIONS = ctx.patches.intersections?.TURN_RESTRICTIONS ?? [];
+const TURN_LANE_EXCEPTIONS = ctx.patches.intersections?.TURN_LANE_EXCEPTIONS ?? [];
 let zeroLengthConnectors = 0;
 for (const connector of network.trafficGraph.connectors) {
   const incoming = graphEdgeById.get(connector.from);
@@ -194,11 +196,45 @@ for (const connector of network.trafficGraph.connectors) {
   assert(connector.turnDirection === expectedDirection, `Turn direction disagrees with geometry: ${connector.id}`);
   assert(connector.right === (expectedDirection === "right"), `Right-turn flag disagrees with geometry: ${connector.id}`);
   assert(connector.turn === (expectedDirection !== "straight"), `Turn flag disagrees with geometry: ${connector.id}`);
-  const expectedLane = expectedDirection === "left"
-    ? outgoing.laneCount - 1
-    : expectedDirection === "right"
-      ? 0
-      : Math.min(incoming.lane, outgoing.laneCount - 1);
+
+  const viaNodeId = String(connector.node).startsWith("osm:") ? Number(String(connector.node).slice(4)) : null;
+  for (const r of TURN_RESTRICTIONS) {
+    if (Number(r.fromWayId) !== Number(incoming.wayId)) continue;
+    if (r.viaNodeId != null && Number(r.viaNodeId) !== viaNodeId) continue;
+    const toMatches = r.toWayId == null || Number(r.toWayId) === Number(outgoing.wayId);
+    if (r.restriction === "no_right_turn" && expectedDirection === "right" && toMatches) {
+      throw new Error(`Connector violates no_right_turn restriction (${r.id}): ${connector.id}`);
+    }
+    if (r.restriction === "no_left_turn" && expectedDirection === "left" && toMatches) {
+      throw new Error(`Connector violates no_left_turn restriction (${r.id}): ${connector.id}`);
+    }
+    if (r.restriction === "no_straight_on" && expectedDirection === "straight" && toMatches) {
+      throw new Error(`Connector violates no_straight_on restriction (${r.id}): ${connector.id}`);
+    }
+    if (r.restriction === "only_left_turn" && (expectedDirection !== "left" || Number(outgoing.wayId) !== Number(r.toWayId))) {
+      throw new Error(`Connector violates only_left_turn restriction (${r.id}): ${connector.id}`);
+    }
+  }
+
+  const fromLeft = (incoming.laneCount - 1) - incoming.lane;
+  const matchedEx = TURN_LANE_EXCEPTIONS.find((ex) =>
+    Number(ex.fromWayId) === Number(incoming.wayId)
+    && (ex.viaNodeId == null || Number(ex.viaNodeId) === viaNodeId)
+    && (ex.toWayId == null || Number(ex.toWayId) === Number(outgoing.wayId))
+    && ex.turnDirection === expectedDirection,
+  ) ?? null;
+  let expectedLane;
+  if (expectedDirection === "left") {
+    const allowed = matchedEx ? (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft) : incoming.lane === incoming.laneCount - 1;
+    assert(allowed, `Left turn from non-leftmost lane violates Road Traffic Act: ${connector.id} (lane=${incoming.lane}/${incoming.laneCount})`);
+    expectedLane = matchedEx ? Math.max(0, (outgoing.laneCount - 1) - fromLeft) : outgoing.laneCount - 1;
+  } else if (expectedDirection === "right") {
+    const allowed = matchedEx ? (matchedEx.allowedLanesFromRight ?? [0]).includes(incoming.lane) : incoming.lane === 0;
+    assert(allowed, `Right turn from non-rightmost lane violates Road Traffic Act: ${connector.id} (lane=${incoming.lane}/${incoming.laneCount})`);
+    expectedLane = matchedEx ? Math.min(incoming.lane, outgoing.laneCount - 1) : 0;
+  } else {
+    expectedLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+  }
   assert(outgoing.lane === expectedLane, `Connector changes to an incompatible lane: ${connector.id}`);
 
   const chord = Math.hypot(b[0] - a[0], b[2] - a[2]);

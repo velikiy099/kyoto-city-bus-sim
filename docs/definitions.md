@@ -34,7 +34,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 京都市全域で共有可能なOSM補正カタログ。`tools/lib/corridor-filter.mjs` により生成対象路線のコリドー内(または構成交差道路/終点名一致)の項目だけが自動適用されます。
 
 - `roads.json`: 構内除外way、本線外一方通行(`EXTRA_ROADS[]`)、一方通行コリドー補正(`ONEWAY_CORRIDOR_PATCHES[]`)、way車線オーバーライド(`WAY_LANE_OVERRIDES`)、区間範囲オーバーライド(`SECTION_RANGE_OVERRIDES`)、橋一体歩道way・重複歩道橋除外・追加横断歩道(`EXTRA_CROSSWALKS[]`)
-- `intersections.json`: 交差道路実勢オーバーライド(`INTERSECTION_OVERRIDES`)、右左折アンカー補正(`TURN_OVERRIDES`)、道なりカーブ降格アンカー(`FORCE_PLAIN_CURVE_ANCHORS`)
+- `intersections.json`: 交差道路実勢オーバーライド(`INTERSECTION_OVERRIDES`)、右左折アンカー補正(`TURN_OVERRIDES`)、道なりカーブ降格アンカー(`FORCE_PLAIN_CURVE_ANCHORS`)、通行規制(`TURN_RESTRICTIONS`)、複数車線右左折例外(`TURN_LANE_EXCEPTIONS`)
 - `structures.json`: 交通網コンパイル既定値(`DRIVING_NETWORK_DEFAULTS`)、河川リレーション(`RIVER_RELATIONS[]`)、橋梁(`BRIDGES[]`)、跨線橋(`OVERPASSES[]`)、高速高架交差(`HIGHWAY_CROSSINGS[]`)、鉄道分類・無名水面命名設定
 - `terminus-turnarounds.json`: 終点転回場(`TERMINUS_TURNAROUNDS[]`)。終点名および経路コリドー一致時のみコンパイル
 

@@ -85,5 +85,50 @@
   ],
   "FORCE_PLAIN_CURVE_ANCHORS": [
     [34.95066, 135.74276]
+  ],
+  "TURN_RESTRICTIONS": [
+    {
+      "id": "osm-rel-10053013",
+      "restriction": "no_right_turn",
+      "fromWayId": 27029347,
+      "viaNodeId": 296270693,
+      "toWayId": 28358960,
+      "note": "京阪国道口(南側): 九条通り東行き→京阪国道南行き右折禁止 (OSM relation 10053013)"
+    },
+    {
+      "id": "osm-rel-10053012",
+      "restriction": "no_u_turn",
+      "fromWayId": 28358960,
+      "viaNodeId": 296270693,
+      "toWayId": 28358960,
+      "note": "京阪国道口(南側): 転回禁止 (OSM relation 10053012)"
+    },
+    {
+      "id": "osm-rel-7637807",
+      "restriction": "only_left_turn",
+      "fromWayId": 39381614,
+      "viaNodeId": 1321510198,
+      "toWayId": 531155904,
+      "note": "五条黒門: 黒門通→五条通西行き左折のみ (OSM relation 7637807)"
+    },
+    {
+      "id": "osm-rel-7637806",
+      "restriction": "only_left_turn",
+      "fromWayId": 48036443,
+      "viaNodeId": 610749284,
+      "toWayId": 531155898,
+      "note": "五条通側道→五条通東行き左折のみ (OSM relation 7637806)"
+    }
+  ],
+  "TURN_LANE_EXCEPTIONS": [
+    {
+      "id": "kujo-omiya-sb-double-right",
+      "fromWayId": 968070113,
+      "viaNodeId": 302760162,
+      "toWayId": 968070112,
+      "turnDirection": "right",
+      "allowedLanesFromRight": [0, 1],
+      "note": "九条大宮(東寺前T字路): 大宮通南行き3車線のうち右2車線(lane 0, 1)から九条通り西行き2車線へ並行右折"
+    }
   ]
 }
