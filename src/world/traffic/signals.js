@@ -129,6 +129,65 @@ export function buildSignals(group, path, options = {}) {
     : fallbackSignalPositions(path, stops, signalCfg.FALLBACK);
   /** 柱を立て、必要ならアームを渡し、灯器を付ける */
   let activeSignalElevation = 0;
+  function buildSignalGroupHeads(def) {
+    const heads = def.heads ?? [];
+    const poleHeights = new Map();
+    const poleBaseY = new Map();
+    const getPoleKey = (h) =>
+      h.poleId ? String(h.poleId) : `${Math.round(h.pole[0] * 4)},${Math.round(h.pole[1] * 4)}`;
+
+    for (const h of heads) {
+      const pk = getPoleKey(h);
+      const armY = Number.isFinite(h.armY) ? h.armY : 5.1;
+      poleHeights.set(pk, Math.max(poleHeights.get(pk) ?? 5.1, armY));
+      if (!poleBaseY.has(pk) && Number.isFinite(h.poleY)) poleBaseY.set(pk, h.poleY);
+    }
+
+    const placedPoles = new Map();
+    const placedArms = new Set();
+    const headList = [];
+    for (const h of heads) {
+      const pk = getPoleKey(h);
+      const baseY = poleBaseY.get(pk) ?? (Number.isFinite(h.poleY) ? h.poleY : activeSignalElevation);
+      if (!placedPoles.has(pk)) {
+        const maxArmY = poleHeights.get(pk) ?? 5.1;
+        const poleH = Math.max(5.4, maxArmY + 0.3);
+        const geo = Math.abs(poleH - 5.4) < 0.05
+          ? poleGeo
+          : new THREE.CylinderGeometry(0.09, 0.09, poleH, 6);
+        const pole = new THREE.Mesh(geo, mat(0x8a8f94));
+        pole.position.set(h.pole[0], baseY + poleH / 2, h.pole[1]);
+        group.add(pole);
+        placedPoles.set(pk, true);
+      }
+
+      const armY = Number.isFinite(h.armY) ? h.armY : 5.1;
+      const headY = Number.isFinite(h.headY) ? h.headY : armY - 0.25;
+      const span = Math.hypot(h.head[0] - h.pole[0], h.head[1] - h.pole[1]);
+      if (span >= 0.25 && h.arm !== 0 && h.arm !== false) {
+        const armKey = `${pk}:${Math.round(h.head[0] * 10)},${Math.round(h.head[1] * 10)},${Math.round(armY * 10)}`;
+        if (!placedArms.has(armKey)) {
+          placedArms.add(armKey);
+          const radius = span > 1.8 ? 0.06 : 0.045;
+          group.add(
+            makeCylinderBetween(
+              [h.pole[0], baseY + armY, h.pole[1]],
+              [h.head[0], baseY + armY, h.head[1]],
+              radius,
+              0x8a8f94,
+            ),
+          );
+        }
+      }
+
+      headList.push({
+        kind: h.kind,
+        lamps: makeHead(h.head[0], baseY + headY, h.head[1], h.face, !!h.hoods),
+      });
+    }
+    return headList;
+  }
+
   function buildHead(h) {
     const pole = new THREE.Mesh(poleGeo, mat(0x8a8f94));
     pole.position.set(h.pole[0], activeSignalElevation + 2.7, h.pole[1]);
@@ -153,9 +212,10 @@ export function buildSignals(group, path, options = {}) {
     const crossHeads = [];
 
     if (def.heads?.length) {
-      // 設置座標はビルド時に計算済み。ここでは置くだけ
-      for (const h of def.heads)
-        (h.kind === "cross" ? crossHeads : mainHeads).push(buildHead(h));
+      // 設置座標はビルド時に計算済み。共有柱・複数アームをまとめて配置
+      for (const built of buildSignalGroupHeads(def)) {
+        (built.kind === "cross" ? crossHeads : mainHeads).push(built.lamps);
+      }
     } else {
       // フォールバック(--fallback データ等で heads がない場合): ルート接線基準の簡易配置
       const [px, pz] = path.getPoint(s);

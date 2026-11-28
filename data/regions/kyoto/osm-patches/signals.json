@@ -1,0 +1,1576 @@
+{
+  "note": "京都市バスの主要交差点・信号機実地調査（Google Map / Street View 準拠）に基づく柱・アーム・灯器配置カタログ。",
+  "SIGNALS": [
+    {
+      "id": "sig-00-nijo-west",
+      "name": "二条駅西口",
+      "anchor": [35.011441, 135.740476],
+      "type": "T-junction",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 255, "armDir": "S", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 344, "armDir": 255, "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 75, "armDir": 344, "armLen": 4.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-01-senbon-oike",
+      "name": "千本御池",
+      "anchor": [35.012352, 135.742562],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW-senbon",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NW-oike",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetE": -5,
+          "heads": [
+            { "forDir": 250, "armDir": "S", "armLen": 4.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-senbon",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 4.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE-oike",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": 70, "armDir": "S", "armLen": 4.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SE-oike",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": 70, "armDir": "N", "armLen": 4.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-02-nijo-east",
+      "name": "二条駅東口",
+      "anchor": [35.011051, 135.742665],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-senbon",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-oike",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "W-island",
+          "corner": "W",
+          "placement": "island",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-03-senbon-sanjo",
+      "name": "千本三条",
+      "anchor": [35.008587, 135.742720],
+      "type": "5-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-senbon",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-sanjo",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 145, "armDir": "W", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "Koin-SW",
+          "corner": "SSE",
+          "placement": "corner",
+          "offsetE": 4,
+          "offsetS": 8,
+          "heads": [
+            { "forDir": 315, "armDir": "NE", "armLen": 3.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-04-koin-bojo",
+      "name": "後院坊城",
+      "anchor": [35.007341, 135.744336],
+      "type": "5-way",
+      "poles": [
+        {
+          "id": "SW-nw",
+          "corner": "W",
+          "latLon": [35.007398, 135.744219],
+          "placement": "corner",
+          "heads": [
+            { "forDir": 133, "armDir": "NE", "armLen": 2.8, "kind": "main", "hoods": 1 },
+            { "forDir": 313, "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW-bojo",
+          "corner": "SW",
+          "latLon": [35.007272, 135.744274],
+          "placement": "corner",
+          "heads": [
+            { "forDir": 133, "armDir": "NE", "armLen": 2.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-bojo",
+          "corner": "NE",
+          "latLon": [35.007410, 135.744375],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 2.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "latLon": [35.007290, 135.744482],
+          "placement": "corner",
+          "heads": [
+            { "forDir": 313, "armDir": "SW", "armLen": 2.8, "kind": "main" },
+            { "forDir": 133, "backToBack": true, "kind": "main" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-05-koin-takoyakushi",
+      "name": "後院蛸薬師",
+      "anchor": [35.006075, 135.745983],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 312, "armDir": "NE", "armLen": 3.5, "kind": "main" },
+            { "forDir": "W", "armDir": "NW", "armLen": 1.8, "armY": 4.4, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "E-takoyakushi",
+          "corner": "E",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "NW", "armLen": 2.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE-ne",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetE": 4,
+          "heads": [
+            { "forDir": 132, "armDir": "SW", "armLen": 2.5, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-06-mibushako",
+      "name": "壬生車庫前",
+      "anchor": [35.005561, 135.746657],
+      "type": "T-junction",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 313, "armDir": "NE", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 313, "armDir": "SW", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 133, "armDir": "SW", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 43, "armDir": "NW", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-07-koin-nishikikoji",
+      "name": "後院錦小路",
+      "anchor": [35.004960, 135.747442],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 313, "armDir": "NE", "armLen": 3.5, "armY": 5.2, "kind": "main" },
+            { "forDir": "W", "armDir": "S", "armLen": 1.8, "armY": 4.2, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 1.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": 133, "armDir": "NE", "armLen": 3.0, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-08-shijo-omiya",
+      "name": "四条大宮",
+      "anchor": [35.003638, 135.748917],
+      "type": "5-way",
+      "poles": [
+        {
+          "id": "NE-shijo",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 4,
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE-omiya",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetS": -5,
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NNW-island",
+          "corner": "NNW",
+          "placement": "island",
+          "heads": [
+            { "forDir": 135, "armDir": "SW", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "WNW-wedge",
+          "corner": "WNW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main" },
+            { "forDir": "E", "armDir": "N", "armLen": 4.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-09-omiya-bukkoji",
+      "name": "大宮仏光寺",
+      "anchor": [35.001251, 135.749103],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "E", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-10-omiya-takatsuji",
+      "name": "大宮高辻",
+      "anchor": [35.000138, 135.749168],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-11-omiya-matsubara",
+      "name": "大宮松原",
+      "anchor": [34.998773, 135.749208],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-12-gojo-omiya",
+      "name": "五条大宮",
+      "anchor": [34.996340, 135.749190],
+      "useAnchorCenter": true,
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW-omiya",
+          "corner": "NW",
+          "latLon": [34.996528, 135.749092],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 5.2, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NW-gojo",
+          "corner": "NW",
+          "latLon": [34.996537, 135.749030],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.8, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE-gojo",
+          "corner": "NE",
+          "latLon": [34.996537, 135.749345],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.2, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "E-median",
+          "corner": "E",
+          "placement": "median",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 2.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "W-median",
+          "corner": "W",
+          "placement": "median",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 2.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE-omiya",
+          "corner": "SE",
+          "latLon": [34.996178, 135.749285],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.8, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE-gojo",
+          "corner": "SE",
+          "latLon": [34.996178, 135.749355],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 3.8, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW-omiya",
+          "corner": "SW",
+          "latLon": [34.996178, 135.749092],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.2, "kind": "main" },
+            { "forDir": "W", "armDir": "N", "armLen": 2.0, "armY": 4.4, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-13-omiya-mid-crosswalk",
+      "name": "大宮通(五条〜花屋町間)",
+      "anchor": [34.994083, 135.749188],
+      "type": "crosswalk",
+      "poles": [
+        {
+          "id": "W-curb",
+          "corner": "W",
+          "latLon": [34.994061, 135.749090],
+          "placement": "curb",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 3.5, "kind": "main" },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "E-curb",
+          "corner": "E",
+          "latLon": [34.994000, 135.749226],
+          "placement": "curb",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.5, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-14-omiya-hanayacho",
+      "name": "大宮花屋町",
+      "anchor": [34.992898, 135.749213],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" },
+            { "forDir": "W", "armDir": "S", "armLen": 1.0, "armY": 4.4, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-15-omiya-kitakoji",
+      "name": "大宮北小路",
+      "anchor": [34.990257, 135.749260],
+      "type": "crosswalk",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main" },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-16-omiya-shichijo",
+      "name": "大宮七条",
+      "anchor": [34.989161, 135.749251],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW-omiya",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NW-shichijo",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetE": -5,
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE-shichijo",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE-omiya",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetS": 4,
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-17-omiya-kizuyabashi",
+      "name": "大宮木津屋橋",
+      "anchor": [34.987865, 135.749219],
+      "useAnchorCenter": true,
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 2.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-18-omiya-tojido",
+      "name": "大宮東寺通",
+      "anchor": [34.981813, 135.749396],
+      "type": "T-junction",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "latLon": [34.981872, 135.749191],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.5, "kind": "main" },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE-omiya",
+          "corner": "SE",
+          "latLon": [34.981715, 135.749435],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "N", "backToBack": true, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE-tojido",
+          "corner": "SE",
+          "latLon": [34.981778, 135.749475],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 2.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "latLon": [34.981751, 135.749191],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 1.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-19-kujo-omiya",
+      "name": "九条大宮",
+      "anchor": [34.979357, 135.749370],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "W-median",
+          "corner": "W",
+          "placement": "median",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 1.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "N", "armDir": "W", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "E-median",
+          "corner": "E",
+          "placement": "median",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 1.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "E", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main" },
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-20-keihan-kokudoguchi",
+      "name": "京阪国道口",
+      "anchor": [34.979142, 135.746242],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "W", "armDir": "S", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 4.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-21-kujo-rajomon-east",
+      "name": "九条通・羅城門東",
+      "anchor": [34.979110, 135.743770],
+      "useAnchorCenter": true,
+      "type": "crosswalk",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetE": -5,
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.8, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "offsetE": -4,
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 5,
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetE": 4,
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 3.8, "kind": "main" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-22-kujo-kyusenbon",
+      "name": "九条旧千本",
+      "anchor": [34.978922, 135.742574],
+      "type": "T-junction",
+      "poles": [
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.5, "kind": "cross" },
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.8, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-23-kujo-shinsenbon",
+      "name": "九条新千本",
+      "anchor": [34.978755, 135.741473],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE-senbon",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetS": -4,
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.8, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE-kujo",
+          "corner": "NE",
+          "placement": "corner",
+          "offsetE": 4,
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.8, "kind": "cross" },
+            { "forDir": "E", "armDir": "N", "armLen": 1.5, "armY": 4.4, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.8, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-24-shinsenbon-fudatsuji",
+      "name": "新千本札辻",
+      "anchor": [34.976402, 135.741432],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW-senbon",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NW-fudatsuji",
+          "corner": "NW",
+          "placement": "corner",
+          "offsetE": -5,
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.8, "kind": "main", "hoods": 1 },
+            { "forDir": "E", "armDir": "N", "armLen": 1.0, "armY": 4.4, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-25-jujo-shinsenbon",
+      "name": "十条新千本",
+      "anchor": [34.973413, 135.741471],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main", "hoods": 1 },
+            { "forDir": "W", "armDir": "N", "armLen": 2.5, "armY": 4.4, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-26-senbon-jujo",
+      "name": "千本十条",
+      "anchor": [34.973347, 135.742514],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.8, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.8, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetS": 5,
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-27-senbon-gojobashi-s",
+      "name": "千本通(五丁橋南)",
+      "anchor": [34.969403, 135.742529],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE-cross",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE-south",
+          "corner": "SE",
+          "placement": "corner",
+          "offsetS": 10,
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-28-senbon-kuzebashi",
+      "name": "千本久世橋",
+      "anchor": [34.965740, 135.742494],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW-north",
+          "corner": "NW",
+          "latLon": [34.965886, 135.742443],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.2, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "latLon": [34.965595, 135.742432],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "NE", "armLen": 2.8, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SW-south",
+          "corner": "SW",
+          "latLon": [34.965505, 135.742437],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 4.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "latLon": [34.965797, 135.742552],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.8, "kind": "cross" },
+            { "forDir": "W", "backToBack": true, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "E-median",
+          "corner": "E",
+          "placement": "median",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 2.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-29-senbon-nakayamainari",
+      "name": "千本中山稲荷",
+      "anchor": [34.964752, 135.742473],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.0, "kind": "main" },
+            { "forDir": "E", "armDir": "S", "armLen": 2.0, "armY": 4.4, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.0, "kind": "main", "hoods": 1 },
+            { "forDir": "W", "armDir": "N", "armLen": 3.2, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-30-senbon-iwanomotocho",
+      "name": "千本通(岩ノ本町付近)",
+      "anchor": [34.961628, 135.742534],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "latLon": [34.961687, 135.742459],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "latLon": [34.961673, 135.742602],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "W", "backToBack": true, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "latLon": [34.961462, 135.742583],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.8, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "latLon": [34.961471, 135.742437],
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "N", "armLen": 3.8, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-31-senbon-jizomae",
+      "name": "千本通(地蔵前付近)",
+      "anchor": [34.958659, 135.742696],
+      "type": "Y-fork",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.5, "kind": "main" },
+            { "forDir": "E", "armDir": "S", "armLen": 2.5, "armY": 4.4, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.0, "kind": "main", "hoods": 1 },
+            { "forDir": "W", "armDir": "N", "armLen": 1.5, "armY": 4.4, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE-seleg",
+          "corner": "E",
+          "placement": "corner",
+          "offsetS": 6,
+          "heads": [
+            { "forDir": 149, "armDir": "SW", "armLen": 2.5, "kind": "main" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-32-koedabashi-south",
+      "name": "小枝橋南詰・千本通",
+      "anchor": [34.951328, 135.742930],
+      "type": "T-junction",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.2, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.2, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-33-jonangumichi",
+      "name": "城南宮道",
+      "anchor": [34.950540, 135.743142],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "E", "armLen": 3.0, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.0, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 2.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 2.0, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-34-senbon-akaike",
+      "name": "千本通赤池",
+      "anchor": [34.946479, 135.742970],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 4.0, "kind": "cross" },
+            { "forDir": "E", "backToBack": true, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "W", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-35-fushimi-muko-tonomori",
+      "name": "伏見向日線(上鳥羽塔ノ森東)",
+      "anchor": [34.946420, 135.739158],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.8, "kind": "main", "hoods": 1 },
+            { "forDir": "S", "armDir": "E", "armLen": 2.5, "armY": 4.4, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.8, "kind": "main" },
+            { "forDir": "N", "armDir": "W", "armLen": 2.5, "armY": 4.4, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-36-koga",
+      "name": "久我",
+      "anchor": [34.945597, 135.733553],
+      "type": "4-way",
+      "poles": [
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "S", "armDir": "E", "armLen": 3.5, "kind": "cross" }
+          ]
+        },
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 3.5, "kind": "main" }
+          ]
+        },
+        {
+          "id": "NW",
+          "corner": "NW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "S", "armLen": 3.5, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 3.5, "kind": "cross" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sig-37-hisuma-shrine-e",
+      "name": "伏見向日線(菱妻神社前東)",
+      "anchor": [34.947705, 135.729763],
+      "type": "Y-fork",
+      "poles": [
+        {
+          "id": "NE",
+          "corner": "NE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "E", "armDir": "S", "armLen": 2.2, "kind": "main" }
+          ]
+        },
+        {
+          "id": "SW",
+          "corner": "SW",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "W", "armDir": "N", "armLen": 3.0, "kind": "main", "hoods": 1 }
+          ]
+        },
+        {
+          "id": "SE",
+          "corner": "SE",
+          "placement": "corner",
+          "heads": [
+            { "forDir": "N", "armDir": "W", "armLen": 2.2, "kind": "cross" }
+          ]
+        }
+      ]
+    }
+  ]
+}

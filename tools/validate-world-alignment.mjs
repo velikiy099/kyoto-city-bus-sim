@@ -258,7 +258,20 @@ assert(!plateauRenderer.includes("routeRoadCutFeatures"), "OSM route ribbons sti
 assert(!plateauRenderer.includes("!touchesStructuralRoad"), "Whole PLATEAU polygons are still being suppressed");
 assert(scenery.includes("routeHeightAtS: builders.elevationAt"), "The edited structural lane is not wired to the same elevationAt(s) used by vehicles");
 if (isKyoto18) {
-  assert((drivingNetwork.bridges ?? []).some((bridge) => bridge.name === "小枝橋(鴨川)" && bridge.railEdges?.left?.length > 1), "Bridge road-edge rails were not compiled");
+  const koedaBridge = (drivingNetwork.bridges ?? []).find((bridge) => bridge.name === "小枝橋(鴨川)");
+  assert(koedaBridge && koedaBridge.railEdges?.left?.length > 1, "Bridge road-edge rails were not compiled");
+  for (const sideName of ["left", "right"]) {
+    const pts = koedaBridge.railEdges[sideName] ?? [];
+    const midIdx = Math.floor(pts.length / 2);
+    const baseHeading = Math.atan2(pts[midIdx][0] - pts[midIdx - 1][0], pts[midIdx][2] - pts[midIdx - 1][2]);
+    for (let i = 1; i < pts.length; i++) {
+      const h = Math.atan2(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]);
+      let d = h - baseHeading;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      assert(Math.abs(d) < 0.18, `Koeda bridge ${sideName} rail bends too sharply (${(d * 180 / Math.PI).toFixed(1)} deg)`);
+    }
+  }
 }
 
 console.log(JSON.stringify({

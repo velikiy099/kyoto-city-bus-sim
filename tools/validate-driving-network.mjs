@@ -296,6 +296,44 @@ const zeroPose = zeroCursor.pose();
 const zeroAheadPose = zeroCursor.poseAt(0);
 assert(zeroCursor.current?.id === "out", "RouteCursor leaves a zero connector current for one frame");
 assert([zeroPose?.x, zeroPose?.z, zeroPose?.heading, zeroAheadPose?.heading].every(Number.isFinite), "Zero connector exposes a non-finite pose");
+
+// Simulate RouteCursor paths across the compiled network and verify zero
+// 2-step U-turns (>=130 deg within 40m of a prior turn) occur at intersections.
+{
+  const simRuntime = createGraphRuntime(network.trafficGraph);
+  const arterialEdges = [...simRuntime.continuingEdgeIds]
+    .map((id) => simRuntime.edgeById.get(id))
+    .filter((edge) => edge && ["primary", "secondary", "trunk", "tertiary"].includes(edge.highway));
+  let uturnTransitions = 0;
+  let checkedTransitions = 0;
+  let stuckCount = 0;
+  const sampleCount = Math.min(80, arterialEdges.length);
+  for (let idx = 0; idx < sampleCount; idx++) {
+    const startEdge = arterialEdges[Math.floor((idx * arterialEdges.length) / sampleCount)];
+    const startPath = simRuntime.paths.get(startEdge.id);
+    if (!startPath) continue;
+    const cursor = new RouteCursor(simRuntime, startPath, startPath.length * 0.5);
+    const turnHistory = [];
+    for (let step = 0; step < 240; step++) {
+      cursor.ensureHorizon(80);
+      const res = cursor.advance(2.5);
+      if (res.ended) { stuckCount++; break; }
+      if (res.enteredConnector && simRuntime.isTurnConnector(res.enteredConnector)) {
+        const fromH = simRuntime.edgeEndHeading.get(res.enteredConnector.from);
+        const toH = simRuntime.edgeStartHeading.get(res.enteredConnector.to);
+        const prev = turnHistory.at(-1);
+        if (prev && (step - prev.step) * 2.5 < simRuntime.uturnWindowMeters) {
+          checkedTransitions++;
+          if (simRuntime.isUturnHeadingChange(prev.fromH, toH)) {
+            uturnTransitions++;
+          }
+        }
+        turnHistory.push({ step, fromH, toH });
+      }
+    }
+  }
+  assert(uturnTransitions === 0, `Detected ${uturnTransitions} multi-step U-turns inside intersections (${checkedTransitions} transitions checked)`);
+}
 const pointSegmentDistance = (x, z, a, b) => {
   const dx = b[0] - a[0], dz = b[2] - a[2];
   const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[2]) * dz) / (dx * dx + dz * dz || 1)));
@@ -565,6 +603,55 @@ assert(scenery.includes('throw new Error("PLATEAU building layer is empty; OSM b
 assert(!landmarks.includes("buildNijoStation"), "Hand-authored Nijo Station still masks the PLATEAU building");
 assert(!fs.existsSync(["src", "world", "traffic.js"].join("/")) && !traffic.includes("allowSyntheticIntersectionTraffic"), "Legacy synthetic traffic implementation should be removed");
 assert(plateauRenderer.includes("insideMarkingGap"), "Lane markings are still drawn through intersection boxes");
+
+const overlayFilePath = resolveRoot(ctx.paths.osmOverlays);
+const osmOverlay = fs.existsSync(overlayFilePath) ? read(ctx.paths.osmOverlays) : { features: [] };
+const signalSidewalkPolygons = [
+  ...(transport.features ?? []).filter((f) => f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3).map((f) => f.polygon.map(([x, , z]) => [x, z])),
+  ...(osmOverlay.features ?? []).filter((f) => f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3).map((f) => f.polygon.map(([x, , z]) => [x, z])),
+  ...(network.overlays?.roads?.bridgeSidewalks ?? []).filter((s) => (s.rows?.length ?? 0) >= 2).map((s) => [
+    ...s.rows.map((row) => [row[0][0], row[0][2]]),
+    ...s.rows.slice().reverse().map((row) => [row[1][0], row[1][2]]),
+  ]),
+];
+const signalMedianPolygons = (network.overlays?.roads?.medians ?? [])
+  .filter((m) => (m.rows?.length ?? 0) >= 2)
+  .map((m) => [
+    ...m.rows.map((row) => [row[0][0], row[0][2]]),
+    ...m.rows.slice().reverse().map((row) => [row[1][0], row[1][2]]),
+  ]);
+const onSignalSidewalkOrMedian = (x, z) =>
+  signalSidewalkPolygons.some((poly) => contains(poly, x, z))
+  || signalMedianPolygons.some((poly) => contains(poly, x, z));
+
+let signalHeads = 0;
+let roadSignalPoles = 0;
+let maxSignalArmLen = 0;
+const headsPerPole = new Map();
+for (const sig of network.signals ?? []) {
+  assert((sig.heads?.length ?? 0) >= 2, `Signal has too few heads: ${sig.name} @ ${sig.s}`);
+  for (const h of sig.heads) {
+    signalHeads++;
+    assert(Array.isArray(h.pole) && h.pole.length === 2 && h.pole.every(Number.isFinite), `Signal pole invalid: ${sig.name}`);
+    assert(Array.isArray(h.head) && h.head.length === 2 && h.head.every(Number.isFinite), `Signal head invalid: ${sig.name}`);
+    assert(Number.isFinite(h.face), `Signal face invalid: ${sig.name}`);
+    const armLen = Math.hypot(h.head[0] - h.pole[0], h.head[1] - h.pole[1]);
+    maxSignalArmLen = Math.max(maxSignalArmLen, armLen);
+    assert(armLen <= 7.0, `Signal arm exceeds 7.0m (${armLen.toFixed(2)}m) at ${sig.name} @ ${sig.s}`);
+    if (roadPolygons.some((poly) => contains(poly, h.pole[0], h.pole[1])) && !onSignalSidewalkOrMedian(h.pole[0], h.pole[1])) {
+      roadSignalPoles++;
+    }
+    const pk = h.poleId ? String(h.poleId) : `${Math.round(h.pole[0] * 4)},${Math.round(h.pole[1] * 4)}`;
+    headsPerPole.set(pk, (headsPerPole.get(pk) ?? 0) + 1);
+  }
+}
+assert(roadSignalPoles === 0, `${roadSignalPoles} signal poles still stand on bare PLATEAU carriageway`);
+const sharedSignalPoles = [...headsPerPole.values()].filter((count) => count >= 2).length;
+if (isKyoto18) {
+  assert((network.signals?.length ?? 0) === 38, `Expected 38 signals for kyoto-18, got ${network.signals?.length}`);
+  assert(sharedSignalPoles >= 10, `Expected shared multi-head signal poles (>=10), got ${sharedSignalPoles}`);
+}
+
 console.log(JSON.stringify({
   status: "driving-network-ok",
   nodes: network.nodes.length,
@@ -583,4 +670,8 @@ console.log(JSON.stringify({
   unsafePhysicsEdges: unsafePhysicsEdges.length,
   medians: network.overlays.roads.medians.length,
   kujoWestboundMaxDistance: Number(Math.max(...kujoWestboundDistances).toFixed(3)),
+  signalHeads,
+  sharedSignalPoles,
+  maxSignalArmLen: Number(maxSignalArmLen.toFixed(2)),
+  roadSignalPoles,
 }, null, 2));

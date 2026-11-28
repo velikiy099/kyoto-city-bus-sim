@@ -19,7 +19,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 | 編集した定義 | 反映コマンド | 検証 |
 | --- | --- | --- |
 | `data/regions/<regionId>/osm-patches/{roads,intersections,structures}.json` / `data/routes/<routeId>/route.json` | `node tools/build-route-data.mjs --route-id kyoto-18` → `node tools/world/build-world.mjs --route-id kyoto-18 --skip-extract` | `npm run world:validate` ほか全validate |
-| `data/regions/<regionId>/osm-patches/{roads,structures,terminus-turnarounds}.json`(driving-network系) | `node tools/world/build-driving-network.mjs --route-id kyoto-18` | `npm run validate:driving-network`, `validate:traffic-continuity` |
+| `data/regions/<regionId>/osm-patches/{roads,structures,terminus-turnarounds,signals}.json`(driving-network系) | `node tools/world/build-driving-network.mjs --route-id kyoto-18` | `npm run validate:driving-network`, `validate:traffic-continuity` |
 | `data/regions/<regionId>/region.json`(plateau/terrainRebuild) | `node tools/world/build-world.mjs --route-id kyoto-18 --skip-extract` | `npm run validate:terrain-fix`, `validate:world-alignment` |
 | `rivers.json` / `src/data/definitions/*.json` | 再生成不要(`npm run dev` で即反映) | `npm run build` + 全validate |
 
@@ -37,6 +37,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 - `intersections.json`: 交差道路実勢オーバーライド(`INTERSECTION_OVERRIDES`)、右左折アンカー補正(`TURN_OVERRIDES`)、道なりカーブ降格アンカー(`FORCE_PLAIN_CURVE_ANCHORS`)、通行規制(`TURN_RESTRICTIONS`)、複数車線右左折例外(`TURN_LANE_EXCEPTIONS`)
 - `structures.json`: 交通網コンパイル既定値(`DRIVING_NETWORK_DEFAULTS`)、河川リレーション(`RIVER_RELATIONS[]`)、橋梁(`BRIDGES[]`)、跨線橋(`OVERPASSES[]`)、高速高架交差(`HIGHWAY_CROSSINGS[]`)、鉄道分類・無名水面命名設定
 - `terminus-turnarounds.json`: 終点転回場(`TERMINUS_TURNAROUNDS[]`)。終点名および経路コリドー一致時のみコンパイル
+- `signals.json`: Street View実地調査に基づく主要交差点・信号機の柱配置・共有柱・アーム・灯器向きカタログ(`SIGNALS[]`)
 
 ### data/routes/<routeId>/route.json
 

@@ -175,6 +175,24 @@
       "holdToOffsetM": 54,
       "toOffsetM": 88,
       "laneIndex": 1
+    },
+    {
+      "label": "千本十条右折",
+      "fromStop": "千本十条",
+      "fromOffsetM": 4,
+      "holdFromOffsetM": 26,
+      "holdToOffsetM": 48,
+      "toOffsetM": 58,
+      "target": "rightmost"
+    },
+    {
+      "label": "小枝橋東詰右折",
+      "fromStop": "小枝橋",
+      "fromOffsetM": 365,
+      "holdFromOffsetM": 405,
+      "holdToOffsetM": 470,
+      "toOffsetM": 481,
+      "target": "rightmost"
     }
   ]
 }

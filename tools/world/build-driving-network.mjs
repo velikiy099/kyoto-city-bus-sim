@@ -17,6 +17,8 @@ const PATCHES_ROADS = ctx.patches.roads;
 const PATCHES_INTERSECTIONS = ctx.patches.intersections ?? {};
 const PATCHES_STRUCTURES = ctx.patches.structures;
 const PATCHES_TURNAROUNDS = ctx.patches.terminusTurnarounds;
+const PATCHES_SIGNALS = ctx.patches.signals ?? {};
+const SIGNAL_LAYOUTS = PATCHES_SIGNALS.SIGNALS ?? [];
 const TURN_RESTRICTIONS = PATCHES_INTERSECTIONS.TURN_RESTRICTIONS ?? [];
 const TURN_LANE_EXCEPTIONS = PATCHES_INTERSECTIONS.TURN_LANE_EXCEPTIONS ?? [];
 const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.routeFile));
@@ -24,6 +26,8 @@ const transportFile = path.resolve(valueAfter("--transportation") ?? ctx.resolve
 const terrainFile = path.resolve(valueAfter("--terrain") ?? ctx.resolveRoot(cfg.output.plateauTerrain));
 const outputFile = path.resolve(valueAfter("--output") ?? ctx.resolveRoot(cfg.output.drivingNetwork));
 const osmSourceFile = path.resolve(valueAfter("--osm-source") ?? ctx.resolveRoot(cfg.output.osmVisualSource));
+const buildingsFile = ctx.resolveRoot(cfg.output.plateauBuildings);
+const osmOverlaysFile = ctx.resolveRoot(cfg.output.osmOverlays);
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const route = read(routeFile);
 const transport = read(transportFile);
@@ -2948,6 +2952,12 @@ function railEdgesForBridge(bridge) {
   const from = Math.max(0, center.s - span / 2);
   const to = Math.min(nodes.at(-1).s, center.s + span / 2);
   const bridgeSec = sectionsList.find((item) => center.s >= item.from && center.s <= item.to) ?? sectionsList.at(-1);
+  const headingDiff = (a, b) => {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
   const samplePose = (s) => {
     let i = 0;
     while (i < nodes.length - 2 && nodes[i + 1].s < s) i++;
@@ -2963,36 +2973,85 @@ function railEdgesForBridge(bridge) {
     const nx = -Math.cos(heading), nz = Math.sin(heading);
     const left = boundsA.left + (boundsB.left - boundsA.left) * t;
     const right = boundsA.right + (boundsB.right - boundsA.right) * t;
-    return { x, y, z, nx, nz, left, right };
+    return { x, y, z, heading, nx, nz, left, right };
   };
+
+  // Pin bridge rails to the bridge deck's straight alignment so an entry/exit
+  // bus turn at a bridge-end T-junction (such as 小枝橋東詰) never bends a
+  // bridge railing sideways across the cross street.
+  const midS = clamp(center.s, from, to);
+  const midHeading = samplePose(midS).heading;
+  let straightFrom = midS;
+  for (let s = midS; s >= from; s -= 1.0) {
+    const ss = Math.max(from, s);
+    if (Math.abs(headingDiff(samplePose(ss).heading, midHeading)) > 0.04) break;
+    straightFrom = ss;
+    if (ss === from) break;
+  }
+  let straightTo = midS;
+  for (let s = midS; s <= to; s += 1.0) {
+    const ss = Math.min(to, s);
+    if (Math.abs(headingDiff(samplePose(ss).heading, midHeading)) > 0.04) break;
+    straightTo = ss;
+    if (ss === to) break;
+  }
+  const anchorEntry = samplePose(straightFrom);
+  const anchorExit = samplePose(straightTo);
+  const entryTurnDelta = headingDiff(anchorEntry.heading, samplePose(from).heading);
+  const exitTurnDelta = headingDiff(samplePose(to).heading, anchorExit.heading);
+  // Negative headingDelta (angle = atan2(dx, dz)) is a right turn (+1 right side is inside);
+  // positive is a left turn (-1 left side is inside).
+  const insideEntrySide = entryTurnDelta > 0.15 ? -1 : entryTurnDelta < -0.15 ? 1 : 0;
+  const insideExitSide = exitTurnDelta > 0.15 ? -1 : exitTurnDelta < -0.15 ? 1 : 0;
+
   let dividedLeft = null, dividedRight = null;
   if (bridgeSec?.oneWay || Number(bridgeSec?.lanesB) === 0) {
     const lExt = [], rExt = [];
-    const innerFrom = from + span * 0.15, innerTo = to - span * 0.15;
-    const step = Math.max(4, (innerTo - innerFrom) / 14);
-    for (let s = innerFrom; s <= innerTo + 1e-6; s += step) {
-      const sp = samplePose(Math.min(s, innerTo));
-      lExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, -1));
-      rExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, 1));
-    }
-    if (lExt.length && rExt.length) {
-      dividedLeft = Math.max(2.0, median(lExt) - 0.2);
-      dividedRight = Math.max(2.0, median(rExt) - 0.2);
+    const innerFrom = Math.max(straightFrom, from + span * 0.15);
+    const innerTo = Math.min(straightTo, to - span * 0.15);
+    if (innerTo > innerFrom + 1) {
+      const step = Math.max(4, (innerTo - innerFrom) / 14);
+      for (let s = innerFrom; s <= innerTo + 1e-6; s += step) {
+        const sp = samplePose(Math.min(s, innerTo));
+        lExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, -1));
+        rExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, 1));
+      }
+      if (lExt.length && rExt.length) {
+        dividedLeft = Math.max(2.0, median(lExt) - 0.2);
+        dividedRight = Math.max(2.0, median(rExt) - 0.2);
+      }
     }
   }
-  const at = (s) => {
-    const sp = samplePose(s);
-    const left = dividedLeft != null ? Math.max(sp.left, dividedLeft) : sp.left;
-    const right = dividedRight != null ? Math.max(sp.right, dividedRight) : sp.right;
-    return {
-      left: [+(sp.x - sp.nx * left).toFixed(3), +sp.y.toFixed(3), +(sp.z - sp.nz * left).toFixed(3)],
-      right: [+(sp.x + sp.nx * right).toFixed(3), +sp.y.toFixed(3), +(sp.z + sp.nz * right).toFixed(3)],
-    };
+  const pointForSide = (s, side) => {
+    const yPose = samplePose(s);
+    let sp = yPose;
+    let ds = 0;
+    if (s < straightFrom) {
+      sp = anchorEntry;
+      ds = s - straightFrom;
+      if (insideEntrySide === side) ds = Math.max(-4.0, ds);
+    } else if (s > straightTo) {
+      sp = anchorExit;
+      ds = s - straightTo;
+      if (insideExitSide === side) ds = Math.min(4.0, ds);
+    }
+    const tx = Math.sin(sp.heading), tz = Math.cos(sp.heading);
+    const w = side < 0
+      ? (dividedLeft != null ? Math.max(sp.left, dividedLeft) : sp.left)
+      : (dividedRight != null ? Math.max(sp.right, dividedRight) : sp.right);
+    const cx = sp.x + tx * ds + sp.nx * side * w;
+    const cz = sp.z + tz * ds + sp.nz * side * w;
+    return [+cx.toFixed(3), +yPose.y.toFixed(3), +cz.toFixed(3)];
   };
   const left = [], right = [];
   for (let s = from; ; s += 2.5) {
-    const sample = at(Math.min(s, to));
-    left.push(sample.left); right.push(sample.right);
+    const ss = Math.min(s, to);
+    const lPt = pointForSide(ss, -1);
+    const rPt = pointForSide(ss, 1);
+    const prevL = left.at(-1);
+    const prevR = right.at(-1);
+    if (!prevL || Math.hypot(lPt[0] - prevL[0], lPt[2] - prevL[2]) > 0.2) left.push(lPt);
+    if (!prevR || Math.hypot(rPt[0] - prevR[0], rPt[2] - prevR[2]) > 0.2) right.push(rPt);
     if (s >= to) break;
   }
   return { ...center, railEdges: { left, right } };
@@ -3138,51 +3197,196 @@ const longitudinalSidewalkIndex = (() => {
 const onPlateauRoad = (x, z) => candidates(x, z)
   .some((feature) => feature.kind !== "sidewalk" && contains(feature.points, x, z));
 
-function isRoadsideVergeOrSidewalk(x, z) {
-  if (!onPlateauRoad(x, z)) return true;
-  for (const seg of longitudinalSidewalkIndex) {
-    if (x < seg.minX || x > seg.maxX || z < seg.minZ || z > seg.maxZ) continue;
-    if (nearestOnSegment(x, z, seg.a, seg.b).distance <= seg.halfW) return true;
+const polyBoundsOf = (pts) => {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of pts) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  return false;
-}
+  return { minX, maxX, minZ, maxZ };
+};
+const rowsToPolygon2d = (rows) => [
+  ...rows.map((row) => [row[0][0], row[0][2]]),
+  ...rows.slice().reverse().map((row) => [row[1][0], row[1][2]]),
+];
 
-function clearPolePosition(px, pz, outDx, outDz, centerS, options = {}) {
-  const { maxAngle = Math.PI * 0.55, maxRadius = 22, requireSidewalk = false } = options;
-  const len = Math.hypot(outDx, outDz) || 1;
-  const ux = outDx / len, uz = outDz / len;
-  // Pass 1: step straight outward looking for a non-carriageway sidewalk / off-road spot
-  for (let step = 0; step <= 18; step += 0.5) {
-    const cx = px + ux * step;
-    const cz = pz + uz * step;
-    if (!isInsideCarriageway(cx, cz, centerS) && isRoadsideVergeOrSidewalk(cx, cz)) {
-      return [+cx.toFixed(2), +cz.toFixed(2)];
+const signalEnvPolys = (() => {
+  const sidewalks = [];
+  for (const f of transport.features ?? []) {
+    if (f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3) {
+      const pts = f.polygon.map(([x, , z]) => [x, z]);
+      sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
     }
   }
-  // Pass 2: local outward sector search within angle limit
-  let best = null;
-  for (let r = 1; r <= maxRadius; r += 1.5) {
-    for (let angle = -maxAngle; angle <= maxAngle + 1e-6; angle += Math.PI / 12) {
-      const cos = Math.cos(angle), sin = Math.sin(angle);
-      const vx = ux * cos - uz * sin, vz = ux * sin + uz * cos;
-      const cx = px + vx * r, cz = pz + vz * r;
-      if (!isInsideCarriageway(cx, cz, centerS) && isRoadsideVergeOrSidewalk(cx, cz)) {
-        const d2 = (cx - px) ** 2 + (cz - pz) ** 2;
-        if (!best || d2 < best.d2) best = { d2, pt: [+cx.toFixed(2), +cz.toFixed(2)] };
+  if (fs.existsSync(osmOverlaysFile)) {
+    const ov = read(osmOverlaysFile);
+    for (const f of ov.features ?? []) {
+      if (f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3) {
+        const pts = f.polygon.map(([x, , z]) => [x, z]);
+        sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
       }
     }
-    if (best) return best.pt;
   }
-  if (requireSidewalk) return null;
-  // Pass 3: fallback to non-carriageway clearance only
-  for (let step = 0; step <= 24; step += 0.5) {
-    const cx = px + ux * step;
-    const cz = pz + uz * step;
-    if (!isInsideCarriageway(cx, cz, centerS)) {
-      return [+cx.toFixed(2), +cz.toFixed(2)];
+  for (const bs of roadOverlays?.bridgeSidewalks ?? []) {
+    if ((bs.rows?.length ?? 0) >= 2) {
+      const pts = rowsToPolygon2d(bs.rows);
+      sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
+    }
+  }
+  const medians = [];
+  for (const m of roadOverlays?.medians ?? []) {
+    if ((m.rows?.length ?? 0) >= 2) {
+      const pts = rowsToPolygon2d(m.rows);
+      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+      const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      medians.push({ pts, bounds: polyBoundsOf(pts), rows: m.rows, cx, cz });
+    }
+  }
+  const buildings = [];
+  if (fs.existsSync(buildingsFile)) {
+    const bldg = read(buildingsFile);
+    for (const f of bldg.features ?? []) {
+      if ((f.footprint?.length ?? 0) >= 3) {
+        const pts = f.footprint.map(([x, z]) => [x, z]);
+        buildings.push({ pts, bounds: polyBoundsOf(pts) });
+      }
+    }
+  }
+  return { sidewalks, medians, buildings };
+})();
+
+const insideAnyPoly = (list, x, z) => list.some(
+  (p) => x >= p.bounds.minX && x <= p.bounds.maxX && z >= p.bounds.minZ && z <= p.bounds.maxZ && contains(p.pts, x, z),
+);
+const isOnRenderedSidewalk = (x, z) => insideAnyPoly(signalEnvPolys.sidewalks, x, z);
+const isOnMedianPoly = (x, z) => insideAnyPoly(signalEnvPolys.medians, x, z);
+const isInsideBuilding = (x, z) => insideAnyPoly(signalEnvPolys.buildings, x, z);
+
+function isRoadsideVergeOrSidewalk(x, z) {
+  if (!onPlateauRoad(x, z)) return !isInsideBuilding(x, z);
+  return isOnRenderedSidewalk(x, z) && !isInsideBuilding(x, z);
+}
+
+function isValidPoleSpot(x, z, centerS, placement = "corner") {
+  if (isInsideBuilding(x, z)) return false;
+  if (placement === "median") {
+    return isOnMedianPoly(x, z) || (!onPlateauRoad(x, z) && !isInsideCarriageway(x, z, centerS));
+  }
+  if (isInsideCarriageway(x, z, centerS)) return false;
+  return !onPlateauRoad(x, z) || isOnRenderedSidewalk(x, z);
+}
+
+function snapPoleToValidSpot(seedX, seedZ, centerS, options = {}) {
+  const { placement = "corner", maxRadius = 18, ix = null, iz = null, quadrantDir = null, avoidPoles = [] } = options;
+  const tooClose = (x, z) => avoidPoles.some(([ax, az]) => Math.hypot(x - ax, z - az) < 2.0);
+  const sameSide = (x, z) => {
+    if (!quadrantDir || ix == null || iz == null) return true;
+    return (x - ix) * quadrantDir[0] + (z - iz) * quadrantDir[1] > 0.5;
+  };
+  if (placement === "median") {
+    let bestMed = null;
+    for (const m of signalEnvPolys.medians) {
+      if (m.bounds.maxX < seedX - 35 || m.bounds.minX > seedX + 35) continue;
+      if (m.bounds.maxZ < seedZ - 35 || m.bounds.minZ > seedZ + 35) continue;
+      const rows = m.rows ?? [];
+      for (let ri = 0; ri < rows.length; ri++) {
+        const row = rows[ri];
+        let mx = (row[0][0] + row[1][0]) / 2;
+        let mz = (row[0][2] + row[1][2]) / 2;
+        if (ri === 0 || ri === rows.length - 1) {
+          const adj = rows[ri === 0 ? Math.min(1, rows.length - 1) : Math.max(0, rows.length - 2)];
+          const amx = (adj[0][0] + adj[1][0]) / 2;
+          const amz = (adj[0][2] + adj[1][2]) / 2;
+          const dl = Math.hypot(amx - mx, amz - mz) || 1;
+          mx += ((amx - mx) / dl) * 0.6;
+          mz += ((amz - mz) / dl) * 0.6;
+        }
+        const rx = +mx.toFixed(2), rz = +mz.toFixed(2);
+        if (!contains(m.pts, rx, rz) || isInsideBuilding(rx, rz)) continue;
+        const d = Math.hypot(rx - seedX, rz - seedZ);
+        if (d <= 32 && (!bestMed || d < bestMed.d)) {
+          bestMed = { d, pt: [rx, rz] };
+        }
+      }
+    }
+    if (bestMed) return bestMed.pt;
+  }
+
+  if (isValidPoleSpot(seedX, seedZ, centerS, placement) && sameSide(seedX, seedZ) && !tooClose(seedX, seedZ)) {
+    return [+seedX.toFixed(2), +seedZ.toFixed(2)];
+  }
+
+  let best = null;
+  const ringStep = 0.5;
+  for (let r = ringStep; r <= maxRadius; r += ringStep) {
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const cx = +(seedX + Math.cos(ang) * r).toFixed(2);
+      const cz = +(seedZ + Math.sin(ang) * r).toFixed(2);
+      if (!isValidPoleSpot(cx, cz, centerS, placement) || tooClose(cx, cz)) continue;
+      const sidePenalty = sameSide(cx, cz) ? 0 : 12.0;
+      const swBonus = isOnRenderedSidewalk(cx, cz) ? -0.4 : 0;
+      const score = r + swBonus + sidePenalty;
+      if (!best || score < best.score) {
+        best = { score, pt: [cx, cz] };
+      }
+    }
+    if (best && best.score < 8 && r >= 2.0) return best.pt;
+  }
+  if (best) return best.pt;
+
+  // Fallback without sidewalk requirement if building or road geometry is unusually tight
+  for (let r = ringStep; r <= 24; r += 0.75) {
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const cx = +(seedX + Math.cos(ang) * r).toFixed(2);
+      const cz = +(seedZ + Math.sin(ang) * r).toFixed(2);
+      if (!onPlateauRoad(cx, cz) || isOnRenderedSidewalk(cx, cz) || isOnMedianPoly(cx, cz)) {
+        if (!isInsideCarriageway(cx, cz, centerS)) {
+          return [cx, cz];
+        }
+      }
     }
   }
   return null;
+}
+
+const COMPASS_BEARINGS = {
+  N: 0, NNE: 22.5, NE: 45, ENE: 67.5,
+  E: 90, ESE: 112.5, SE: 135, SSE: 157.5,
+  S: 180, SSW: 202.5, SW: 225, WSW: 247.5,
+  W: 270, WNW: 292.5, NW: 315, NNW: 337.5,
+};
+function parseCompassBearingDeg(dir) {
+  if (Number.isFinite(Number(dir))) return Number(dir);
+  const key = String(dir ?? "N").trim().toUpperCase();
+  return COMPASS_BEARINGS[key] ?? 0;
+}
+function compassVector(dir) {
+  const rad = parseCompassBearingDeg(dir) * Math.PI / 180;
+  return [Math.sin(rad), -Math.cos(rad)];
+}
+const projectLatLonToWorld = (() => {
+  const [oLat, oLon] = route.projOrigin ?? [34.9746902, 135.7422893];
+  const mLat = 111320;
+  const mLon = 111320 * Math.cos(oLat * Math.PI / 180);
+  return (lat, lon) => [(lon - oLon) * mLon, -(lat - oLat) * mLat];
+})();
+
+function clearPolePosition(px, pz, outDx, outDz, centerS, options = {}) {
+  const { maxRadius = 22 } = options;
+  const len = Math.hypot(outDx, outDz) || 1;
+  const ux = outDx / len, uz = outDz / len;
+  for (let step = 0; step <= 14; step += 0.5) {
+    const cx = px + ux * step;
+    const cz = pz + uz * step;
+    if (isValidPoleSpot(cx, cz, centerS, "corner")) {
+      return [+cx.toFixed(2), +cz.toFixed(2)];
+    }
+  }
+  return snapPoleToValidSpot(px, pz, centerS, { placement: "corner", maxRadius });
 }
 
 function opposingLaneOffsetAt(s, fallbackRight) {
@@ -3196,6 +3400,126 @@ function opposingLaneOffsetAt(s, fallbackRight) {
   const pt = rev.points[i];
   const lat = (pt[0] - n.x) * rx + (pt[1] - n.z) * rz;
   return lat > 1.0 ? lat : Math.max(2.2, fallbackRight * 0.5);
+}
+
+const MATCHED_SIGNAL_CATALOG = SIGNAL_LAYOUTS.map((layout) => {
+  const [wx, wz] = projectLatLonToWorld(layout.anchor[0], layout.anchor[1]);
+  return { ...layout, worldAnchor: [wx, wz] };
+});
+
+function compileSignalFromCatalog(sig, layout, s, centerFrame) {
+  const [ax, az] = layout.worldAnchor;
+  const ix = layout.useAnchorCenter || !centerFrame ? ax : (ax * 0.5 + centerFrame.x * 0.5);
+  const iz = layout.useAnchorCenter || !centerFrame ? az : (az * 0.5 + centerFrame.z * 0.5);
+  const isCrosswalk = layout.type === "crosswalk";
+  const heads = [];
+  const placedCoords = [];
+
+  for (const poleDef of layout.poles ?? []) {
+    const placement = poleDef.placement ?? "corner";
+    const [ux, uz] = compassVector(poleDef.corner ?? "NW");
+    const offE = Number(poleDef.offsetE ?? 0);
+    const offS = Number(poleDef.offsetS ?? 0);
+    let seedX, seedZ;
+
+    if (Array.isArray(poleDef.latLon) && poleDef.latLon.length === 2) {
+      [seedX, seedZ] = projectLatLonToWorld(poleDef.latLon[0], poleDef.latLon[1]);
+    } else if (placement === "median") {
+      seedX = ix + ux * 15.0 + offE;
+      seedZ = iz + uz * 15.0 + offS;
+    } else if (isCrosswalk) {
+      // Mid-block crosswalk: march along corner ray to main curb outside carriageway
+      const startR = 6.5;
+      let curbX = ix + ux * startR, curbZ = iz + uz * startR;
+      for (let d = 3.5; d <= 28; d += 0.5) {
+        const tx = ix + ux * d + offE, tz = iz + uz * d + offS;
+        if (isValidPoleSpot(tx, tz, s, placement)) { curbX = tx; curbZ = tz; break; }
+      }
+      seedX = curbX;
+      seedZ = curbZ;
+    } else {
+      // Intersection corner/island: march radially from intersection center to first valid curb/island
+      let curbX = ix + ux * 8.0, curbZ = iz + uz * 8.0;
+      const minD = placement === "island" ? 4.0 : 5.5;
+      for (let d = minD; d <= 34; d += 0.5) {
+        const tx = ix + ux * d, tz = iz + uz * d;
+        if (isValidPoleSpot(tx, tz, s, placement)) { curbX = tx; curbZ = tz; break; }
+      }
+      seedX = curbX + offE;
+      seedZ = curbZ + offS;
+    }
+
+    const hasExplicitLatLon = Array.isArray(poleDef.latLon) && poleDef.latLon.length === 2;
+    const snapped = snapPoleToValidSpot(seedX, seedZ, s, {
+      placement,
+      maxRadius: hasExplicitLatLon ? 10 : 16,
+      ix,
+      iz,
+      quadrantDir: placement === "median" || hasExplicitLatLon ? null : [ux, uz],
+      avoidPoles: placedCoords,
+    });
+    if (!snapped) continue;
+    placedCoords.push(snapped);
+    const [px, pz] = snapped;
+    const poleY = +surfaceYAt(px, pz).toFixed(3);
+    const poleId = `${layout.id}:${poleDef.id}`;
+
+    let lastPrimaryIdx = -1;
+    let lastPrimaryForDir = null;
+    for (const hDef of poleDef.heads ?? []) {
+      const [fx, fz] = compassVector(hDef.forDir);
+      const face = +Math.atan2(fx, fz).toFixed(4);
+      const armY = Number.isFinite(Number(hDef.armY)) ? Number(hDef.armY) : 5.1;
+
+      if (hDef.backToBack && lastPrimaryIdx >= 0 && lastPrimaryForDir != null) {
+        const prev = heads[lastPrimaryIdx];
+        const prevVec = compassVector(lastPrimaryForDir);
+        const midX = prev.head[0];
+        const midZ = prev.head[1];
+        // Offset both housings +/-0.22m along their face axis so back-to-back housings sit cleanly back-to-back without z-fighting
+        prev.head = [+(midX - prevVec[0] * 0.22).toFixed(2), +(midZ - prevVec[1] * 0.22).toFixed(2)];
+        const revHead = [+(midX + prevVec[0] * 0.22).toFixed(2), +(midZ + prevVec[1] * 0.22).toFixed(2)];
+        heads.push({
+          kind: hDef.kind ?? "main",
+          face,
+          pole: [px, pz],
+          poleId,
+          poleY,
+          head: revHead,
+          arm: 0,
+          ...(prev.armY ? { armY: prev.armY } : {}),
+          ...(hDef.hoods ? { hoods: 1 } : {}),
+        });
+        continue;
+      }
+
+      const [adx, adz] = compassVector(hDef.armDir ?? "E");
+      const rawLen = Number.isFinite(Number(hDef.armLen)) ? Number(hDef.armLen) : 3.5;
+      const armLen = clamp(rawLen, 0.6, 6.0);
+      const hx = +(px + adx * armLen).toFixed(2);
+      const hz = +(pz + adz * armLen).toFixed(2);
+      const entryObj = {
+        kind: hDef.kind ?? "main",
+        face,
+        pole: [px, pz],
+        poleId,
+        poleY,
+        head: [hx, hz],
+        arm: 1,
+        ...(Math.abs(armY - 5.1) > 0.05 ? { armY: +armY.toFixed(2) } : {}),
+        ...(hDef.hoods ? { hoods: 1 } : {}),
+      };
+      lastPrimaryIdx = heads.length;
+      lastPrimaryForDir = hDef.forDir;
+      heads.push(entryObj);
+    }
+  }
+
+  return {
+    s,
+    name: sig.name && sig.name !== "traffic_signal" ? sig.name : layout.name,
+    heads,
+  };
 }
 
 function compileSignalHeads(sig) {
@@ -3220,6 +3544,15 @@ function compileSignalHeads(sig) {
     if (bestD2 < 12 * 12) s = nodes[bestIdx].s;
   }
 
+  const centerFrame = routeStateAt(s);
+  const matchedCatalog = MATCHED_SIGNAL_CATALOG
+    .map((item) => ({ item, d: Math.hypot(item.worldAnchor[0] - centerFrame.x, item.worldAnchor[1] - centerFrame.z) }))
+    .filter((x) => x.d <= 35)
+    .sort((a, b) => a.d - b.d)[0]?.item ?? null;
+  if (matchedCatalog) {
+    return compileSignalFromCatalog(sig, matchedCatalog, s, centerFrame);
+  }
+
   const matchedTurn = compiledTurnIntersections
     .filter((item) => Math.abs(item.s - s) <= 22)
     .sort((a, b) => Math.abs(a.s - s) - Math.abs(b.s - s))[0] ?? null;
@@ -3228,79 +3561,61 @@ function compileSignalHeads(sig) {
     .sort((a, b) => Math.abs(a.s - s) - Math.abs(b.s - s))[0] ?? null;
   const halfCross = Math.max(4.0, Math.min(18.0, Number(matchedInt?.width ?? matchedTurn?.crossWidth ?? 8) / 2));
 
-  // Sample approach orientation strictly before any turn apex, while placing the
-  // signal gantry on the far side of the intersection so drivers waiting at the
-  // stop line (s - 9 m) see the lights directly ahead over their lane.
+  // Sample approach orientation strictly before any turn apex; place pole-first
+  // on a non-carriageway curb/sidewalk and cap cantilever arm length at 6.0 m.
   const entryS = matchedTurn
     ? Math.min(s - 6.0, matchedTurn.sIn)
     : s - Math.min(15.0, halfCross + 1.5);
   const entry = routeStateAt(entryS);
-  const centerFrame = routeStateAt(s);
   const farOffset = halfCross + 1.5;
-  const mainHead = [
-    +(centerFrame.x + entry.tx * farOffset).toFixed(2),
-    +(centerFrame.z + entry.tz * farOffset).toFixed(2),
-  ];
-
   const exitS = matchedTurn
     ? Math.max(s + 6.0, matchedTurn.sOut)
     : s + Math.min(15.0, halfCross + 1.5);
   const exit = routeStateAt(exitS);
   const heads = [];
-  const mainPole = clearPolePosition(
-    mainHead[0] - entry.rx * (centerFrame.left + 1.4),
-    mainHead[1] - entry.rz * (centerFrame.left + 1.4),
-    -entry.rx,
-    -entry.rz,
-    s,
-    { maxAngle: Math.PI / 6, maxRadius: 15 },
-  ) ?? clearPolePosition(
-    mainHead[0] - entry.rx * (centerFrame.left + 1.4),
-    mainHead[1] - entry.rz * (centerFrame.left + 1.4),
-    entry.tx - entry.rx,
-    entry.tz - entry.rz,
-    s,
-    { maxAngle: Math.PI / 4, maxRadius: 18 },
-  ) ?? clearPolePosition(
-    mainHead[0] + entry.rx * (centerFrame.right + 1.4),
-    mainHead[1] + entry.rz * (centerFrame.right + 1.4),
-    entry.rx,
-    entry.rz,
-    s,
-    { maxAngle: Math.PI / 4, maxRadius: 15 },
-  ) ?? [+(mainHead[0] - entry.rx * (centerFrame.left + 1.4)).toFixed(2), +(mainHead[1] - entry.rz * (centerFrame.left + 1.4)).toFixed(2)];
-  heads.push({
-    kind: "main",
-    face: +entry.heading.toFixed(4),
-    pole: mainPole,
-    head: mainHead,
-    arm: 1,
-    hoods: 1,
-  });
+  const mainSeedX = centerFrame.x + entry.tx * farOffset - entry.rx * (centerFrame.left + 1.6);
+  const mainSeedZ = centerFrame.z + entry.tz * farOffset - entry.rz * (centerFrame.left + 1.6);
+  const mainPole = clearPolePosition(mainSeedX, mainSeedZ, -entry.rx, -entry.rz, s, { maxRadius: 14 });
+  if (mainPole) {
+    const targetHead = [centerFrame.x + entry.tx * farOffset, centerFrame.z + entry.tz * farOffset];
+    const dx = targetHead[0] - mainPole[0], dz = targetHead[1] - mainPole[1];
+    const dist = Math.hypot(dx, dz) || 1;
+    const armLen = Math.min(6.0, Math.max(2.5, dist));
+    heads.push({
+      kind: "main",
+      face: +entry.heading.toFixed(4),
+      pole: mainPole,
+      poleId: `auto-${Math.round(s)}:main-f`,
+      poleY: +surfaceYAt(mainPole[0], mainPole[1]).toFixed(3),
+      head: [+(mainPole[0] + (dx / dist) * armLen).toFixed(2), +(mainPole[1] + (dz / dist) * armLen).toFixed(2)],
+      arm: 1,
+      hoods: 1,
+    });
+  }
 
-  // Opposing main head on two-way roads, also mounted on its far side
+  // Opposing main head on two-way roads, also mounted pole-first on its far side
   if ((exit.section?.lanesB ?? 0) > 0) {
     const revLat = opposingLaneOffsetAt(exit.s, exit.right);
-    const oppHead = [
-      +(centerFrame.x - exit.tx * farOffset + exit.rx * revLat).toFixed(2),
-      +(centerFrame.z - exit.tz * farOffset + exit.rz * revLat).toFixed(2),
-    ];
-    const oppPole = clearPolePosition(
-      centerFrame.x - exit.tx * farOffset + exit.rx * (exit.right + 1.4),
-      centerFrame.z - exit.tz * farOffset + exit.rz * (exit.right + 1.4),
-      exit.rx,
-      exit.rz,
-      s,
-      { maxAngle: Math.PI / 6, maxRadius: 15 },
-    );
+    const oppSeedX = centerFrame.x - exit.tx * farOffset + exit.rx * (exit.right + 1.6);
+    const oppSeedZ = centerFrame.z - exit.tz * farOffset + exit.rz * (exit.right + 1.6);
+    const oppPole = clearPolePosition(oppSeedX, oppSeedZ, exit.rx, exit.rz, s, { maxRadius: 14 });
     if (oppPole) {
+      const targetOpp = [
+        centerFrame.x - exit.tx * farOffset + exit.rx * revLat,
+        centerFrame.z - exit.tz * farOffset + exit.rz * revLat,
+      ];
+      const dx = targetOpp[0] - oppPole[0], dz = targetOpp[1] - oppPole[1];
+      const dist = Math.hypot(dx, dz) || 1;
+      const armLen = Math.min(6.0, Math.max(2.5, dist));
       let oppFace = exit.heading + Math.PI;
       while (oppFace > Math.PI) oppFace -= 2 * Math.PI;
       heads.push({
         kind: "main",
         face: +oppFace.toFixed(4),
         pole: oppPole,
-        head: oppHead,
+        poleId: `auto-${Math.round(s)}:main-r`,
+        poleY: +surfaceYAt(oppPole[0], oppPole[1]).toFixed(3),
+        head: [+(oppPole[0] + (dx / dist) * armLen).toFixed(2), +(oppPole[1] + (dz / dist) * armLen).toFixed(2)],
         arm: 1,
       });
     }
@@ -3319,11 +3634,7 @@ function compileSignalHeads(sig) {
     const rawCornerZ = centerFrame.z + centerFrame.rz * baseLat - side * entry.tz * (halfCross + 1.5);
     const outDx = rawCornerX - centerFrame.x;
     const outDz = rawCornerZ - centerFrame.z;
-    const crossPole = clearPolePosition(rawCornerX, rawCornerZ, outDx, outDz, s, {
-      maxAngle: Math.PI * 0.65,
-      maxRadius: 24,
-      requireSidewalk: true,
-    });
+    const crossPole = clearPolePosition(rawCornerX, rawCornerZ, outDx, outDz, s, { maxRadius: 14 });
     if (!crossPole) continue;
     let crossFace = crossHeading + (side > 0 ? Math.PI : 0);
     while (crossFace > Math.PI) crossFace -= 2 * Math.PI;
@@ -3333,7 +3644,10 @@ function compileSignalHeads(sig) {
       kind: "cross",
       face: +crossFace.toFixed(4),
       pole: crossPole,
-      head: [+(crossPole[0] + fx * 0.6).toFixed(2), +(crossPole[1] + fz * 0.6).toFixed(2)],
+      poleId: `auto-${Math.round(s)}:cross-${side}`,
+      poleY: +surfaceYAt(crossPole[0], crossPole[1]).toFixed(3),
+      head: [+(crossPole[0] + fx * 0.8).toFixed(2), +(crossPole[1] + fz * 0.8).toFixed(2)],
+      arm: 1,
     });
   }
 

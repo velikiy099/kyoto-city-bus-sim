@@ -86,6 +86,7 @@ export function loadRegionContext(regionId = "kyoto") {
       intersections: loadPatch("intersections"),
       structures: loadPatch("structures"),
       terminusTurnarounds: loadPatch("terminus-turnarounds"),
+      signals: loadPatch("signals"),
     },
   };
 }
