@@ -22,9 +22,13 @@ export const ROUTES = {
   },
 };
 
-export const ROUTE_ALIASES = Object.freeze({
-  "18": "kyoto-18",
-});
+export const ROUTE_ALIASES = Object.freeze(
+  Object.fromEntries(
+    Object.values(ROUTES).flatMap((route) =>
+      (route.aliases ?? []).map((alias) => [alias, route.id]),
+    ),
+  ),
+);
 
 export function listRoutes() {
   return Object.values(ROUTES).map(({ id, regionId, aliases, label }) => ({
@@ -37,8 +41,11 @@ export function listRoutes() {
 
 export function resolveRouteId(search = "") {
   const params = new URLSearchParams(search);
-  const requested = params.get("route");
+  const requested = params.get("route")?.trim();
   if (!requested) return DEFAULT_ROUTE_ID;
-  const canonical = ROUTE_ALIASES[requested] ?? requested;
-  return Object.hasOwn(ROUTES, canonical) ? canonical : DEFAULT_ROUTE_ID;
+  if (Object.hasOwn(ROUTES, requested)) return requested;
+  const matched = Object.values(ROUTES).find((route) =>
+    (route.aliases ?? []).includes(requested),
+  );
+  return matched ? matched.id : DEFAULT_ROUTE_ID;
 }
