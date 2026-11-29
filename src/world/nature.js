@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { isNearRouteCorridor } from "../route/corridor.js";
-import { loadProps } from "../util/propsLib.js";
+import { loadTrees } from "../util/propsLib.js";
 import { clippedRiverPoints, riverWidthMeters } from "./riverGeometry.js";
 import { terrainHeightAtWorld } from "./declarative/continuousTerrain.js";
 
@@ -12,6 +12,7 @@ const DEFAULT_NATURE_DEFS = {
   BRIDGE_RAIL: { clearanceM: 1.1, heightM: 1.0, widthM: 0.32, segmentLengthM: 6 },
   TREE_DENSITY: { forestAreaM2PerTree: 15, scrubAreaM2PerTree: 30 },
   STREET_TREES: { startS: 40, routeFraction: 0.62, stepM: 42, sidewalkOffsetM: 2.4 },
+  AVENUE_TREE_SEGMENTS: [],
   BRIDGE_SPAN: { paddingM: 10, exactWidthBridges: [] },
   PARKS: [],
 };
@@ -575,9 +576,12 @@ export function buildNature(scene, path, options = {}) {
   const greenGrid = buildPolyGrid((world.osmVegetation?.greenAreas ?? []).map((a) => cleanPolygon(a.polygon)));
   const waterGrid = buildPolyGrid((world.waterPolygons ?? []).map((w) => cleanPolygon(w.polygon)));
 
-  Promise.all([loadProps(), options?.roadSurfacesPromise ?? Promise.resolve(null)]).then(([lib, surfaces]) => {
+  Promise.all([loadTrees(), options?.roadSurfacesPromise ?? Promise.resolve(null)]).then(([lib, surfaces]) => {
     const roadGrid = buildPolyGrid(
       (surfaces?.roadFeatures ?? []).map((f) => cleanPolygon((f.polygon ?? []).map(([x, , z]) => [x, z]))),
+    );
+    const sidewalkGrid = buildPolyGrid(
+      (surfaces?.sidewalkFeatures ?? []).map((f) => cleanPolygon((f.polygon ?? []).map(([x, , z]) => [x, z]))),
     );
     const isClearTreePlacement = (x, z) => {
       if (waterGrid.contains(x, z)) return false;
@@ -592,56 +596,156 @@ export function buildNature(scene, path, options = {}) {
     const placedTrees = items.filter(([x, z]) => isClearTreePlacement(x, z));
     const placedScrubs = scrubItems.filter(([x, z]) => isClearTreePlacement(x, z));
 
+    // ---- 歩道ポリゴン実測に基づく並木区間（大宮通・九条通など） ----
+    const stopAnchors = (world.drivingNetwork?.stops ?? []).map((st) => st.anchor).filter(Boolean);
+    const intersections = world.intersections ?? [];
+    const avenueTrees = [];
+    for (const seg of defs.AVENUE_TREE_SEGMENTS ?? []) {
+      if (!Array.isArray(seg?.fromPos) || !Array.isArray(seg?.toPos)) continue;
+      const a = path.closestS(seg.fromPos);
+      const b = path.closestS(seg.toPos);
+      if (a.dist > 40 || b.dist > 40) continue;
+      const sStart = Math.min(a.s, b.s);
+      const sEnd = Math.max(a.s, b.s);
+      const stepM = seg.stepM ?? 16;
+      const searchMinM = seg.searchMinM ?? 9;
+      const searchMaxM = seg.searchMaxM ?? 18;
+      const sides = seg.sides ?? [-1, 1];
+      const avoidPoints = seg.avoidPoints ?? [];
+
+      for (let s = sStart; s <= sEnd; s += stepM) {
+        if (intersections.some((ix) => Math.abs(s - ix.s) < 9)) continue;
+        const [px, pz] = path.getPoint(s);
+        const [tx, tz] = path.getTangent(s);
+        const nx = -tz;
+        const nz = tx;
+        for (const side of sides) {
+          const hits = [];
+          for (let d = searchMinM; d <= searchMaxM; d += 0.5) {
+            if (sidewalkGrid.contains(px + nx * side * d, pz + nz * side * d)) {
+              hits.push(d);
+            }
+          }
+          if (!hits.length) continue;
+          const dMid = (hits[0] + hits.at(-1)) * 0.5;
+          const x = px + nx * side * dMid;
+          const z = pz + nz * side * dMid;
+          if (turnZones.some((e) => (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r)) continue;
+          if (waterGrid.contains(x, z)) continue;
+          if (avoidPoints.some(([ax, az, r]) => (x - ax) ** 2 + (z - az) ** 2 < r * r)) continue;
+          if (stopAnchors.some((sa) => (x - sa.x) ** 2 + (z - sa.z) ** 2 < 64)) continue;
+          if (placedTrees.some(([tx0, tz0]) => (x - tx0) ** 2 + (z - tz0) ** 2 < 49)) continue;
+          if (avenueTrees.some(([tx0, tz0]) => (x - tx0) ** 2 + (z - tz0) ** 2 < 49)) continue;
+          avenueTrees.push([x, z]);
+        }
+      }
+    }
+
     const dummy = new THREE.Object3D();
-    ["TreeA", "TreeB"].forEach((name, vi) => {
-      const own = placedTrees.filter((_, i) => i % 2 === vi); // 2種を交互に
-      if (!own.length) return;
-      lib.getObjectByName(name).traverse((part) => {
+    const tint = new THREE.Color();
+    const addInstancedAsset = (assetName, positions, {
+      scaleMin,
+      scaleSpan,
+      vScaleMin,
+      vScaleSpan,
+      tiltRad,
+      foliageName = null,
+    }) => {
+      const root = lib.getObjectByName(assetName);
+      if (!root || !positions.length) return;
+      root.traverse((part) => {
         if (!part.isMesh) return;
-        const inst = new THREE.InstancedMesh(
-          part.geometry,
-          part.material,
-          own.length,
-        );
-        own.forEach(([x, z], i) => {
+        const isFoliage = part.name.includes("Foliage") || part.material?.name?.includes("Foliage");
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, positions.length);
+        if (isFoliage && foliageName) inst.name = foliageName;
+        positions.forEach(([x, z], i) => {
           dummy.position.set(x, terrainHeightAtWorld(x, z), z);
-          dummy.rotation.set(0, rnd(x, z, 1) * Math.PI * 2, 0);
-          dummy.scale.setScalar(0.85 + rnd(x, z, 2) * 0.35);
+          dummy.rotation.set(
+            (rnd(x, z, 3) - 0.5) * tiltRad * 2,
+            rnd(x, z, 1) * Math.PI * 2,
+            (rnd(x, z, 5) - 0.5) * tiltRad * 2,
+          );
+          const s = scaleMin + rnd(x, z, 2) * scaleSpan;
+          const vs = vScaleMin + rnd(x, z, 8) * vScaleSpan;
+          dummy.scale.set(s, s * vs, s);
           dummy.updateMatrix();
           inst.setMatrixAt(i, dummy.matrix);
+          if (isFoliage) {
+            const shade = 0.82 + rnd(x, z, 9) * 0.26;
+            tint.setRGB(
+              shade * (0.93 + rnd(x, z, 10) * 0.12),
+              shade * (0.98 + rnd(x, z, 12) * 0.08),
+              shade * (0.88 + rnd(x, z, 13) * 0.12),
+            );
+            inst.setColorAt(i, tint);
+          }
         });
         inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         g.add(inst);
       });
-    });
+    };
 
-    // OSM natural=scrub は樹木ではなく、地表近くの低木群として描く。
-    // 既存のTreeA/TreeBを縮小して代用せず、低く横に広がる簡易メッシュを
-    // InstancedMeshでまとめて生成する。
-    if (placedScrubs.length) {
-      const shrubGeometry = new THREE.IcosahedronGeometry(1, 1);
-      const shrubMaterial = mat(0x58743b);
-      const shrubs = new THREE.InstancedMesh(
-        shrubGeometry,
-        shrubMaterial,
-        placedScrubs.length,
-      );
-      placedScrubs.forEach(([x, z], i) => {
-        dummy.position.set(x, terrainHeightAtWorld(x, z) + 0.8, z);
-        dummy.rotation.set(
-          (rnd(x, z, 3) - 0.5) * 0.12,
-          rnd(x, z, 4) * Math.PI * 2,
-          (rnd(x, z, 5) - 0.5) * 0.12,
-        );
-        const size = 1.4 + rnd(x, z, 6) * 1.0;
-        dummy.scale.set(size, 0.8 + rnd(x, z, 7) * 0.45, size);
-        dummy.updateMatrix();
-        shrubs.setMatrixAt(i, dummy.matrix);
-      });
-      shrubs.instanceMatrix.needsUpdate = true;
-      shrubs.name = "osm-scrub-stands";
-      g.add(shrubs);
+    const speciesBuckets = {
+      TreeKeyaki: [],
+      TreeKusunoki: [],
+      TreeGinkgo: [],
+      TreeCedar: [],
+    };
+    for (const pos of placedTrees) {
+      const pick = rnd(pos[0], pos[1], 11);
+      const name = pick < 0.34
+        ? "TreeKeyaki"
+        : pick < 0.64
+          ? "TreeKusunoki"
+          : pick < 0.85
+            ? "TreeGinkgo"
+            : "TreeCedar";
+      speciesBuckets[name].push(pos);
     }
+    for (const [name, own] of Object.entries(speciesBuckets)) {
+      addInstancedAsset(name, own, {
+        scaleMin: 0.82,
+        scaleSpan: 0.40,
+        vScaleMin: 0.94,
+        vScaleSpan: 0.14,
+        tiltRad: 0.03,
+      });
+    }
+
+    const avenueBuckets = {
+      TreeKeyaki: [],
+      TreeGinkgo: [],
+      TreeKusunoki: [],
+    };
+    for (const pos of avenueTrees) {
+      const pick = rnd(pos[0], pos[1], 15);
+      const name = pick < 0.50
+        ? "TreeKeyaki"
+        : pick < 0.80
+          ? "TreeGinkgo"
+          : "TreeKusunoki";
+      avenueBuckets[name].push(pos);
+    }
+    for (const [name, own] of Object.entries(avenueBuckets)) {
+      addInstancedAsset(name, own, {
+        scaleMin: 0.78,
+        scaleSpan: 0.24,
+        vScaleMin: 0.94,
+        vScaleSpan: 0.12,
+        tiltRad: 0.025,
+      });
+    }
+
+    // OSM natural=scrub は地表近くの低木群として Shrub アセットをインスタンス描画する。
+    addInstancedAsset("Shrub", placedScrubs, {
+      scaleMin: 0.95,
+      scaleSpan: 0.60,
+      vScaleMin: 0.88,
+      vScaleSpan: 0.24,
+      tiltRad: 0.06,
+      foliageName: "osm-scrub-stands",
+    });
   });
 
   return exclusions;

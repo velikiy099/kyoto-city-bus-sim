@@ -664,7 +664,7 @@ function drivingSurfacePatchMeshes(network) {
  * zebra crossings, bridge-attached sidewalks and pedestrian bridges. Their
  * vertices already carry the selected PLATEAU road elevation, so they never
  * resample a competing surface at runtime. */
-function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
+function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = null) {
   const result = [];
   const rowsMesh = (rows, name, material, lift = 0.03) => {
     if (!rows || rows.length < 2) return null;
@@ -723,11 +723,20 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
     }
   }
   if (details.stopLines?.length) {
+    const elevatedStructures = (network?.structures ?? []).filter((st) => Number(st.height) > 0);
     const stopPositions = [];
     const stopIndices = [];
     for (const stopLine of details.stopLines) {
       const quad = stopLine.quad ?? [];
       if (quad.length < 4) continue;
+      if (stopLine.kind === "graph" && routePath && elevatedStructures.length) {
+        const cx = (quad[0][0] + quad[2][0]) / 2;
+        const cz = (quad[0][2] + quad[2][2]) / 2;
+        const pr = routePath.closestS([cx, cz]);
+        if (elevatedStructures.some((st) => pr.s >= st.from && pr.s <= st.to && pr.dist < 14)) {
+          continue;
+        }
+      }
       const base = stopPositions.length / 3;
       for (const [x, y, z] of quad) stopPositions.push(x, y + 0.064, z);
       stopIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -1321,7 +1330,7 @@ export class PlateauWorldRenderer {
         this.add(mesh.name, mesh);
       }
       for (const mesh of drivingSurfacePatchMeshes(this.routeData?.drivingNetwork)) this.add(mesh.name, mesh);
-      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld)) this.add(mesh.name, mesh);
+      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath)) this.add(mesh.name, mesh);
     }
     if (documents["osm-road-overlays"]) {
       // Road markings come from the compiled driving network above. Ignore

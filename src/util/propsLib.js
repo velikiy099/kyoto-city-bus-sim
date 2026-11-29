@@ -1,13 +1,13 @@
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { lambertize } from "./lambertize.js";
 
-let promise = null;
+let propsPromise = null;
+let treesPromise = null;
 
-/** props.glb(Passenger / TreeA / TreeB)を一度だけロードして共有する */
-export function loadProps() {
-  promise ??= new Promise((resolve, reject) => {
+function loadGlb(url) {
+  return new Promise((resolve, reject) => {
     new GLTFLoader().load(
-      "models/props.glb",
+      url,
       (gltf) => {
         lambertize(gltf.scene);
         resolve(gltf.scene);
@@ -16,5 +16,14 @@ export function loadProps() {
       reject,
     );
   });
-  return promise;
+}
+
+/** props.glb(Passenger / TreeA / TreeB)を一度だけロードして共有する */
+export function loadProps() {
+  return (propsPromise ??= loadGlb("models/props.glb"));
+}
+
+/** trees.glb(4樹種 + Shrub)を一度だけロードして共有する */
+export function loadTrees() {
+  return (treesPromise ??= loadGlb("models/trees.glb"));
 }
