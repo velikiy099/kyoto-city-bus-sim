@@ -14,16 +14,61 @@ export function createGraphRuntime(trafficGraph) {
     if (!connectorsByEdge.has(connector.from)) connectorsByEdge.set(connector.from, []);
     connectorsByEdge.get(connector.from).push(connector);
   }
-  // Greatest fixed point of edges that always have a route into another edge
-  // in the same set.  Spawning and routing inside this directed core prevents
-  // agents from entering visible graph boundaries and disappearing there.
+  const uturnWindowMeters = 30;
+  const angleDelta = (toHeading, fromHeading) => {
+    let d = toHeading - fromHeading;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+  const isUturnHeadingChange = (fromHeading, toHeading) => (
+    Number.isFinite(fromHeading)
+    && Number.isFinite(toHeading)
+    && Math.abs(angleDelta(toHeading, fromHeading)) >= Math.PI * 0.72
+  );
+  const edgeHeadingMap = new Map();
+  const edgeEndHeadingMap = new Map();
+  for (const edge of graph.edges ?? []) {
+    const pts = edge.points ?? [];
+    if (pts.length < 2) continue;
+    edgeHeadingMap.set(edge.id, Math.atan2(pts[1][0] - pts[0][0], pts[1][2] - pts[0][2]));
+    const a = pts.at(-2), b = pts.at(-1);
+    edgeEndHeadingMap.set(edge.id, Math.atan2(b[0] - a[0], b[2] - a[2]));
+  }
+  const connectorIsTurn = (connector) => {
+    if (!connector) return false;
+    if (typeof connector.turn === "boolean") return connector.turn;
+    const points = connector.points ?? [];
+    if (points.length < 4) return false;
+    const h = (a, b) => Math.atan2(b[0] - a[0], b[2] - a[2]);
+    return Math.abs(angleDelta(h(points.at(-2), points.at(-1)), h(points[0], points[1]))) > Math.PI / 5;
+  };
+  const edgeLength = (edge) => {
+    const pts = edge?.points ?? [];
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]);
+    return len;
+  };
+  const edgeLengthMap = new Map((graph.edges ?? []).map((e) => [e.id, edgeLength(e)]));
+
+  // Greatest fixed point of edges that always have a valid non-U-turn route into
+  // another edge in the same set.  Spawning and routing inside this directed core
+  // prevents agents from entering visible graph boundaries or U-turn-only stubs.
   const continuingEdgeIds = new Set(edgeById.keys());
   let removedContinuingEdge = true;
   while (removedContinuingEdge) {
     removedContinuingEdge = false;
     for (const edgeId of [...continuingEdgeIds]) {
-      const hasContinuation = (connectorsByEdge.get(edgeId) ?? [])
-        .some((connector) => continuingEdgeIds.has(connector.to));
+      const fromHeading = edgeEndHeadingMap.get(edgeId);
+      const hasContinuation = (connectorsByEdge.get(edgeId) ?? []).some((connector) => {
+        if (!continuingEdgeIds.has(connector.to)) return false;
+        if (!connectorIsTurn(connector)) return true;
+        const midLen = edgeLengthMap.get(connector.to) ?? Infinity;
+        if (midLen >= uturnWindowMeters || !Number.isFinite(fromHeading)) return true;
+        return (connectorsByEdge.get(connector.to) ?? []).some((c2) =>
+          continuingEdgeIds.has(c2.to) && !isUturnHeadingChange(fromHeading, edgeHeadingMap.get(c2.to)),
+        );
+      });
       if (hasContinuation) continue;
       continuingEdgeIds.delete(edgeId);
       removedContinuingEdge = true;
@@ -72,10 +117,14 @@ export function createGraphRuntime(trafficGraph) {
       : tessellateBezier(connector.points);
     makePath(connector.id, points, { connector });
   }
+  const edgeStartHeading = new Map();
   const edgeEndHeading = new Map();
   for (const edge of graph.edges ?? []) {
     const path = paths.get(edge.id);
     if (!path || path.points.length < 2) continue;
+    const p0 = path.points[0];
+    const p1 = path.points[1];
+    edgeStartHeading.set(edge.id, Math.atan2(p1[0] - p0[0], p1[2] - p0[2]));
     const a = path.points.at(-2);
     const b = path.points.at(-1);
     edgeEndHeading.set(edge.id, Math.atan2(b[0] - a[0], b[2] - a[2]));
@@ -196,15 +245,42 @@ export function createGraphRuntime(trafficGraph) {
     return Math.abs(delta) > Math.PI / 5 && Math.abs(delta) < Math.PI * 0.8;
   };
 
-  /** 次エッジの highway と旋回可否から、コネクタを重み付きで選ぶ。 */
-  const chooseNextConnector = (edge, canTurn, rng = Math.random) => {
+  /** 次エッジの highway と旋回可否から、Uターンを除いてコネクタを重み付きで選ぶ。 */
+  const chooseNextConnector = (edge, canTurn, turnContext = null, rng = Math.random) => {
+    if (typeof turnContext === "function") {
+      rng = turnContext;
+      turnContext = null;
+    }
     const options = (connectorsByEdge.get(edge?.id) ?? [])
       .filter((connector) => continuingEdgeIds.has(connector.to));
-    const straightCandidates = options.filter((connector) => !isTurnConnector(connector));
+    const safeOptions = options.filter((connector) => {
+      const toStartHeading = edgeStartHeading.get(connector.to);
+      if (
+        turnContext?.lastTurnFromHeading != null
+        && turnContext.distanceSinceTurn < uturnWindowMeters
+        && isUturnHeadingChange(turnContext.lastTurnFromHeading, toStartHeading)
+      ) {
+        return false;
+      }
+      if (isTurnConnector(connector)) {
+        const mid = edgeById.get(connector.to);
+        const fromHeading = edgeEndHeading.get(edge?.id);
+        if (mid && mid.length < uturnWindowMeters && Number.isFinite(fromHeading)) {
+          const midContinuations = (connectorsByEdge.get(mid.id) ?? [])
+            .filter((c2) => continuingEdgeIds.has(c2.to));
+          const hasNonUturnExit = midContinuations.some((c2) =>
+            !isUturnHeadingChange(fromHeading, edgeStartHeading.get(c2.to)),
+          );
+          if (!hasNonUturnExit) return false;
+        }
+      }
+      return true;
+    });
+    const straightCandidates = safeOptions.filter((connector) => !isTurnConnector(connector));
     // minStraightAfterTurn is a preference.  If obeying it would terminate
-    // the route, take the available legal turn and keep the vehicle alive.
+    // the route, take the available non-U-turn turn and keep the vehicle alive.
     const candidates = canTurn || !straightCandidates.length
-      ? options
+      ? safeOptions
       : straightCandidates;
     if (!candidates.length) return null;
 
@@ -231,7 +307,10 @@ export function createGraphRuntime(trafficGraph) {
     nodeById,
     connectorsByEdge,
     continuingEdgeIds,
+    edgeStartHeading,
     edgeEndHeading,
+    uturnWindowMeters,
+    isUturnHeadingChange,
     spawnEdges,
     sinkNodeIds,
     regionMultiplier,
@@ -250,6 +329,7 @@ export class RouteCursor {
       : 0;
     // スポーン直後は旋回可能。旋回後は advance() が 0 に戻す。
     this.distanceSinceTurn = CFG.traffic.driver.minStraightAfterTurn;
+    this.lastTurnFromHeading = null;
   }
 
   get current() {
@@ -265,25 +345,38 @@ export class RouteCursor {
       + this.entries.slice(1).reduce((sum, entry) => sum + entry.item.length, 0);
   }
 
-  /**
-   * 現在位置から末尾までの距離も旋回後距離に加えて、先読み先での
-   * 連続旋回を避けながら必要な経路長を確保する。
-   */
-  canTurnAtTail() {
+  tailTurnContext() {
     let distanceSinceTurn = this.distanceSinceTurn;
+    let lastTurnFromHeading = this.lastTurnFromHeading;
     for (let index = 0; index < this.entries.length; index++) {
       const item = this.entries[index].item;
       const distance = index === 0 ? this.remainingOnCurrent() : item.length;
       if (item.connector && this.runtime.isTurnConnector(item.connector)) {
         distanceSinceTurn = 0;
+        lastTurnFromHeading = this.runtime.edgeEndHeading.get(item.connector.from) ?? lastTurnFromHeading;
       } else {
         distanceSinceTurn = Math.min(
           CFG.traffic.driver.minStraightAfterTurn,
           distanceSinceTurn + distance,
         );
+        if (distanceSinceTurn >= this.runtime.uturnWindowMeters) {
+          lastTurnFromHeading = null;
+        }
       }
     }
-    return distanceSinceTurn >= CFG.traffic.driver.minStraightAfterTurn;
+    return {
+      canTurn: distanceSinceTurn >= CFG.traffic.driver.minStraightAfterTurn,
+      distanceSinceTurn,
+      lastTurnFromHeading,
+    };
+  }
+
+  /**
+   * 現在位置から末尾までの距離も旋回後距離に加えて、先読み先での
+   * 連続旋回を避けながら必要な経路長を確保する。
+   */
+  canTurnAtTail() {
+    return this.tailTurnContext().canTurn;
   }
 
   ensureHorizon(meters) {
@@ -293,7 +386,8 @@ export class RouteCursor {
     while (this.entries.length && this.remainingDistance() < horizon && guard++ < 512) {
       const tail = this.entries.at(-1).item;
       if (tail.edge) {
-        const connector = this.runtime.chooseNextConnector(tail, this.canTurnAtTail());
+        const turnCtx = this.tailTurnContext();
+        const connector = this.runtime.chooseNextConnector(tail, turnCtx.canTurn, turnCtx);
         const connectorPath = connector && this.runtime.paths.get(connector.id);
         if (!connectorPath) {
           blocked = true;
@@ -334,6 +428,9 @@ export class RouteCursor {
             CFG.traffic.driver.minStraightAfterTurn,
             this.distanceSinceTurn + moved,
           );
+          if (this.distanceSinceTurn >= this.runtime.uturnWindowMeters) {
+            this.lastTurnFromHeading = null;
+          }
         }
       }
 
@@ -350,7 +447,12 @@ export class RouteCursor {
       if (finished.connector && this.runtime.isTurnConnector(finished.connector)) {
         this.distanceSinceTurn = 0;
       }
-      if (finished.edge && next.connector) enteredConnector = next.connector;
+      if (finished.edge && next.connector) {
+        enteredConnector = next.connector;
+        if (this.runtime.isTurnConnector(next.connector)) {
+          this.lastTurnFromHeading = this.runtime.edgeEndHeading.get(finished.edge.id) ?? this.lastTurnFromHeading;
+        }
+      }
       // A zero-length straight connector is a graph transition, not a
       // physical metre of road.  Consume it atomically even when this update
       // landed exactly on the preceding edge endpoint, so pose() can never

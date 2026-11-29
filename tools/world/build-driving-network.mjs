@@ -6,16 +6,28 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { config, resolveRoot, valueAfter, writeJson } from "./lib.mjs";
+import { valueAfter, writeJson } from "./lib.mjs";
+import { loadPipelineContext, routeIdFromArgv } from "../lib/pipeline-context.mjs";
+import { filterExtraCrosswalksForRoute } from "../lib/corridor-filter.mjs";
 import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 
-const cfg = config();
-const PATCHES = JSON.parse(fs.readFileSync(resolveRoot("data/definitions/driving-network-patches.json"), "utf8"));
-const routeFile = path.resolve(valueAfter("--route") ?? resolveRoot(cfg.osm.routeFile));
-const transportFile = path.resolve(valueAfter("--transportation") ?? resolveRoot(cfg.output.plateauTransportation));
-const terrainFile = path.resolve(valueAfter("--terrain") ?? resolveRoot(cfg.output.plateauTerrain));
-const outputFile = path.resolve(valueAfter("--output") ?? resolveRoot(cfg.output.drivingNetwork));
-const osmSourceFile = path.resolve(valueAfter("--osm-source") ?? resolveRoot(cfg.output.osmVisualSource));
+const ctx = loadPipelineContext(routeIdFromArgv());
+const cfg = ctx.worldConfig;
+const PATCHES_ROADS = ctx.patches.roads;
+const PATCHES_INTERSECTIONS = ctx.patches.intersections ?? {};
+const PATCHES_STRUCTURES = ctx.patches.structures;
+const PATCHES_TURNAROUNDS = ctx.patches.terminusTurnarounds;
+const PATCHES_SIGNALS = ctx.patches.signals ?? {};
+const SIGNAL_LAYOUTS = PATCHES_SIGNALS.SIGNALS ?? [];
+const TURN_RESTRICTIONS = PATCHES_INTERSECTIONS.TURN_RESTRICTIONS ?? [];
+const TURN_LANE_EXCEPTIONS = PATCHES_INTERSECTIONS.TURN_LANE_EXCEPTIONS ?? [];
+const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.routeFile));
+const transportFile = path.resolve(valueAfter("--transportation") ?? ctx.resolveRoot(cfg.output.plateauTransportation));
+const terrainFile = path.resolve(valueAfter("--terrain") ?? ctx.resolveRoot(cfg.output.plateauTerrain));
+const outputFile = path.resolve(valueAfter("--output") ?? ctx.resolveRoot(cfg.output.drivingNetwork));
+const osmSourceFile = path.resolve(valueAfter("--osm-source") ?? ctx.resolveRoot(cfg.output.osmVisualSource));
+const buildingsFile = ctx.resolveRoot(cfg.output.plateauBuildings);
+const osmOverlaysFile = ctx.resolveRoot(cfg.output.osmOverlays);
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const route = read(routeFile);
 const transport = read(transportFile);
@@ -23,10 +35,11 @@ const terrain = read(terrainFile).grid;
 const osmSource = read(osmSourceFile);
 const TRAFFIC_BRANCH_METERS = Number(cfg.osm.trafficBranchMeters ?? 250);
 
-const CELL = PATCHES.CELL;
-const SNAP_LIMIT = PATCHES.SNAP_LIMIT;
-const BUS_HALF_WIDTH = PATCHES.BUS_HALF_WIDTH;
-const LANE_WIDTH = PATCHES.LANE_WIDTH;
+const DN_DEFAULTS = PATCHES_STRUCTURES.DRIVING_NETWORK_DEFAULTS ?? {};
+const CELL = DN_DEFAULTS.CELL ?? 40;
+const SNAP_LIMIT = DN_DEFAULTS.SNAP_LIMIT ?? 12;
+const BUS_HALF_WIDTH = DN_DEFAULTS.BUS_HALF_WIDTH ?? 1.28;
+const LANE_WIDTH = DN_DEFAULTS.LANE_WIDTH ?? 3.2;
 const key = (x, z) => `${Math.floor(x / CELL)}:${Math.floor(z / CELL)}`;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -186,7 +199,7 @@ function resample(points, spacing = 2) {
 }
 
 function effectiveLaneOverride(wayId) {
-  return PATCHES.WAY_LANE_OVERRIDES?.[String(wayId)] ?? null;
+  return PATCHES_ROADS.WAY_LANE_OVERRIDES?.[String(wayId)] ?? null;
 }
 function filletCorner(prev, corner, next, radius = 6, steps = 4) {
   const dx1 = prev[0] - corner[0], dz1 = prev[1] - corner[1];
@@ -238,9 +251,18 @@ function nijoRotarySource() {
     point,
     rawS: (rejoin.index + 1 + index) * 2,
   }));
-  const oikePatch = PATCHES.OIKE_EASTBOUND_PATCH;
-  if (oikePatch) {
-    const eastbound = (osmSource.roads ?? []).find((road) => Number(road.id) === Number(oikePatch.eastboundWayId));
+  const onewayPatches = PATCHES_ROADS.ONEWAY_CORRIDOR_PATCHES ?? [];
+  let onewayMatch = null;
+  for (const patch of onewayPatches) {
+    const candidateRoad = (osmSource.roads ?? []).find((road) => Number(road.id) === Number(patch.eastboundWayId));
+    if (candidateRoad?.points?.length >= 2 && distance(candidateRoad.points[0], outbound.points.at(-1)) <= 60) {
+      onewayMatch = { patch, eastbound: candidateRoad };
+      break;
+    }
+  }
+  if (onewayMatch) {
+    const oikePatch = onewayMatch.patch;
+    const eastbound = onewayMatch.eastbound;
     if (eastbound?.points?.length >= 2) {
       const ebPts = eastbound.points;
       const junctionEnd = ebPts.at(-1);
@@ -348,11 +370,19 @@ function nijoRotarySource() {
 }
 
 function applyTerminusTurnaround(baseSource) {
-  const cfgTurn = PATCHES.TERMINUS_TURNAROUND;
+  const turnarounds = PATCHES_TURNAROUNDS.TERMINUS_TURNAROUNDS ?? [];
   const ts = route.terminalStop;
   const stopX = Array.isArray(ts) ? Number(ts[0]) : Number(ts?.x);
   const stopZ = Array.isArray(ts) ? Number(ts[1]) : Number(ts?.z);
-  if (!cfgTurn || !Number.isFinite(stopX) || !Number.isFinite(stopZ)) return baseSource;
+  if (!Number.isFinite(stopX) || !Number.isFinite(stopZ)) return baseSource;
+  const terminalStopName = route.stops?.at(-1)?.name ?? null;
+  const tailPt = baseSource.at(-1)?.point;
+  const cfgTurn = turnarounds.find((item) => {
+    if (item.stopName && terminalStopName && item.stopName !== terminalStopName) return false;
+    const radius = Number(item.corridorRadiusM ?? 250);
+    return !tailPt || Math.hypot(tailPt[0] - stopX, tailPt[1] - stopZ) <= radius;
+  }) ?? null;
+  if (!cfgTurn) return baseSource;
 
   const entryX = stopX + Number(cfgTurn.entryXOffsetM ?? 22.5);
   const approachZ = stopZ + Number(cfgTurn.approachZOffsetM ?? -4.5);
@@ -459,13 +489,13 @@ for (let index = 0; index < center.length; index++) {
 
 // Precompute matched OSM way + section per sample, applying WAY_LANE_OVERRIDES cleanly
 const osmWayIndex = (osmSource.roads ?? [])
-  .filter((road) => road.points?.length >= 2 && PATCHES.WAY_LANE_OVERRIDES?.[String(road.id)])
+  .filter((road) => road.points?.length >= 2 && PATCHES_ROADS.WAY_LANE_OVERRIDES?.[String(road.id)])
   .map((road) => {
     const xs = road.points.map((p) => p[0]);
     const zs = road.points.map((p) => p[1]);
     return {
       road,
-      override: PATCHES.WAY_LANE_OVERRIDES[String(road.id)],
+      override: PATCHES_ROADS.WAY_LANE_OVERRIDES[String(road.id)],
       minX: Math.min(...xs) - 20,
       maxX: Math.max(...xs) + 20,
       minZ: Math.min(...zs) - 20,
@@ -495,7 +525,7 @@ function matchedOverrideAt(x, z, tx, tz) {
   }
   return best;
 }
-const resolvedSectionRanges = (PATCHES.SECTION_RANGE_OVERRIDES ?? []).map((ov) => {
+const resolvedSectionRanges = (PATCHES_ROADS.SECTION_RANGE_OVERRIDES ?? []).map((ov) => {
   const afterStruct = (route.elevations ?? []).find((st) => st.name === ov.afterStructure);
   const untilWay = (osmSource.roads ?? []).find((r) => Number(r.id) === Number(ov.untilWayId));
   const afterRawS = afterStruct ? Number(afterStruct.to) : Number(ov.fromRawS ?? 0);
@@ -561,11 +591,11 @@ const sampleSections = center.map((point, index) => {
 });
 const maxForwardLaneCount = Math.max(
   ...(route.roadSections ?? []).map((section) => Number(section.lanesF) || 1),
-  ...Object.values(PATCHES.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesF) || 1),
+  ...Object.values(PATCHES_ROADS.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesF) || 1),
 );
 const maxBackwardLaneCount = Math.max(
   ...(route.roadSections ?? []).map((section) => Number(section.lanesB) || 0),
-  ...Object.values(PATCHES.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesB) || 0),
+  ...Object.values(PATCHES_ROADS.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesB) || 0),
 );
 const CROSS_SECTION_STEP = 0.1;
 const CROSS_SECTION_LIMIT = 24;
@@ -829,11 +859,19 @@ function baseTerrainAtRaw(rawS) {
   return baseTerrainY[index] + (baseTerrainY[index + 1] - baseTerrainY[index]) * t;
 }
 
-const KOGA_BRIDGE_WAY_ID = PATCHES.KOGA_BRIDGE_WAY_ID;
-const kogaBridgeRoad = (osmSource.roads ?? []).find((road) =>
-  Number(road.id) === KOGA_BRIDGE_WAY_ID
-  || (road.tags?.bridge === "yes" && road.tags?.name === PATCHES.KOGA_BRIDGE_NAME_FALLBACK)
-);
+const BRIDGE_CONFIGS = PATCHES_STRUCTURES.BRIDGES ?? [];
+const bridgeConfigByName = new Map();
+for (const bridgeCfg of BRIDGE_CONFIGS) {
+  if (bridgeCfg.name) bridgeConfigByName.set(bridgeCfg.name, bridgeCfg);
+  if (bridgeCfg.flatDeckStructureName) bridgeConfigByName.set(bridgeCfg.flatDeckStructureName, bridgeCfg);
+}
+function bridgeExplicitRoad(bridgeCfg) {
+  if (!bridgeCfg) return null;
+  return (osmSource.roads ?? []).find((road) =>
+    (bridgeCfg.wayId != null && Number(road.id) === Number(bridgeCfg.wayId))
+    || (bridgeCfg.nameFallback && road.tags?.bridge === "yes" && road.tags?.name === bridgeCfg.nameFallback),
+  ) ?? null;
+}
 
 function rawHitAtPoint(point) {
   let best = { distance2: Infinity, rawS: null, tangent: [0, 1] };
@@ -852,9 +890,17 @@ function rawHitAtPoint(point) {
 
 const rawSAtPoint = (point) => rawHitAtPoint(point).rawS;
 
-const kogaBridgeRawRange = kogaBridgeRoad?.points?.length >= 2
-  ? [rawSAtPoint(kogaBridgeRoad.points[0]), rawSAtPoint(kogaBridgeRoad.points.at(-1))].sort((a, b) => a - b)
-  : null;
+const explicitBridgeRanges = new Map();
+const activeExplicitBridgeSidewalkIds = new Set();
+for (const bridgeCfg of BRIDGE_CONFIGS) {
+  const road = bridgeExplicitRoad(bridgeCfg);
+  if (road?.points?.length >= 2) {
+    const range = [rawSAtPoint(road.points[0]), rawSAtPoint(road.points.at(-1))].sort((a, b) => a - b);
+    if (bridgeCfg.name) explicitBridgeRanges.set(bridgeCfg.name, range);
+    if (bridgeCfg.flatDeckStructureName) explicitBridgeRanges.set(bridgeCfg.flatDeckStructureName, range);
+    for (const id of bridgeCfg.sidewalkWayIds ?? []) activeExplicitBridgeSidewalkIds.add(String(id));
+  }
+}
 
 function osmBridgeRawRangeFor(rawFrom, rawTo) {
   const from = Number(rawFrom), to = Number(rawTo);
@@ -885,11 +931,10 @@ function osmBridgeRawRangeFor(rawFrom, rawTo) {
 
 function resolvedStructure(structure) {
   const isFlatDeck = structure.profile === "flat-deck";
+  const explicitRange = explicitBridgeRanges.get(structure.name) ?? null;
   const osmRange = isFlatDeck ? osmBridgeRawRangeFor(structure.from, structure.to) : null;
-  const range = structure.name === PATCHES.KOGA_FLAT_DECK_STRUCTURE_NAME && kogaBridgeRawRange
-    ? kogaBridgeRawRange
-    : (osmRange ?? [Number(structure.from), Number(structure.to)]);
-  const hasOsmSpan = isFlatDeck && (Boolean(osmRange) || (structure.name === PATCHES.KOGA_FLAT_DECK_STRUCTURE_NAME && Boolean(kogaBridgeRawRange)));
+  const range = explicitRange ?? osmRange ?? [Number(structure.from), Number(structure.to)];
+  const hasOsmSpan = isFlatDeck && Boolean(explicitRange || osmRange);
   return {
     ...structure,
     from: range[0],
@@ -904,12 +949,11 @@ for (const structure of route.elevations ?? []) {
   const from = Number(resolved.from), to = Number(resolved.to);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
   if (structure.profile === "flat-deck") {
-    const isTenjinFlatDeck = resolved.name === PATCHES.TENJIN_FLAT_DECK_STRUCTURE_NAME;
+    const bridgeCfg = bridgeConfigByName.get(resolved.name) ?? bridgeConfigByName.get(structure.name);
+    const archHeight = bridgeCfg?.archHeight;
     // Keep the roadway on PLATEAU at both bridge ends. The elevation change
     // is absorbed inside the bridge by a shallow parabolic arch; no approach
-    // terrain is modified before or after the bridge. 天神橋は両端の地形差が
-    // 0.7mありアーチの盛り上がりが不自然なため、高さ0(=両端を結ぶ直線の
-    // 傾斜デッキ)で繋ぐ(PATCHES.TENJIN_ARCH_HEIGHT)。
+    // terrain is modified before or after the bridge.
     const startIndex = Math.max(0, nodes.findIndex((node) => node.rawS >= from));
     const firstAfter = nodes.findIndex((node) => node.rawS > to);
     const endIndex = firstAfter < 0 ? nodes.length - 1 : firstAfter - 1;
@@ -920,8 +964,8 @@ for (const structure of route.elevations ?? []) {
     });
     for (let nodeIndex = startIndex; nodeIndex <= endIndex; nodeIndex++) {
       const node = nodes[nodeIndex];
-      const deckY = isTenjinFlatDeck
-        ? archedDeckElevation(baseTerrainAtRaw, from, to, node.rawS, Number(PATCHES.TENJIN_ARCH_HEIGHT ?? 0))
+      const deckY = archHeight != null
+        ? archedDeckElevation(baseTerrainAtRaw, from, to, node.rawS, Number(archHeight))
         : archedDeckElevation(baseTerrainAtRaw, from, to, node.rawS);
       node.y = +deckY.toFixed(3);
       node.structure = structure.name;
@@ -1208,19 +1252,23 @@ const GRAPH_ROAD_TYPES = new Set([
   "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified",
   "residential", "living_street", "service",
 ]);
-// 大宮跨線橋の左右に並行する側道。橋上の大宮通は交通グラフへ残し、
-// この8 wayだけを除外してNPCが側道へ流入・側道上を走行しないようにする。
-// OSMのwayは南北2本の一方通行側道を分割して記録している。
-const OMIYA_OVERPASS_SIDE_ROAD_WAY_IDS = new Set(PATCHES.OMIYA_OVERPASS_SIDE_ROAD_WAY_IDS);
-const OMIYA_BRIDGE = route.elevations?.find((item) => item.name === PATCHES.OMIYA_OVERPASS_NAME) ?? null;
-const OMIYA_CORRIDOR_MAX_DISTANCE = PATCHES.OMIYA_CORRIDOR.maxDistanceM;
-const OMIYA_CORRIDOR_MIN_ALIGNMENT = PATCHES.OMIYA_CORRIDOR.minAlignment;
-// `route18.json` stores these values in the precompiled route distance. Map
-// them onto the current lane-centred distance before applying the bridge
-// exclusion, otherwise a lane/path rebuild can move the exclusion window.
-const OMIYA_BRIDGE_NETWORK_RANGE = OMIYA_BRIDGE
-  ? { from: compiledS(OMIYA_BRIDGE.from), to: compiledS(OMIYA_BRIDGE.to) }
-  : null;
+// 跨線橋の左右に並行する側道と高架コリドー交差道路を除外するための設定。
+// 対象路線に該当跨線橋の elevation が含まれる場合のみ適用される。
+const OVERPASS_CONFIGS = PATCHES_STRUCTURES.OVERPASSES ?? [];
+const ACTIVE_OVERPASSES = OVERPASS_CONFIGS.map((ov) => {
+  const elevation = (route.elevations ?? []).find((item) => item.name === ov.name) ?? null;
+  return {
+    ...ov,
+    elevation,
+    sideRoadWayIds: new Set((ov.sideRoadWayIds ?? []).map(Number)),
+    maxDistance: Number(ov.corridor?.maxDistanceM ?? 18),
+    minAlignment: Number(ov.corridor?.minAlignment ?? 0.82),
+    networkRange: elevation ? { from: compiledS(elevation.from), to: compiledS(elevation.to) } : null,
+  };
+}).filter((ov) => ov.networkRange !== null);
+const ACTIVE_OVERPASS_SIDE_ROAD_WAY_IDS = new Set(
+  ACTIVE_OVERPASSES.flatMap((ov) => [...ov.sideRoadWayIds]),
+);
 const numberTag = (value, fallback = null) => {
   const hit = String(value ?? "").match(/\d+(?:\.\d+)?/);
   return hit ? Number(hit[0]) : fallback;
@@ -1244,8 +1292,8 @@ function graphRouteProjection(point) {
   }
   return best;
 }
-function graphRoadCrossesOmiyaBridge(road) {
-  if (!OMIYA_BRIDGE_NETWORK_RANGE) return false;
+function graphRoadCrossesOverpass(road) {
+  if (!ACTIVE_OVERPASSES.length) return false;
   const points = (road.points ?? []).map(([x, z]) => [Number(x), Number(z)]);
   for (let index = 1; index < points.length; index++) {
     const a = points[index - 1], b = points[index];
@@ -1257,22 +1305,26 @@ function graphRoadCrossesOmiyaBridge(road) {
     );
     for (const sample of samples) {
       const projection = graphRouteProjection(sample);
-      if (
-        projection.s >= OMIYA_BRIDGE_NETWORK_RANGE.from
-        && projection.s <= OMIYA_BRIDGE_NETWORK_RANGE.to
-        && projection.distance < OMIYA_CORRIDOR_MAX_DISTANCE
-        && alignment(projection) < OMIYA_CORRIDOR_MIN_ALIGNMENT
-      ) return true;
+      for (const ov of ACTIVE_OVERPASSES) {
+        if (
+          projection.s >= ov.networkRange.from
+          && projection.s <= ov.networkRange.to
+          && projection.distance < ov.maxDistance
+          && alignment(projection) < ov.minAlignment
+        ) return true;
+      }
     }
   }
   return false;
 }
-function graphNodeOnOmiyaBridge(point) {
-  if (!OMIYA_BRIDGE_NETWORK_RANGE) return false;
+function graphNodeOnOverpass(point) {
+  if (!ACTIVE_OVERPASSES.length) return false;
   const projection = graphRouteProjection(point);
-  return projection.distance < OMIYA_CORRIDOR_MAX_DISTANCE
-    && projection.s >= OMIYA_BRIDGE_NETWORK_RANGE.from
-    && projection.s <= OMIYA_BRIDGE_NETWORK_RANGE.to;
+  return ACTIVE_OVERPASSES.some((ov) =>
+    projection.distance < ov.maxDistance
+    && projection.s >= ov.networkRange.from
+    && projection.s <= ov.networkRange.to,
+  );
 }
 function graphCum(points) {
   const out = [0];
@@ -1311,13 +1363,13 @@ function graphMaxHeadingJump(points) {
 }
 function graphRoadAllowed(road) {
   const tags = road.tags ?? {};
-  if (OMIYA_OVERPASS_SIDE_ROAD_WAY_IDS.has(Number(road.id))) return false;
+  if (ACTIVE_OVERPASS_SIDE_ROAD_WAY_IDS.has(Number(road.id))) return false;
   // Expressways are grade-separated from the city street network.
   if (["motorway", "motorway_link"].includes(tags.highway)) return false;
   // Roads crossing the bridge corridor are ground-level roads below the
-  // elevated Omiya carriageway. They must not become graph edges or junction
+  // elevated overpass carriageway. They must not become graph edges or junction
   // openings for the bridge route.
-  if (graphRoadCrossesOmiyaBridge(road)) return false;
+  if (graphRoadCrossesOverpass(road)) return false;
   if (!GRAPH_ROAD_TYPES.has(tags.highway) || tags.area === "yes") return false;
   if (["no", "private"].includes(tags.access) || ["no", "private"].includes(tags.motor_vehicle)) return false;
   if (["no", "private"].includes(tags.vehicle)) return false;
@@ -1593,11 +1645,11 @@ function surfaceYAt(x, z) {
   }
   return best && best.d2 < 16 * 16 ? best.y : gridHeight(x, z);
 }
-const BRIDGE_SIDEWALK_WAY_IDS = new Set(PATCHES.BRIDGE_SIDEWALK_WAY_IDS);
+const BRIDGE_SIDEWALK_WAY_IDS = new Set(PATCHES_ROADS.BRIDGE_SIDEWALK_WAY_IDS ?? []);
 // This short footway on the east side of Koeda Bridge duplicates the OSM
 // zebra crossing with the same source way and should not be rendered as an
 // elevated pedestrian bridge.
-const REMOVED_OVERLAPPING_FOOTBRIDGE_WAY_IDS = new Set(PATCHES.REMOVED_OVERLAPPING_FOOTBRIDGE_WAY_IDS);
+const REMOVED_OVERLAPPING_FOOTBRIDGE_WAY_IDS = new Set(PATCHES_ROADS.REMOVED_OVERLAPPING_FOOTBRIDGE_WAY_IDS ?? []);
 function sidewalkRows(points, width, yAt) {
   return points.map((point, index) => {
     const previous = points[Math.max(0, index - 1)];
@@ -1882,7 +1934,7 @@ function buildTrafficGraph() {
     const info = nodeTopology.get(nodeKey);
     if (!info) return 0;
     if (info.dirs.length >= 3) {
-      if (graphNodeOnOmiyaBridge(point) && info.wayIds.size === 1) return 0;
+      if (graphNodeOnOverpass(point) && info.wayIds.size === 1) return 0;
       const baseTrim = clamp(info.maxLanes * 2.2, 4.0, 7.5);
       return projectToRouteCenter(point[0], point[1]).isSharpTurn ? clamp(baseTrim + 2.5, 6.5, 9.5) : baseTrim;
     }
@@ -1999,6 +2051,17 @@ function buildTrafficGraph() {
         if (!(length > 2)) continue;
         const maxJump = graphMaxHeadingJump(samples);
         const id = `way-${road.id}-${segmentIndex}-${direction > 0 ? "f" : "r"}-lane-${lane}`;
+        const rawTurnLanes = directions.length === 1
+          ? tags["turn:lanes"]
+          : (direction > 0 ? tags["turn:lanes:forward"] : tags["turn:lanes:backward"]);
+        let turnTokens = null;
+        if (rawTurnLanes) {
+          const parsed = String(rawTurnLanes).split("|").map((part) => part.split(";").map((t) => t.trim()).filter(Boolean));
+          if (parsed.length === laneCount) {
+            const osmIdx = (laneCount - 1) - lane;
+            turnTokens = parsed[osmIdx] ?? null;
+          }
+        }
         const edge = {
           id,
           wayId: road.id,
@@ -2014,6 +2077,7 @@ function buildTrafficGraph() {
           sourceToNode: direction > 0 ? effEndNodeId : effStartNodeId,
           segmentIndex,
           routeAligned: laneResult.aligned,
+          turnTokens,
           points: samples,
           length: +length.toFixed(3),
           physicsSafe: maxJump < Math.PI / 4,
@@ -2173,9 +2237,9 @@ function buildTrafficGraph() {
       let delta = outHeading - inHeading;
       while (delta > Math.PI) delta -= Math.PI * 2;
       while (delta < -Math.PI) delta += Math.PI * 2;
-      // The elevated Omiya carriageway may continue collinearly through its split
+      // The elevated overpass carriageway may continue collinearly through its split
       // way nodes, but turns onto/from other ways on the overpass span are forbidden.
-      if (graphNodeOnOmiyaBridge(node.point) && incoming.wayId !== outgoing.wayId && Math.abs(delta) > Math.PI / 6) continue;
+      if (graphNodeOnOverpass(node.point) && incoming.wayId !== outgoing.wayId && Math.abs(delta) > Math.PI / 6) continue;
       // A U-turn is not a legal lane connector for this traffic model. It
       // was previously falling through as a "straight" connector and could
       // send an NPC back along its incoming lane.
@@ -2185,15 +2249,70 @@ function buildTrafficGraph() {
       const isLeft = delta > Math.PI / 5 && delta < Math.PI * 0.8;
       const isRight = delta < -Math.PI / 5 && delta > -Math.PI * 0.8;
       const isTurn = isRight || isLeft;
-      // Keep one deterministic target lane per road movement.  Source lanes
-      // remain unrestricted because this model has no pre-junction lane
-      // changing; restricting them would strand agents at intersections.
-      const targetLane = isLeft
-        ? outgoing.laneCount - 1
-        : isRight
-          ? 0
-          : Math.min(incoming.lane, outgoing.laneCount - 1);
-      if (outgoing.lane !== targetLane) continue;
+      const turnDirection = isRight ? "right" : isLeft ? "left" : "straight";
+      const viaNodeId = String(node.id).startsWith("osm:") ? Number(String(node.id).slice(4)) : null;
+
+      let blockedByRestriction = false;
+      for (const r of TURN_RESTRICTIONS) {
+        if (Number(r.fromWayId) !== Number(incoming.wayId)) continue;
+        if (r.viaNodeId != null && Number(r.viaNodeId) !== viaNodeId) continue;
+        const toMatches = r.toWayId == null || Number(r.toWayId) === Number(outgoing.wayId);
+        const rule = r.restriction;
+        if (rule === "no_right_turn" && isRight && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_left_turn" && isLeft && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_straight_on" && !isTurn && toMatches) { blockedByRestriction = true; break; }
+        if (rule === "no_u_turn" && toMatches && incoming.wayId === outgoing.wayId) { blockedByRestriction = true; break; }
+        if (rule === "only_left_turn" && (!isLeft || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+        if (rule === "only_right_turn" && (!isRight || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+        if (rule === "only_straight_on" && (isTurn || Number(outgoing.wayId) !== Number(r.toWayId))) { blockedByRestriction = true; break; }
+      }
+      if (blockedByRestriction) continue;
+
+      // Enforce Japanese Road Traffic Act turn-lane rules (leftmost lane -> left turn,
+      // rightmost lane -> right turn), unless overridden by OSM turn:lanes or
+      // an explicit intersection multi-lane turn exception.
+      const fromLeft = (incoming.laneCount - 1) - incoming.lane;
+      const matchedEx = TURN_LANE_EXCEPTIONS.find((ex) =>
+        Number(ex.fromWayId) === Number(incoming.wayId)
+        && (ex.viaNodeId == null || Number(ex.viaNodeId) === viaNodeId)
+        && (ex.toWayId == null || Number(ex.toWayId) === Number(outgoing.wayId))
+        && ex.turnDirection === turnDirection,
+      ) ?? null;
+
+      let laneAllowed = true;
+      let targetLane;
+      if (matchedEx) {
+        if (turnDirection === "right") {
+          laneAllowed = (matchedEx.allowedLanesFromRight ?? [0]).includes(incoming.lane);
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        } else if (turnDirection === "left") {
+          laneAllowed = (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft);
+          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+        } else {
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        }
+      } else if (incoming.turnTokens?.length) {
+        const tokens = incoming.turnTokens;
+        if (isLeft) {
+          laneAllowed = tokens.some((tk) => tk === "left" || tk === "slight_left" || tk === "sharp_left");
+          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+        } else if (isRight) {
+          laneAllowed = tokens.some((tk) => tk === "right" || tk === "slight_right" || tk === "sharp_right");
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        } else {
+          laneAllowed = tokens.some((tk) => tk === "through" || tk === "none" || tk === "");
+          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        }
+      } else if (isLeft) {
+        laneAllowed = incoming.lane === incoming.laneCount - 1;
+        targetLane = outgoing.laneCount - 1;
+      } else if (isRight) {
+        laneAllowed = incoming.lane === 0;
+        targetLane = 0;
+      } else {
+        targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+      }
+      if (!laneAllowed || outgoing.lane !== targetLane) continue;
       const a = incoming.points.at(-1), b = outgoing.points[0];
       const inVector = [Math.sin(inHeading), Math.cos(inHeading)];
       const outVector = [Math.sin(outHeading), Math.cos(outHeading)];
@@ -2267,6 +2386,7 @@ function buildTrafficGraph() {
       });
     }
   }
+  for (const edge of edges) delete edge.turnTokens;
   return { version: 3, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
 }
 
@@ -2615,7 +2735,11 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
       );
     }
   }
-  for (const patch of PATCHES.EXTRA_CROSSWALKS ?? []) {
+  const activeExtraCrosswalks = filterExtraCrosswalksForRoute(
+    PATCHES_ROADS.EXTRA_CROSSWALKS ?? [],
+    nodes.map((n) => [n.x, n.z]),
+  );
+  for (const patch of activeExtraCrosswalks) {
     addCrosswalk(
       patch.id,
       patch.a,
@@ -2689,9 +2813,8 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
       // Sidewalks beside a river bridge are part of the same deck.  Use the
       // compiled PLATEAU road surface directly instead of floating them above
       // it with an independent pedestrian-bridge clearance.
-      const isKogaSidewalk = kogaBridgeRawRange
-        && PATCHES.KOGA_SIDEWALK_WAY_IDS.includes(String(way.id));
-      const deckY = isKogaSidewalk ? null : Math.max(...points.map(([x, z]) => surfaceYAt(x, z))) + PATCHES.PEDESTRIAN_BRIDGE_CLEARANCE_M;
+      const isBridgeDeckSidewalk = activeExplicitBridgeSidewalkIds.has(String(way.id));
+      const deckY = isBridgeDeckSidewalk ? null : Math.max(...points.map(([x, z]) => surfaceYAt(x, z))) + Number(PATCHES_ROADS.PEDESTRIAN_BRIDGE_CLEARANCE_M ?? 5.2);
       const steps = way.tags?.highway === "steps";
       const aHigh = deckEnds.has(graphPointKey(points[0]));
       const bHigh = deckEnds.has(graphPointKey(points.at(-1)));
@@ -2702,7 +2825,7 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
         points: points.map(([x, z], index) => {
           const ground = surfaceYAt(x, z);
           const t = points.length <= 1 ? 0 : index / (points.length - 1);
-          const pointDeckY = isKogaSidewalk ? ground : deckY;
+          const pointDeckY = isBridgeDeckSidewalk ? ground : deckY;
           const y = steps ? ((aHigh ? pointDeckY : ground) * (1 - t) + (bHigh ? pointDeckY : ground) * t) : pointDeckY;
           return [x, y, z];
         }),
@@ -2802,8 +2925,9 @@ const stops = (route.stops ?? []).map((stop, stopIdx, stopArr) => {
 const sectionsList = compiledSections();
 const trafficPaths = compiledTrafficPaths();
 const trafficGraph = buildTrafficGraph();
+const overpassNames = new Set(OVERPASS_CONFIGS.map((ov) => ov.name));
 const crosswalkExclusions = (route.elevations ?? [])
-  .filter((structure) => structure.name === PATCHES.OMIYA_OVERPASS_NAME)
+  .filter((structure) => overpassNames.has(structure.name))
   .map((structure) => ({ from: compiledS(structure.from), to: compiledS(structure.to) }));
 const roadOverlays = buildRoadOverlays(trafficGraph, crosswalkExclusions);
 
@@ -2811,9 +2935,8 @@ function compiledBridge(bridge) {
   const result = { ...compiledRouteObject(bridge) };
   const rawFrom = Number(bridge.s) - Number(bridge.length ?? 0) / 2;
   const rawTo = Number(bridge.s) + Number(bridge.length ?? 0) / 2;
-  const osmRange = bridge.name === "久我橋(桂川)" && kogaBridgeRawRange
-    ? kogaBridgeRawRange
-    : osmBridgeRawRangeFor(rawFrom, rawTo);
+  const explicitRange = explicitBridgeRanges.get(bridge.name) ?? null;
+  const osmRange = explicitRange ?? osmBridgeRawRangeFor(rawFrom, rawTo);
   if (osmRange) {
     const from = compiledS(osmRange[0]);
     const to = compiledS(osmRange[1]);
@@ -2829,6 +2952,12 @@ function railEdgesForBridge(bridge) {
   const from = Math.max(0, center.s - span / 2);
   const to = Math.min(nodes.at(-1).s, center.s + span / 2);
   const bridgeSec = sectionsList.find((item) => center.s >= item.from && center.s <= item.to) ?? sectionsList.at(-1);
+  const headingDiff = (a, b) => {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
   const samplePose = (s) => {
     let i = 0;
     while (i < nodes.length - 2 && nodes[i + 1].s < s) i++;
@@ -2844,56 +2973,107 @@ function railEdgesForBridge(bridge) {
     const nx = -Math.cos(heading), nz = Math.sin(heading);
     const left = boundsA.left + (boundsB.left - boundsA.left) * t;
     const right = boundsA.right + (boundsB.right - boundsA.right) * t;
-    return { x, y, z, nx, nz, left, right };
+    return { x, y, z, heading, nx, nz, left, right };
   };
+
+  // Pin bridge rails to the bridge deck's straight alignment so an entry/exit
+  // bus turn at a bridge-end T-junction (such as 小枝橋東詰) never bends a
+  // bridge railing sideways across the cross street.
+  const midS = clamp(center.s, from, to);
+  const midHeading = samplePose(midS).heading;
+  let straightFrom = midS;
+  for (let s = midS; s >= from; s -= 1.0) {
+    const ss = Math.max(from, s);
+    if (Math.abs(headingDiff(samplePose(ss).heading, midHeading)) > 0.04) break;
+    straightFrom = ss;
+    if (ss === from) break;
+  }
+  let straightTo = midS;
+  for (let s = midS; s <= to; s += 1.0) {
+    const ss = Math.min(to, s);
+    if (Math.abs(headingDiff(samplePose(ss).heading, midHeading)) > 0.04) break;
+    straightTo = ss;
+    if (ss === to) break;
+  }
+  const anchorEntry = samplePose(straightFrom);
+  const anchorExit = samplePose(straightTo);
+  const entryTurnDelta = headingDiff(anchorEntry.heading, samplePose(from).heading);
+  const exitTurnDelta = headingDiff(samplePose(to).heading, anchorExit.heading);
+  // Negative headingDelta (angle = atan2(dx, dz)) is a right turn (+1 right side is inside);
+  // positive is a left turn (-1 left side is inside).
+  const insideEntrySide = entryTurnDelta > 0.15 ? -1 : entryTurnDelta < -0.15 ? 1 : 0;
+  const insideExitSide = exitTurnDelta > 0.15 ? -1 : exitTurnDelta < -0.15 ? 1 : 0;
+
   let dividedLeft = null, dividedRight = null;
   if (bridgeSec?.oneWay || Number(bridgeSec?.lanesB) === 0) {
     const lExt = [], rExt = [];
-    const innerFrom = from + span * 0.15, innerTo = to - span * 0.15;
-    const step = Math.max(4, (innerTo - innerFrom) / 14);
-    for (let s = innerFrom; s <= innerTo + 1e-6; s += step) {
-      const sp = samplePose(Math.min(s, innerTo));
-      lExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, -1));
-      rExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, 1));
-    }
-    if (lExt.length && rExt.length) {
-      dividedLeft = Math.max(2.0, median(lExt) - 0.2);
-      dividedRight = Math.max(2.0, median(rExt) - 0.2);
+    const innerFrom = Math.max(straightFrom, from + span * 0.15);
+    const innerTo = Math.min(straightTo, to - span * 0.15);
+    if (innerTo > innerFrom + 1) {
+      const step = Math.max(4, (innerTo - innerFrom) / 14);
+      for (let s = innerFrom; s <= innerTo + 1e-6; s += step) {
+        const sp = samplePose(Math.min(s, innerTo));
+        lExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, -1));
+        rExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, 1));
+      }
+      if (lExt.length && rExt.length) {
+        dividedLeft = Math.max(2.0, median(lExt) - 0.2);
+        dividedRight = Math.max(2.0, median(rExt) - 0.2);
+      }
     }
   }
-  const at = (s) => {
-    const sp = samplePose(s);
-    const left = dividedLeft != null ? Math.max(sp.left, dividedLeft) : sp.left;
-    const right = dividedRight != null ? Math.max(sp.right, dividedRight) : sp.right;
-    return {
-      left: [+(sp.x - sp.nx * left).toFixed(3), +sp.y.toFixed(3), +(sp.z - sp.nz * left).toFixed(3)],
-      right: [+(sp.x + sp.nx * right).toFixed(3), +sp.y.toFixed(3), +(sp.z + sp.nz * right).toFixed(3)],
-    };
+  const pointForSide = (s, side) => {
+    const yPose = samplePose(s);
+    let sp = yPose;
+    let ds = 0;
+    if (s < straightFrom) {
+      sp = anchorEntry;
+      ds = s - straightFrom;
+      if (insideEntrySide === side) ds = Math.max(-4.0, ds);
+    } else if (s > straightTo) {
+      sp = anchorExit;
+      ds = s - straightTo;
+      if (insideExitSide === side) ds = Math.min(4.0, ds);
+    }
+    const tx = Math.sin(sp.heading), tz = Math.cos(sp.heading);
+    const w = side < 0
+      ? (dividedLeft != null ? Math.max(sp.left, dividedLeft) : sp.left)
+      : (dividedRight != null ? Math.max(sp.right, dividedRight) : sp.right);
+    const cx = sp.x + tx * ds + sp.nx * side * w;
+    const cz = sp.z + tz * ds + sp.nz * side * w;
+    return [+cx.toFixed(3), +yPose.y.toFixed(3), +cz.toFixed(3)];
   };
   const left = [], right = [];
   for (let s = from; ; s += 2.5) {
-    const sample = at(Math.min(s, to));
-    left.push(sample.left); right.push(sample.right);
+    const ss = Math.min(s, to);
+    const lPt = pointForSide(ss, -1);
+    const rPt = pointForSide(ss, 1);
+    const prevL = left.at(-1);
+    const prevR = right.at(-1);
+    if (!prevL || Math.hypot(lPt[0] - prevL[0], lPt[2] - prevL[2]) > 0.2) left.push(lPt);
+    if (!prevR || Math.hypot(rPt[0] - prevR[0], rPt[2] - prevR[2]) > 0.2) right.push(rPt);
     if (s >= to) break;
   }
   return { ...center, railEdges: { left, right } };
 }
 
-const withinOmiyaBridge = (s) => OMIYA_BRIDGE_NETWORK_RANGE
-  && Number.isFinite(Number(s))
-  && Number(s) >= OMIYA_BRIDGE_NETWORK_RANGE.from - 1e-6
-  && Number(s) <= OMIYA_BRIDGE_NETWORK_RANGE.to + 1e-6;
-const crossesOmiyaBridge = (item) => withinOmiyaBridge(item.s)
-  || withinOmiyaBridge(item.sIn)
-  || withinOmiyaBridge(item.sOut)
-  || (Number(item.sIn) < OMIYA_BRIDGE_NETWORK_RANGE?.to
-    && Number(item.sOut) > OMIYA_BRIDGE_NETWORK_RANGE?.from);
+const withinAnyOverpass = (s) => Number.isFinite(Number(s)) && ACTIVE_OVERPASSES.some((ov) =>
+  Number(s) >= ov.networkRange.from - 1e-6
+  && Number(s) <= ov.networkRange.to + 1e-6,
+);
+const crossesAnyOverpass = (item) => withinAnyOverpass(item.s)
+  || withinAnyOverpass(item.sIn)
+  || withinAnyOverpass(item.sOut)
+  || ACTIVE_OVERPASSES.some((ov) =>
+    Number(item.sIn) < ov.networkRange.to
+    && Number(item.sOut) > ov.networkRange.from,
+  );
 const compiledIntersections = (route.intersections ?? [])
   .map(compiledRouteObject)
-  .filter((item) => !withinOmiyaBridge(item.s));
+  .filter((item) => !withinAnyOverpass(item.s));
 const compiledTurnIntersections = (route.turnIntersections ?? [])
   .map(compiledRouteObject)
-  .filter((item) => !crossesOmiyaBridge(item));
+  .filter((item) => !crossesAnyOverpass(item));
 
 function routeStateAt(s) {
   const maxS = nodes.at(-1)?.s ?? 0;
@@ -3017,51 +3197,196 @@ const longitudinalSidewalkIndex = (() => {
 const onPlateauRoad = (x, z) => candidates(x, z)
   .some((feature) => feature.kind !== "sidewalk" && contains(feature.points, x, z));
 
-function isRoadsideVergeOrSidewalk(x, z) {
-  if (!onPlateauRoad(x, z)) return true;
-  for (const seg of longitudinalSidewalkIndex) {
-    if (x < seg.minX || x > seg.maxX || z < seg.minZ || z > seg.maxZ) continue;
-    if (nearestOnSegment(x, z, seg.a, seg.b).distance <= seg.halfW) return true;
+const polyBoundsOf = (pts) => {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of pts) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  return false;
-}
+  return { minX, maxX, minZ, maxZ };
+};
+const rowsToPolygon2d = (rows) => [
+  ...rows.map((row) => [row[0][0], row[0][2]]),
+  ...rows.slice().reverse().map((row) => [row[1][0], row[1][2]]),
+];
 
-function clearPolePosition(px, pz, outDx, outDz, centerS, options = {}) {
-  const { maxAngle = Math.PI * 0.55, maxRadius = 22, requireSidewalk = false } = options;
-  const len = Math.hypot(outDx, outDz) || 1;
-  const ux = outDx / len, uz = outDz / len;
-  // Pass 1: step straight outward looking for a non-carriageway sidewalk / off-road spot
-  for (let step = 0; step <= 18; step += 0.5) {
-    const cx = px + ux * step;
-    const cz = pz + uz * step;
-    if (!isInsideCarriageway(cx, cz, centerS) && isRoadsideVergeOrSidewalk(cx, cz)) {
-      return [+cx.toFixed(2), +cz.toFixed(2)];
+const signalEnvPolys = (() => {
+  const sidewalks = [];
+  for (const f of transport.features ?? []) {
+    if (f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3) {
+      const pts = f.polygon.map(([x, , z]) => [x, z]);
+      sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
     }
   }
-  // Pass 2: local outward sector search within angle limit
-  let best = null;
-  for (let r = 1; r <= maxRadius; r += 1.5) {
-    for (let angle = -maxAngle; angle <= maxAngle + 1e-6; angle += Math.PI / 12) {
-      const cos = Math.cos(angle), sin = Math.sin(angle);
-      const vx = ux * cos - uz * sin, vz = ux * sin + uz * cos;
-      const cx = px + vx * r, cz = pz + vz * r;
-      if (!isInsideCarriageway(cx, cz, centerS) && isRoadsideVergeOrSidewalk(cx, cz)) {
-        const d2 = (cx - px) ** 2 + (cz - pz) ** 2;
-        if (!best || d2 < best.d2) best = { d2, pt: [+cx.toFixed(2), +cz.toFixed(2)] };
+  if (fs.existsSync(osmOverlaysFile)) {
+    const ov = read(osmOverlaysFile);
+    for (const f of ov.features ?? []) {
+      if (f.kind === "sidewalk" && (f.polygon?.length ?? 0) >= 3) {
+        const pts = f.polygon.map(([x, , z]) => [x, z]);
+        sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
       }
     }
-    if (best) return best.pt;
   }
-  if (requireSidewalk) return null;
-  // Pass 3: fallback to non-carriageway clearance only
-  for (let step = 0; step <= 24; step += 0.5) {
-    const cx = px + ux * step;
-    const cz = pz + uz * step;
-    if (!isInsideCarriageway(cx, cz, centerS)) {
-      return [+cx.toFixed(2), +cz.toFixed(2)];
+  for (const bs of roadOverlays?.bridgeSidewalks ?? []) {
+    if ((bs.rows?.length ?? 0) >= 2) {
+      const pts = rowsToPolygon2d(bs.rows);
+      sidewalks.push({ pts, bounds: polyBoundsOf(pts) });
+    }
+  }
+  const medians = [];
+  for (const m of roadOverlays?.medians ?? []) {
+    if ((m.rows?.length ?? 0) >= 2) {
+      const pts = rowsToPolygon2d(m.rows);
+      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+      const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      medians.push({ pts, bounds: polyBoundsOf(pts), rows: m.rows, cx, cz });
+    }
+  }
+  const buildings = [];
+  if (fs.existsSync(buildingsFile)) {
+    const bldg = read(buildingsFile);
+    for (const f of bldg.features ?? []) {
+      if ((f.footprint?.length ?? 0) >= 3) {
+        const pts = f.footprint.map(([x, z]) => [x, z]);
+        buildings.push({ pts, bounds: polyBoundsOf(pts) });
+      }
+    }
+  }
+  return { sidewalks, medians, buildings };
+})();
+
+const insideAnyPoly = (list, x, z) => list.some(
+  (p) => x >= p.bounds.minX && x <= p.bounds.maxX && z >= p.bounds.minZ && z <= p.bounds.maxZ && contains(p.pts, x, z),
+);
+const isOnRenderedSidewalk = (x, z) => insideAnyPoly(signalEnvPolys.sidewalks, x, z);
+const isOnMedianPoly = (x, z) => insideAnyPoly(signalEnvPolys.medians, x, z);
+const isInsideBuilding = (x, z) => insideAnyPoly(signalEnvPolys.buildings, x, z);
+
+function isRoadsideVergeOrSidewalk(x, z) {
+  if (!onPlateauRoad(x, z)) return !isInsideBuilding(x, z);
+  return isOnRenderedSidewalk(x, z) && !isInsideBuilding(x, z);
+}
+
+function isValidPoleSpot(x, z, centerS, placement = "corner") {
+  if (isInsideBuilding(x, z)) return false;
+  if (placement === "median") {
+    return isOnMedianPoly(x, z) || (!onPlateauRoad(x, z) && !isInsideCarriageway(x, z, centerS));
+  }
+  if (isInsideCarriageway(x, z, centerS)) return false;
+  return !onPlateauRoad(x, z) || isOnRenderedSidewalk(x, z);
+}
+
+function snapPoleToValidSpot(seedX, seedZ, centerS, options = {}) {
+  const { placement = "corner", maxRadius = 18, ix = null, iz = null, quadrantDir = null, avoidPoles = [] } = options;
+  const tooClose = (x, z) => avoidPoles.some(([ax, az]) => Math.hypot(x - ax, z - az) < 2.0);
+  const sameSide = (x, z) => {
+    if (!quadrantDir || ix == null || iz == null) return true;
+    return (x - ix) * quadrantDir[0] + (z - iz) * quadrantDir[1] > 0.5;
+  };
+  if (placement === "median") {
+    let bestMed = null;
+    for (const m of signalEnvPolys.medians) {
+      if (m.bounds.maxX < seedX - 35 || m.bounds.minX > seedX + 35) continue;
+      if (m.bounds.maxZ < seedZ - 35 || m.bounds.minZ > seedZ + 35) continue;
+      const rows = m.rows ?? [];
+      for (let ri = 0; ri < rows.length; ri++) {
+        const row = rows[ri];
+        let mx = (row[0][0] + row[1][0]) / 2;
+        let mz = (row[0][2] + row[1][2]) / 2;
+        if (ri === 0 || ri === rows.length - 1) {
+          const adj = rows[ri === 0 ? Math.min(1, rows.length - 1) : Math.max(0, rows.length - 2)];
+          const amx = (adj[0][0] + adj[1][0]) / 2;
+          const amz = (adj[0][2] + adj[1][2]) / 2;
+          const dl = Math.hypot(amx - mx, amz - mz) || 1;
+          mx += ((amx - mx) / dl) * 0.6;
+          mz += ((amz - mz) / dl) * 0.6;
+        }
+        const rx = +mx.toFixed(2), rz = +mz.toFixed(2);
+        if (!contains(m.pts, rx, rz) || isInsideBuilding(rx, rz)) continue;
+        const d = Math.hypot(rx - seedX, rz - seedZ);
+        if (d <= 32 && (!bestMed || d < bestMed.d)) {
+          bestMed = { d, pt: [rx, rz] };
+        }
+      }
+    }
+    if (bestMed) return bestMed.pt;
+  }
+
+  if (isValidPoleSpot(seedX, seedZ, centerS, placement) && sameSide(seedX, seedZ) && !tooClose(seedX, seedZ)) {
+    return [+seedX.toFixed(2), +seedZ.toFixed(2)];
+  }
+
+  let best = null;
+  const ringStep = 0.5;
+  for (let r = ringStep; r <= maxRadius; r += ringStep) {
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const cx = +(seedX + Math.cos(ang) * r).toFixed(2);
+      const cz = +(seedZ + Math.sin(ang) * r).toFixed(2);
+      if (!isValidPoleSpot(cx, cz, centerS, placement) || tooClose(cx, cz)) continue;
+      const sidePenalty = sameSide(cx, cz) ? 0 : 12.0;
+      const swBonus = isOnRenderedSidewalk(cx, cz) ? -0.4 : 0;
+      const score = r + swBonus + sidePenalty;
+      if (!best || score < best.score) {
+        best = { score, pt: [cx, cz] };
+      }
+    }
+    if (best && best.score < 8 && r >= 2.0) return best.pt;
+  }
+  if (best) return best.pt;
+
+  // Fallback without sidewalk requirement if building or road geometry is unusually tight
+  for (let r = ringStep; r <= 24; r += 0.75) {
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const cx = +(seedX + Math.cos(ang) * r).toFixed(2);
+      const cz = +(seedZ + Math.sin(ang) * r).toFixed(2);
+      if (!onPlateauRoad(cx, cz) || isOnRenderedSidewalk(cx, cz) || isOnMedianPoly(cx, cz)) {
+        if (!isInsideCarriageway(cx, cz, centerS)) {
+          return [cx, cz];
+        }
+      }
     }
   }
   return null;
+}
+
+const COMPASS_BEARINGS = {
+  N: 0, NNE: 22.5, NE: 45, ENE: 67.5,
+  E: 90, ESE: 112.5, SE: 135, SSE: 157.5,
+  S: 180, SSW: 202.5, SW: 225, WSW: 247.5,
+  W: 270, WNW: 292.5, NW: 315, NNW: 337.5,
+};
+function parseCompassBearingDeg(dir) {
+  if (Number.isFinite(Number(dir))) return Number(dir);
+  const key = String(dir ?? "N").trim().toUpperCase();
+  return COMPASS_BEARINGS[key] ?? 0;
+}
+function compassVector(dir) {
+  const rad = parseCompassBearingDeg(dir) * Math.PI / 180;
+  return [Math.sin(rad), -Math.cos(rad)];
+}
+const projectLatLonToWorld = (() => {
+  const [oLat, oLon] = route.projOrigin ?? [34.9746902, 135.7422893];
+  const mLat = 111320;
+  const mLon = 111320 * Math.cos(oLat * Math.PI / 180);
+  return (lat, lon) => [(lon - oLon) * mLon, -(lat - oLat) * mLat];
+})();
+
+function clearPolePosition(px, pz, outDx, outDz, centerS, options = {}) {
+  const { maxRadius = 22 } = options;
+  const len = Math.hypot(outDx, outDz) || 1;
+  const ux = outDx / len, uz = outDz / len;
+  for (let step = 0; step <= 14; step += 0.5) {
+    const cx = px + ux * step;
+    const cz = pz + uz * step;
+    if (isValidPoleSpot(cx, cz, centerS, "corner")) {
+      return [+cx.toFixed(2), +cz.toFixed(2)];
+    }
+  }
+  return snapPoleToValidSpot(px, pz, centerS, { placement: "corner", maxRadius });
 }
 
 function opposingLaneOffsetAt(s, fallbackRight) {
@@ -3075,6 +3400,126 @@ function opposingLaneOffsetAt(s, fallbackRight) {
   const pt = rev.points[i];
   const lat = (pt[0] - n.x) * rx + (pt[1] - n.z) * rz;
   return lat > 1.0 ? lat : Math.max(2.2, fallbackRight * 0.5);
+}
+
+const MATCHED_SIGNAL_CATALOG = SIGNAL_LAYOUTS.map((layout) => {
+  const [wx, wz] = projectLatLonToWorld(layout.anchor[0], layout.anchor[1]);
+  return { ...layout, worldAnchor: [wx, wz] };
+});
+
+function compileSignalFromCatalog(sig, layout, s, centerFrame) {
+  const [ax, az] = layout.worldAnchor;
+  const ix = layout.useAnchorCenter || !centerFrame ? ax : (ax * 0.5 + centerFrame.x * 0.5);
+  const iz = layout.useAnchorCenter || !centerFrame ? az : (az * 0.5 + centerFrame.z * 0.5);
+  const isCrosswalk = layout.type === "crosswalk";
+  const heads = [];
+  const placedCoords = [];
+
+  for (const poleDef of layout.poles ?? []) {
+    const placement = poleDef.placement ?? "corner";
+    const [ux, uz] = compassVector(poleDef.corner ?? "NW");
+    const offE = Number(poleDef.offsetE ?? 0);
+    const offS = Number(poleDef.offsetS ?? 0);
+    let seedX, seedZ;
+
+    if (Array.isArray(poleDef.latLon) && poleDef.latLon.length === 2) {
+      [seedX, seedZ] = projectLatLonToWorld(poleDef.latLon[0], poleDef.latLon[1]);
+    } else if (placement === "median") {
+      seedX = ix + ux * 15.0 + offE;
+      seedZ = iz + uz * 15.0 + offS;
+    } else if (isCrosswalk) {
+      // Mid-block crosswalk: march along corner ray to main curb outside carriageway
+      const startR = 6.5;
+      let curbX = ix + ux * startR, curbZ = iz + uz * startR;
+      for (let d = 3.5; d <= 28; d += 0.5) {
+        const tx = ix + ux * d + offE, tz = iz + uz * d + offS;
+        if (isValidPoleSpot(tx, tz, s, placement)) { curbX = tx; curbZ = tz; break; }
+      }
+      seedX = curbX;
+      seedZ = curbZ;
+    } else {
+      // Intersection corner/island: march radially from intersection center to first valid curb/island
+      let curbX = ix + ux * 8.0, curbZ = iz + uz * 8.0;
+      const minD = placement === "island" ? 4.0 : 5.5;
+      for (let d = minD; d <= 34; d += 0.5) {
+        const tx = ix + ux * d, tz = iz + uz * d;
+        if (isValidPoleSpot(tx, tz, s, placement)) { curbX = tx; curbZ = tz; break; }
+      }
+      seedX = curbX + offE;
+      seedZ = curbZ + offS;
+    }
+
+    const hasExplicitLatLon = Array.isArray(poleDef.latLon) && poleDef.latLon.length === 2;
+    const snapped = snapPoleToValidSpot(seedX, seedZ, s, {
+      placement,
+      maxRadius: hasExplicitLatLon ? 10 : 16,
+      ix,
+      iz,
+      quadrantDir: placement === "median" || hasExplicitLatLon ? null : [ux, uz],
+      avoidPoles: placedCoords,
+    });
+    if (!snapped) continue;
+    placedCoords.push(snapped);
+    const [px, pz] = snapped;
+    const poleY = +surfaceYAt(px, pz).toFixed(3);
+    const poleId = `${layout.id}:${poleDef.id}`;
+
+    let lastPrimaryIdx = -1;
+    let lastPrimaryForDir = null;
+    for (const hDef of poleDef.heads ?? []) {
+      const [fx, fz] = compassVector(hDef.forDir);
+      const face = +Math.atan2(fx, fz).toFixed(4);
+      const armY = Number.isFinite(Number(hDef.armY)) ? Number(hDef.armY) : 5.1;
+
+      if (hDef.backToBack && lastPrimaryIdx >= 0 && lastPrimaryForDir != null) {
+        const prev = heads[lastPrimaryIdx];
+        const prevVec = compassVector(lastPrimaryForDir);
+        const midX = prev.head[0];
+        const midZ = prev.head[1];
+        // Offset both housings +/-0.22m along their face axis so back-to-back housings sit cleanly back-to-back without z-fighting
+        prev.head = [+(midX - prevVec[0] * 0.22).toFixed(2), +(midZ - prevVec[1] * 0.22).toFixed(2)];
+        const revHead = [+(midX + prevVec[0] * 0.22).toFixed(2), +(midZ + prevVec[1] * 0.22).toFixed(2)];
+        heads.push({
+          kind: hDef.kind ?? "main",
+          face,
+          pole: [px, pz],
+          poleId,
+          poleY,
+          head: revHead,
+          arm: 0,
+          ...(prev.armY ? { armY: prev.armY } : {}),
+          ...(hDef.hoods ? { hoods: 1 } : {}),
+        });
+        continue;
+      }
+
+      const [adx, adz] = compassVector(hDef.armDir ?? "E");
+      const rawLen = Number.isFinite(Number(hDef.armLen)) ? Number(hDef.armLen) : 3.5;
+      const armLen = clamp(rawLen, 0.6, 6.0);
+      const hx = +(px + adx * armLen).toFixed(2);
+      const hz = +(pz + adz * armLen).toFixed(2);
+      const entryObj = {
+        kind: hDef.kind ?? "main",
+        face,
+        pole: [px, pz],
+        poleId,
+        poleY,
+        head: [hx, hz],
+        arm: 1,
+        ...(Math.abs(armY - 5.1) > 0.05 ? { armY: +armY.toFixed(2) } : {}),
+        ...(hDef.hoods ? { hoods: 1 } : {}),
+      };
+      lastPrimaryIdx = heads.length;
+      lastPrimaryForDir = hDef.forDir;
+      heads.push(entryObj);
+    }
+  }
+
+  return {
+    s,
+    name: sig.name && sig.name !== "traffic_signal" ? sig.name : layout.name,
+    heads,
+  };
 }
 
 function compileSignalHeads(sig) {
@@ -3099,6 +3544,15 @@ function compileSignalHeads(sig) {
     if (bestD2 < 12 * 12) s = nodes[bestIdx].s;
   }
 
+  const centerFrame = routeStateAt(s);
+  const matchedCatalog = MATCHED_SIGNAL_CATALOG
+    .map((item) => ({ item, d: Math.hypot(item.worldAnchor[0] - centerFrame.x, item.worldAnchor[1] - centerFrame.z) }))
+    .filter((x) => x.d <= 35)
+    .sort((a, b) => a.d - b.d)[0]?.item ?? null;
+  if (matchedCatalog) {
+    return compileSignalFromCatalog(sig, matchedCatalog, s, centerFrame);
+  }
+
   const matchedTurn = compiledTurnIntersections
     .filter((item) => Math.abs(item.s - s) <= 22)
     .sort((a, b) => Math.abs(a.s - s) - Math.abs(b.s - s))[0] ?? null;
@@ -3107,79 +3561,61 @@ function compileSignalHeads(sig) {
     .sort((a, b) => Math.abs(a.s - s) - Math.abs(b.s - s))[0] ?? null;
   const halfCross = Math.max(4.0, Math.min(18.0, Number(matchedInt?.width ?? matchedTurn?.crossWidth ?? 8) / 2));
 
-  // Sample approach orientation strictly before any turn apex, while placing the
-  // signal gantry on the far side of the intersection so drivers waiting at the
-  // stop line (s - 9 m) see the lights directly ahead over their lane.
+  // Sample approach orientation strictly before any turn apex; place pole-first
+  // on a non-carriageway curb/sidewalk and cap cantilever arm length at 6.0 m.
   const entryS = matchedTurn
     ? Math.min(s - 6.0, matchedTurn.sIn)
     : s - Math.min(15.0, halfCross + 1.5);
   const entry = routeStateAt(entryS);
-  const centerFrame = routeStateAt(s);
   const farOffset = halfCross + 1.5;
-  const mainHead = [
-    +(centerFrame.x + entry.tx * farOffset).toFixed(2),
-    +(centerFrame.z + entry.tz * farOffset).toFixed(2),
-  ];
-
   const exitS = matchedTurn
     ? Math.max(s + 6.0, matchedTurn.sOut)
     : s + Math.min(15.0, halfCross + 1.5);
   const exit = routeStateAt(exitS);
   const heads = [];
-  const mainPole = clearPolePosition(
-    mainHead[0] - entry.rx * (centerFrame.left + 1.4),
-    mainHead[1] - entry.rz * (centerFrame.left + 1.4),
-    -entry.rx,
-    -entry.rz,
-    s,
-    { maxAngle: Math.PI / 6, maxRadius: 15 },
-  ) ?? clearPolePosition(
-    mainHead[0] - entry.rx * (centerFrame.left + 1.4),
-    mainHead[1] - entry.rz * (centerFrame.left + 1.4),
-    entry.tx - entry.rx,
-    entry.tz - entry.rz,
-    s,
-    { maxAngle: Math.PI / 4, maxRadius: 18 },
-  ) ?? clearPolePosition(
-    mainHead[0] + entry.rx * (centerFrame.right + 1.4),
-    mainHead[1] + entry.rz * (centerFrame.right + 1.4),
-    entry.rx,
-    entry.rz,
-    s,
-    { maxAngle: Math.PI / 4, maxRadius: 15 },
-  ) ?? [+(mainHead[0] - entry.rx * (centerFrame.left + 1.4)).toFixed(2), +(mainHead[1] - entry.rz * (centerFrame.left + 1.4)).toFixed(2)];
-  heads.push({
-    kind: "main",
-    face: +entry.heading.toFixed(4),
-    pole: mainPole,
-    head: mainHead,
-    arm: 1,
-    hoods: 1,
-  });
+  const mainSeedX = centerFrame.x + entry.tx * farOffset - entry.rx * (centerFrame.left + 1.6);
+  const mainSeedZ = centerFrame.z + entry.tz * farOffset - entry.rz * (centerFrame.left + 1.6);
+  const mainPole = clearPolePosition(mainSeedX, mainSeedZ, -entry.rx, -entry.rz, s, { maxRadius: 14 });
+  if (mainPole) {
+    const targetHead = [centerFrame.x + entry.tx * farOffset, centerFrame.z + entry.tz * farOffset];
+    const dx = targetHead[0] - mainPole[0], dz = targetHead[1] - mainPole[1];
+    const dist = Math.hypot(dx, dz) || 1;
+    const armLen = Math.min(6.0, Math.max(2.5, dist));
+    heads.push({
+      kind: "main",
+      face: +entry.heading.toFixed(4),
+      pole: mainPole,
+      poleId: `auto-${Math.round(s)}:main-f`,
+      poleY: +surfaceYAt(mainPole[0], mainPole[1]).toFixed(3),
+      head: [+(mainPole[0] + (dx / dist) * armLen).toFixed(2), +(mainPole[1] + (dz / dist) * armLen).toFixed(2)],
+      arm: 1,
+      hoods: 1,
+    });
+  }
 
-  // Opposing main head on two-way roads, also mounted on its far side
+  // Opposing main head on two-way roads, also mounted pole-first on its far side
   if ((exit.section?.lanesB ?? 0) > 0) {
     const revLat = opposingLaneOffsetAt(exit.s, exit.right);
-    const oppHead = [
-      +(centerFrame.x - exit.tx * farOffset + exit.rx * revLat).toFixed(2),
-      +(centerFrame.z - exit.tz * farOffset + exit.rz * revLat).toFixed(2),
-    ];
-    const oppPole = clearPolePosition(
-      centerFrame.x - exit.tx * farOffset + exit.rx * (exit.right + 1.4),
-      centerFrame.z - exit.tz * farOffset + exit.rz * (exit.right + 1.4),
-      exit.rx,
-      exit.rz,
-      s,
-      { maxAngle: Math.PI / 6, maxRadius: 15 },
-    );
+    const oppSeedX = centerFrame.x - exit.tx * farOffset + exit.rx * (exit.right + 1.6);
+    const oppSeedZ = centerFrame.z - exit.tz * farOffset + exit.rz * (exit.right + 1.6);
+    const oppPole = clearPolePosition(oppSeedX, oppSeedZ, exit.rx, exit.rz, s, { maxRadius: 14 });
     if (oppPole) {
+      const targetOpp = [
+        centerFrame.x - exit.tx * farOffset + exit.rx * revLat,
+        centerFrame.z - exit.tz * farOffset + exit.rz * revLat,
+      ];
+      const dx = targetOpp[0] - oppPole[0], dz = targetOpp[1] - oppPole[1];
+      const dist = Math.hypot(dx, dz) || 1;
+      const armLen = Math.min(6.0, Math.max(2.5, dist));
       let oppFace = exit.heading + Math.PI;
       while (oppFace > Math.PI) oppFace -= 2 * Math.PI;
       heads.push({
         kind: "main",
         face: +oppFace.toFixed(4),
         pole: oppPole,
-        head: oppHead,
+        poleId: `auto-${Math.round(s)}:main-r`,
+        poleY: +surfaceYAt(oppPole[0], oppPole[1]).toFixed(3),
+        head: [+(oppPole[0] + (dx / dist) * armLen).toFixed(2), +(oppPole[1] + (dz / dist) * armLen).toFixed(2)],
         arm: 1,
       });
     }
@@ -3198,11 +3634,7 @@ function compileSignalHeads(sig) {
     const rawCornerZ = centerFrame.z + centerFrame.rz * baseLat - side * entry.tz * (halfCross + 1.5);
     const outDx = rawCornerX - centerFrame.x;
     const outDz = rawCornerZ - centerFrame.z;
-    const crossPole = clearPolePosition(rawCornerX, rawCornerZ, outDx, outDz, s, {
-      maxAngle: Math.PI * 0.65,
-      maxRadius: 24,
-      requireSidewalk: true,
-    });
+    const crossPole = clearPolePosition(rawCornerX, rawCornerZ, outDx, outDz, s, { maxRadius: 14 });
     if (!crossPole) continue;
     let crossFace = crossHeading + (side > 0 ? Math.PI : 0);
     while (crossFace > Math.PI) crossFace -= 2 * Math.PI;
@@ -3212,7 +3644,10 @@ function compileSignalHeads(sig) {
       kind: "cross",
       face: +crossFace.toFixed(4),
       pole: crossPole,
-      head: [+(crossPole[0] + fx * 0.6).toFixed(2), +(crossPole[1] + fz * 0.6).toFixed(2)],
+      poleId: `auto-${Math.round(s)}:cross-${side}`,
+      poleY: +surfaceYAt(crossPole[0], crossPole[1]).toFixed(3),
+      head: [+(crossPole[0] + fx * 0.8).toFixed(2), +(crossPole[1] + fz * 0.8).toFixed(2)],
+      arm: 1,
     });
   }
 
@@ -3225,7 +3660,7 @@ function compileSignalHeads(sig) {
 
 const compiledSignals = (route.signals ?? [])
   .map(compiledRouteObject)
-  .filter((item) => !withinOmiyaBridge(item.s))
+  .filter((item) => !withinAnyOverpass(item.s))
   .map(compileSignalHeads);
 
 // Build generic painted white stop lines (main route, opposing lanes, and
@@ -3498,7 +3933,7 @@ function compiledAutoLaneGuides() {
     .filter((item) => item.role === "main" && item.direction === 1)
     .sort((a, b) => a.lane - b.lane);
   const guides = [];
-  for (const cfgGuide of PATCHES.AUTO_LANE_GUIDES ?? []) {
+  for (const cfgGuide of route.autoLaneGuides ?? ctx.route.autoLaneGuides ?? []) {
     const anchorStop = cfgGuide.fromStop ? stops.find((st) => st.name === cfgGuide.fromStop) : null;
     if (cfgGuide.fromStop && !anchorStop) continue;
     const baseS = anchorStop ? anchorStop.s : 0;
