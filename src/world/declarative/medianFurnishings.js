@@ -123,19 +123,39 @@ function collectSignalPoles(network) {
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
-function medianStyleInfo(median, line) {
-  const name = median.name ?? "";
-  const isNarrowFlush =
-    (name === "御池通" && line.avgW < 1.35) ||
-    (name === "京阪国道" && line.avgW < 0.85);
-  return {
-    name,
-    curbH: isNarrowFlush ? 0.06 : 0.18,
-    isNarrowFlush,
-  };
+const DEFAULT_MEDIAN_STYLE = {
+  curbH: 0.18,
+  isNarrowFlush: false,
+  grassTop: false,
+  hasHazardNoses: false,
+  noseHazardLengthM: 3.6,
+  furnishing: null,
+};
+
+function medianMatchesRule(medianName, avgW, avgX, match = {}) {
+  if (match.name !== undefined && medianName !== match.name) return false;
+  if (Array.isArray(match.names) && !match.names.includes(medianName)) return false;
+  if (Number.isFinite(match.minAvgW) && !(avgW >= match.minAvgW)) return false;
+  if (Number.isFinite(match.maxAvgW) && !(avgW < match.maxAvgW)) return false;
+  if (Number.isFinite(match.minAvgX) && !(avgX >= match.minAvgX)) return false;
+  if (Number.isFinite(match.maxAvgX) && !(avgX < match.maxAvgX)) return false;
+  return true;
 }
 
-export function createMedianFurnishingsGroup(network) {
+export function resolveMedianStyle(median, metrics, medianDefs = null) {
+  const defaults = { ...DEFAULT_MEDIAN_STYLE, ...(medianDefs?.defaults ?? {}) };
+  const medianName = median?.name ?? "";
+  const avgW = metrics?.avgW ?? 0;
+  const avgX = metrics?.avgX ?? 0;
+  for (const rule of medianDefs?.rules ?? []) {
+    if (medianMatchesRule(medianName, avgW, avgX, rule.match)) {
+      return { ...defaults, ...(rule.style ?? {}), ruleId: rule.id ?? null };
+    }
+  }
+  return { ...defaults, ruleId: null };
+}
+
+export function createMedianFurnishingsGroup(network, medianDefs = null) {
   const group = new THREE.Group();
   group.name = "osm-median-furnishings";
   if (typeof window === "undefined") return group;
@@ -164,7 +184,7 @@ export function createMedianFurnishingsGroup(network) {
 
   const pushTiled = (key, line, sFrom, sTo, curbH, sxFn, sy = 1, latOff = 0) => {
     const span = sTo - sFrom;
-    if (span < 1.2) return;
+    if (span < 1.2 || !queues[key]) return;
     const count = Math.max(1, Math.round(span / 2.0));
     const step = span / count;
     const sz = step / 2.0;
@@ -185,6 +205,7 @@ export function createMedianFurnishingsGroup(network) {
   };
 
   const pushLightRuns = (key, line, curbH, spacing, insetEnd, phaseOffset = 0) => {
+    if (!queues[key]) return;
     if (line.totalLen < insetEnd * 2.1) {
       if (line.totalLen >= 10) {
         const sp = samplePolylineAt(line, line.totalLen * 0.5);
@@ -221,7 +242,7 @@ export function createMedianFurnishingsGroup(network) {
         x: sp.x,
         y: sp.y + curbH - 0.02,
         z: sp.z,
-        ry: ((treeIdx * 1.73) % (Math.PI * 2)),
+        ry: (treeIdx * 1.73) % (Math.PI * 2),
         sx: sc,
         sy: sc,
         sz: sc,
@@ -232,15 +253,18 @@ export function createMedianFurnishingsGroup(network) {
   for (const median of medians) {
     const line = buildMedianPolyline(median.rows);
     if (!line || line.totalLen < 2.0) continue;
-    const { name, curbH, isNarrowFlush } = medianStyleInfo(median, line);
+    const style = resolveMedianStyle(median, line, medianDefs);
+    const curbH = style.curbH ?? 0.18;
+    const f = style.furnishing;
+    if (!f) continue;
 
-    if (name === "五条通") {
-      // Both hazard noses ringed by 3 orange delineators
-      for (const sNose of [0.65, line.totalLen - 0.65]) {
+    if (f.noseDelineators) {
+      const { model, inset = 0.65, lateralFracs = [0] } = f.noseDelineators;
+      for (const sNose of [inset, line.totalLen - inset]) {
         const sp = samplePolylineAt(line, sNose);
-        for (const f of [-0.30, 0, 0.30]) {
-          const lat = f * sp.w;
-          queues.MedianDelineatorOrange.push({
+        for (const frac of lateralFracs) {
+          const lat = frac * sp.w;
+          queues[model]?.push({
             x: sp.x + sp.tz * lat,
             y: sp.y + curbH,
             z: sp.z - sp.tx * lat,
@@ -251,96 +275,98 @@ export function createMedianFurnishingsGroup(network) {
           });
         }
       }
-      // Double-row tall box-trimmed hedges + deciduous median trees + dark-brown dual streetlights
+    }
+
+    if (f.doubleHedge) {
+      const h = f.doubleHedge;
+      const inset = h.inset ?? 3.5;
+      const latDist = Math.min(h.lateralOffsetMax ?? 2.2, line.avgW * (h.lateralWidthFactor ?? 0.24));
+      const sxFn = (w) => clamp(w * (h.widthFactor ?? 0.14), h.minScaleX ?? 1.0, h.maxScaleX ?? 1.55);
       for (const side of [-1, 1]) {
-        pushTiled("MedianHedge", line, 3.5, line.totalLen - 3.5, curbH, (w) => clamp(w * 0.14, 1.0, 1.55), 1.08, side * Math.min(2.2, line.avgW * 0.24));
+        pushTiled(h.model, line, inset, line.totalLen - inset, curbH, sxFn, h.scaleY ?? 1.08, side * latDist);
       }
-      pushTrees(line, curbH, 18.0, 9.0, 0.92, 1.08, 4.0);
-      pushLightRuns("MedianLightBrownDual", line, curbH, 32.0, 4.2);
-    } else if (name === "九条通り") {
-      if (line.avgX >= 100) {
-        // East / Toji South Gate to Kujo-Omiya: low shrubs where wider, brown fence where narrower, silver dual lights
-        if (line.avgW >= 2.3) {
-          pushTiled("MedianHedge", line, 2.5, line.totalLen - 2.5, curbH, (w) => clamp((w - 0.9) / 1.2, 0.55, 1.35), 0.65);
-        } else {
-          pushTiled("MedianFenceBrown", line, 2.0, line.totalLen - 2.0, curbH, 1.0, 1.0);
-        }
-      } else {
-        // West / Rajomon: continuous dark-brown pedestrian guardrail fence + zebra & orange nose posts
-        pushTiled("MedianFenceBrown", line, 2.0, line.totalLen - 2.0, curbH, 1.0, 1.0);
-        if (line.totalLen >= 5.0) {
-          for (const sZ of [1.5, line.totalLen - 1.5]) {
-            const sp = samplePolylineAt(line, sZ);
-            queues.MedianNoseZebra.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-          }
-        }
+    }
+
+    if (f.centerTile) {
+      const c = f.centerTile;
+      const inset = c.inset ?? 2.0;
+      const sxFn = Number.isFinite(c.widthDiv)
+        ? (w) => clamp((w - (c.widthMinus ?? 0)) / c.widthDiv, c.minScaleX ?? 0.55, c.maxScaleX ?? 1.35)
+        : (c.scaleX ?? 1.0);
+      pushTiled(c.model, line, inset, line.totalLen - inset, curbH, sxFn, c.scaleY ?? 1.0);
+    }
+
+    if (f.shrubLine && line.totalLen >= (f.shrubLine.minLen ?? 10.0)) {
+      const sh = f.shrubLine;
+      const inset = sh.inset ?? 4.5;
+      const sc = sh.scale ?? 0.65;
+      for (let s = inset; s <= line.totalLen - inset; s += sh.spacing ?? 8.5) {
+        const sp = samplePolylineAt(line, s);
+        queues[sh.model]?.push({
+          x: sp.x,
+          y: sp.y + curbH - 0.02,
+          z: sp.z,
+          ry: s * 0.9,
+          sx: sc,
+          sy: sc,
+          sz: sc,
+        });
       }
-      pushLightRuns("MedianLightSilverDual", line, curbH, 34.0, 6.0);
-      for (const sTip of [0.8, line.totalLen - 0.8]) {
-        if (line.totalLen < 3.0 && sTip > line.totalLen * 0.5) continue;
+    }
+
+    if (f.delineatorLine) {
+      const dl = f.delineatorLine;
+      const inset = dl.inset ?? 1.0;
+      const count = Math.max(2, Math.floor((line.totalLen - inset * 2) / (dl.spacing ?? 4.0)) + 1);
+      const step = (line.totalLen - inset * 2) / Math.max(1, count - 1);
+      for (let i = 0; i < count; i++) {
+        const sp = samplePolylineAt(line, inset + i * step);
+        queues[dl.model]?.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
+      }
+    }
+
+    if (f.trees) {
+      const tr = f.trees;
+      pushTrees(line, curbH, tr.spacing ?? 18.0, tr.inset ?? 9.0, tr.minScale ?? 0.85, tr.maxScale ?? 1.05, tr.minWidth ?? 2.0);
+    }
+
+    if (f.lights) {
+      const lt = f.lights;
+      pushLightRuns(lt.model, line, curbH, lt.spacing ?? 34.0, lt.inset ?? 6.0, lt.phaseOffset ?? 0);
+    }
+
+    if (f.tipDelineators) {
+      const td = f.tipDelineators;
+      const inset = td.inset ?? 0.8;
+      for (const sTip of [inset, line.totalLen - inset]) {
+        if (Number.isFinite(td.minLenBoth) && line.totalLen < td.minLenBoth && sTip > line.totalLen * 0.5) continue;
         const sp = samplePolylineAt(line, sTip);
-        queues.MedianDelineatorOrange.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
+        queues[td.model]?.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
       }
-    } else if (name === "御池通") {
-      if (isNarrowFlush) {
-        // Directly in front of Nijo Station West Exit: green flexible delineators every ~3.5m
-        const count = Math.max(2, Math.floor((line.totalLen - 2.0) / 3.5) + 1);
-        const step = (line.totalLen - 2.0) / Math.max(1, count - 1);
-        for (let i = 0; i < count; i++) {
-          const sp = samplePolylineAt(line, 1.0 + i * step);
-          queues.MedianDelineatorGreen.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-        }
-      } else {
-        // Wider raised median west toward Shichihonmatsu: box-trimmed hedges + dark-brown dual lights + orange nose posts
-        pushTiled("MedianHedge", line, 2.5, line.totalLen - 2.5, curbH, (w) => clamp((w - 0.65) / 1.2, 0.6, 1.2), 0.95);
-        pushLightRuns("MedianLightBrownDual", line, curbH, 32.0, 5.0);
-        for (const sTip of [0.8, line.totalLen - 0.8]) {
-          const sp = samplePolylineAt(line, sTip);
-          queues.MedianDelineatorOrange.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-        }
+    }
+
+    if (f.noseBollards && line.totalLen >= (f.noseBollards.minLen ?? 5.0)) {
+      const nb = f.noseBollards;
+      const inset = nb.inset ?? 1.5;
+      for (const sZ of [inset, line.totalLen - inset]) {
+        const sp = samplePolylineAt(line, sZ);
+        queues[nb.model]?.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
       }
-    } else if (name === "久世橋通") {
-      // Grassy top + sparse shrubs + median deciduous trees + silver lights + orange tip + zebra nose bollard
-      if (line.totalLen >= 10) {
-        for (let s = 4.5; s <= line.totalLen - 4.5; s += 8.5) {
-          const sp = samplePolylineAt(line, s);
-          queues.Shrub.push({ x: sp.x, y: sp.y + curbH - 0.02, z: sp.z, ry: s * 0.9, sx: 0.65, sy: 0.65, sz: 0.65 });
-        }
-      }
-      pushTrees(line, curbH, 22.0, 9.0, 0.78, 0.90, 2.0);
-      pushLightRuns("MedianLightSilverDual", line, curbH, 34.0, 6.5, 9.0);
-      for (const sTip of [0.6, line.totalLen - 0.6]) {
-        const sp = samplePolylineAt(line, sTip);
-        queues.MedianDelineatorOrange.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-      }
-      if (line.totalLen >= 5.0) {
-        for (const sZ of [1.8, line.totalLen - 1.8]) {
-          const sp = samplePolylineAt(line, sZ);
-          queues.MedianNoseZebra.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-        }
-      }
-    } else if (name === "京阪国道" || name === "南インター竹田線") {
-      if (isNarrowFlush) {
-        const count = Math.max(2, Math.floor((line.totalLen - 2.0) / 4.5) + 1);
-        const step = (line.totalLen - 2.0) / Math.max(1, count - 1);
-        for (let i = 0; i < count; i++) {
-          const sp = samplePolylineAt(line, 1.0 + i * step);
-          queues.MedianDelineatorOrange.push({ x: sp.x, y: sp.y + curbH, z: sp.z, ry: sp.yaw, sx: 1, sy: 1, sz: 1 });
-        }
-      } else {
-        // Divided highway: silver W-beam guardrail + tall silver dual lights + orange tip & keep-left sign at noses
-        pushTiled("MedianGuardrailSilver", line, 3.0, line.totalLen - 3.0, curbH, 1.0, 1.0);
-        pushLightRuns("MedianLightSilverDual", line, curbH, 36.0, 6.0);
-        for (const [sDel, sSign, outwardFlip] of [
-          [0.7, 2.0, Math.PI],
-          [line.totalLen - 0.7, line.totalLen - 2.0, 0],
-        ]) {
-          if (line.totalLen < 5.0 && outwardFlip === 0) continue;
-          const spD = samplePolylineAt(line, sDel);
-          queues.MedianDelineatorOrange.push({ x: spD.x, y: spD.y + curbH, z: spD.z, ry: spD.yaw, sx: 1, sy: 1, sz: 1 });
-          const spS = samplePolylineAt(line, sSign);
-          queues.MedianSignKeepLeft.push({ x: spS.x, y: spS.y + curbH, z: spS.z, ry: spS.yaw + outwardFlip, sx: 1, sy: 1, sz: 1 });
-        }
+    }
+
+    if (f.highwayNoses) {
+      const hn = f.highwayNoses;
+      const dIn = hn.delineatorInset ?? 0.7;
+      const sIn = hn.signInset ?? 2.0;
+      for (const [sDel, sSign, outwardFlip] of [
+        [dIn, sIn, Math.PI],
+        [line.totalLen - dIn, line.totalLen - sIn, 0],
+      ]) {
+        if (line.totalLen < (hn.minLenBoth ?? 5.0) && outwardFlip === 0) continue;
+        const spD = samplePolylineAt(line, sDel);
+        queues[hn.delineatorModel]?.push({ x: spD.x, y: spD.y + curbH, z: spD.z, ry: spD.yaw, sx: 1, sy: 1, sz: 1 });
+        const spS = samplePolylineAt(line, sSign);
+        queues[hn.signModel]?.push({ x: spS.x, y: spS.y + curbH, z: spS.z, ry: spS.yaw + outwardFlip, sx: 1, sy: 1, sz: 1 });
       }
     }
   }

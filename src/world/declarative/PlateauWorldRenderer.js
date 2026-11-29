@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
-import { createMedianFurnishingsGroup } from "./medianFurnishings.js";
+import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
 
 const DEFAULT_MATERIALS = {
   lowrise: 0xcfc8ba,
@@ -815,7 +815,7 @@ export function planFootbridgePiers(validFootbridges) {
  * zebra crossings, bridge-attached sidewalks and pedestrian bridges. Their
  * vertices already carry the selected PLATEAU road elevation, so they never
  * resample a competing surface at runtime. */
-function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = null) {
+function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = null, streetscapeDefs = null) {
   const result = [];
   const rowsMesh = (rows, name, material, lift = 0.03) => {
     if (!rows || rows.length < 2) return null;
@@ -887,19 +887,12 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     }
     const avgW = wSum / rows.length;
     const avgX = xSum / rows.length;
-    const name = median.name ?? "";
-    const isNarrowFlush = (name === "御池通" && avgW < 1.35) || (name === "京阪国道" && avgW < 0.85);
-    const curbH = isNarrowFlush ? 0.06 : 0.18;
+    const style = resolveMedianStyle(median, { avgW, avgX }, streetscapeDefs?.MEDIANS);
+    const curbH = style.curbH ?? 0.18;
     const baseOff = -0.04;
-    const grassTop =
-      !isNarrowFlush &&
-      (name === "五条通" ||
-        name === "久世橋通" ||
-        name === "御池通" ||
-        name === "京阪国道" ||
-        name === "南インター竹田線" ||
-        (name === "九条通り" && avgX >= 100));
-    const hasHazardNoses = name === "五条通";
+    const grassTop = Boolean(style.grassTop);
+    const hasHazardNoses = Boolean(style.hasHazardNoses);
+    const noseHazardLengthM = style.noseHazardLengthM ?? 3.6;
 
     const medianGroup = new THREE.Group();
     medianGroup.name = `osm-median:${median.id}`;
@@ -927,7 +920,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       if (grassMesh) medianGroup.add(grassMesh);
     }
 
-    // Extruded vertical curb walls (with separate hazard-striped nose geometry on Gojo-dori)
+    // Extruded vertical curb walls (with separate hazard-striped nose geometry where configured)
     const wallPos = [];
     const wallIdx = [];
     const hazPos = [];
@@ -951,7 +944,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
 
     for (let i = 0; i < rows.length - 1; i++) {
       const sMid = (arc[i] + arc[i + 1]) * 0.5;
-      const isNose = hasHazardNoses && (sMid < 3.6 || sMid > totalLen - 3.6);
+      const isNose = hasHazardNoses && (sMid < noseHazardLengthM || sMid > totalLen - noseHazardLengthM);
       const u0 = arc[i] / 0.7;
       const u1 = arc[i + 1] / 0.7;
       emitSideWall(rows[i][0], rows[i + 1][0], u0, u1, isNose);
@@ -1087,27 +1080,35 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     if (mesh) result.push(mesh);
   }
   const validFootbridges = filterValidFootbridges(details.footbridges ?? []);
-  result.push(...buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld));
+  result.push(...buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld, streetscapeDefs?.FOOTBRIDGES));
   return result;
 }
 
-/** Build Street-View-accurate pedestrian overpass meshes with corner piers, spiral core column, and open picket rails. */
-function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld) {
+/** Build pedestrian overpass meshes with corner piers, spiral core column, open picket rails, and optional privacy screens. */
+function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld, footbridgeDefs = null) {
   if (!validFootbridges.length) return [];
-  const steelMat = new THREE.MeshLambertMaterial({ color: 0xa3b2a5 });
-  const railAccentMat = new THREE.MeshLambertMaterial({ color: 0x91a394 });
-  const walkwayMat = new THREE.MeshLambertMaterial({ color: 0x858a8c });
-  const lowerPanelMat = new THREE.MeshLambertMaterial({ color: 0xe2e4dc });
-  const baseCollarMat = new THREE.MeshLambertMaterial({ color: 0x9b9e99 });
+  const matCfg = footbridgeDefs?.materials ?? {};
+  const steelMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.steelColor, 0xa3b2a5) });
+  const railAccentMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.railAccentColor, 0x91a394) });
+  const walkwayMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.walkwayColor, 0x858a8c) });
+  const lowerPanelMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.lowerPanelColor, 0xe2e4dc) });
+  const baseCollarMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.baseCollarColor, 0x9b9e99) });
   const privacyPanelMat = new THREE.MeshLambertMaterial({
-    color: 0xe6e8e0,
+    color: colorValue(matCfg.privacyPanelColor, 0xe6e8e0),
     transparent: true,
-    opacity: 0.78,
+    opacity: matCfg.privacyPanelOpacity ?? 0.78,
     side: THREE.DoubleSide,
   });
   const postGeometry = new THREE.BoxGeometry(0.048, 1.02, 0.048);
   const tempObj = new THREE.Object3D();
   const cornerTurnThreshold = (35 * Math.PI) / 180;
+
+  const privacyScreensBySeg = new Map();
+  for (const screenDef of footbridgeDefs?.privacyScreens ?? []) {
+    const key = `${screenDef.structureId}:${screenDef.segmentIndex}`;
+    if (!privacyScreensBySeg.has(key)) privacyScreensBySeg.set(key, []);
+    privacyScreensBySeg.get(key).push(screenDef);
+  }
 
   const piers = planFootbridgePiers(validFootbridges);
   const piersByStructure = new Map();
@@ -1221,13 +1222,15 @@ function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld) {
         }
       }
 
-      // Frosted privacy screen on northern half of Keihan-Kokudoguchi West span over Kujo-dori
-      if (structure.id === "pedestrian-284620455" && i === 2) {
-        const t0 = 0.02;
-        const t1 = 0.52;
-        const panelLen = length * (t1 - t0);
+      for (const screenDef of privacyScreensBySeg.get(`${structure.id}:${i}`) ?? []) {
+        const t0 = screenDef.tStart ?? 0;
+        const t1 = screenDef.tEnd ?? 1;
+        const panelLen = length * Math.max(0, t1 - t0);
+        if (panelLen < 0.2) continue;
+        const screenH = screenDef.heightM ?? 1.85;
+        const mullionStep = screenDef.mullionStepM ?? 2.2;
         const tm = (t0 + t1) / 2;
-        const off = -(width / 2 - 0.04);
+        const off = (screenDef.side ?? -1) * (width / 2 - 0.04);
         const ox = Math.cos(heading) * off;
         const oz = -Math.sin(heading) * off;
         const px = a[0] + dx * tm + ox;
@@ -1235,10 +1238,10 @@ function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld) {
         const pz = a[2] + dz * tm + oz;
 
         const screen = new THREE.Mesh(
-          new THREE.BoxGeometry(0.035, 1.85, panelLen),
+          new THREE.BoxGeometry(0.035, screenH, panelLen),
           privacyPanelMat,
         );
-        screen.position.set(px, py + 1.02, pz);
+        screen.position.set(px, py + 0.095 + screenH / 2, pz);
         screen.rotation.y = heading;
         group.add(screen);
 
@@ -1246,16 +1249,16 @@ function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld) {
           new THREE.BoxGeometry(0.07, 0.06, panelLen + 0.04),
           steelMat,
         );
-        topFrame.position.set(px, py + 1.96, pz);
+        topFrame.position.set(px, py + 0.11 + screenH, pz);
         topFrame.rotation.y = heading;
         group.add(topFrame);
 
-        const mullionCount = Math.max(2, Math.round(panelLen / 2.2) + 1);
-        const mullionGeo = new THREE.BoxGeometry(0.055, 1.86, 0.055);
+        const mullionCount = Math.max(2, Math.round(panelLen / mullionStep) + 1);
+        const mullionGeo = new THREE.BoxGeometry(0.055, screenH + 0.01, 0.055);
         for (let m = 0; m < mullionCount; m++) {
           const t = t0 + ((t1 - t0) * m) / (mullionCount - 1);
           const mullion = new THREE.Mesh(mullionGeo, steelMat);
-          mullion.position.set(a[0] + dx * t + ox, a[1] + dy * t + 1.02, a[2] + dz * t + oz);
+          mullion.position.set(a[0] + dx * t + ox, a[1] + dy * t + 0.095 + screenH / 2, a[2] + dz * t + oz);
           mullion.rotation.y = heading;
           group.add(mullion);
         }
@@ -1862,8 +1865,9 @@ export class PlateauWorldRenderer {
         this.add(mesh.name, mesh);
       }
       for (const mesh of drivingSurfacePatchMeshes(this.routeData?.drivingNetwork)) this.add(mesh.name, mesh);
-      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath)) this.add(mesh.name, mesh);
-      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork));
+      const streetscapeDefs = this.routeData?.definitions?.streetscape ?? null;
+      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath, streetscapeDefs)) this.add(mesh.name, mesh);
+      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork, streetscapeDefs?.MEDIANS));
     }
     if (documents["osm-road-overlays"]) {
       // Road markings come from the compiled driving network above. Ignore
