@@ -53,12 +53,13 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 
 | ファイル | スコープ | 内容 | 主な消費者 |
 | --- | --- | --- | --- |
-| landmarks.json | Region | 東寺・京都水族館・京都タワー・壬生操車場・終点転回場(`TERMINUS_LOTS[]`)の地域共通ワールド座標と `corridorRadiusM` | src/world/landmarks.js |
-| nature.json | Region | 橋桁スパン例外(`BRIDGE_SPAN`)、川深さ・欄干寸法・樹木密度・街路樹配置、地域公園配列(`PARKS[]` + `worldPos`/`corridorRadiusM`) | src/world/nature.js |
-| railways.json | Region | JR在来線アンダーパス既定値、新幹線高架、高速高架既定値と `variantRules` 配列 | src/world/railways.js |
+| landmarks.json | Region | 東寺(五重塔・三門・金堂・築地塀基準座標)・京都タワー・壬生操車場・終点転回場(`TERMINUS_LOTS[]`)の地域共通ワールド座標と `corridorRadiusM` | src/world/landmarks.js |
+| nature.json | Region | 橋桁スパン例外(`BRIDGE_SPAN`)、川深さ・欄干寸法・樹木密度、実在並木区間(`AVENUE_TREE_SEGMENTS[]` + `fromPos`/`toPos`/`corridorRadiusM`)、地域公園配列(`PARKS[]` + `worldPos`/`corridorRadiusM`) | src/world/nature.js |
+| railways.json | Region | JR在来線アンダーパス既定値、新幹線高架、高速高架既定値と `variantRules` 配列、高架路線配列(`ELEVATED_RAILWAYS[]` + `corridorAnchor`/`corridorRadiusM`) | src/world/railways.js |
+| streetscape.json | Region | 道路別中央分離帯プロファイル(`MEDIANS.rules[]`: 縁石高・芝張・ゼブラノーズ・植栽/防護柵/街灯/デリネータ構成)と歩道橋個別オーバーライド(`FOOTBRIDGES`: 色・目隠しパネル `privacyScreens[]`) | src/world/declarative/PlateauWorldRenderer.js / medianFurnishings.js |
 | signals.json | Region | 信号位相(周期42s/青22s/黄3s)、フォールバック信号設定 | src/world/traffic/signals.js |
 | npc-vehicles.json | Region | NPC車5種(車種・塗色・寸法・最高速・物理クラス) | src/world/traffic/agents.js |
-| route-semantics.json | Route | 系統番号、タイトルUIメタデータ、起終点、除外停留所、汎用方向幕配列(`headsignPhases[]`)・対向車幕(`oncomingHeadsign`) | loadSession.js / destinationDisplay.js / screens.js / minimap.js |
+| route-semantics.json | Route | 系統番号、タイトルUIメタデータ、起終点、除外停留所、屋根付き停留所(`shelteredStops[]`)、汎用方向幕配列(`headsignPhases[]`)・対向車幕(`oncomingHeadsign`) | loadSession.js / destinationDisplay.js / screens.js / minimap.js |
 | timetable.json | Route | 固定時刻表29エントリ(9:56二条駅西口発〜10:44久我石原町着) | src/game/timetable.js |
 | announcements.json | Route | 車内放送文言4種(`{stop}` は停留所名に置換) | src/audio/announcements.js |
 

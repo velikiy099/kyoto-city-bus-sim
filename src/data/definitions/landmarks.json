@@ -3,9 +3,9 @@
   "TOJI_POS": {
     "pagoda": { "x": 590.22, "z": -578.63, "note": "PLATEAU measuredHeight=55.0 の建物中心" },
     "kondo": { "x": 496.62, "z": -632.03, "note": "PLATEAU 金堂(高さ24.9m)の建物中心" },
-    "nandaimon": { "x": 495.37, "z": -540.99, "halfGap": 13.3, "note": "南大門(屋根全長23.6m)" },
-    "todaimon": { "x": 618.51, "z": -667.9, "halfGap": 9.3, "note": "東大門・不開門(同15.4m)" },
-    "keigamon": { "x": 618.51, "z": -799.26, "halfGap": 9.4, "note": "慶賀門(同15.65m)" }
+    "nandaimon": { "x": 495.37, "z": -540.99, "halfGap": 8.85, "note": "南大門(外装側壁±8.85m, 屋根全長24.6m)" },
+    "todaimon": { "x": 618.51, "z": -667.9, "halfGap": 5.88, "note": "東大門・不開門(外装側壁±5.88m, 屋根全長16.6m)" },
+    "keigamon": { "x": 618.51, "z": -799.26, "halfGap": 6.07, "note": "慶賀門(外装側壁±6.07m, 屋根全長16.6m)" }
   },
   "TOJI_REFS": {
     "bounds": { "northRefZ": -792.8, "westX": 361.04 },
@@ -23,12 +23,6 @@
       "corridorRadiusM": 250
     }
   ],
-  "AQUARIUM": {
-    "worldPos": { "x": 537.95, "z": -1520.06, "ry": 0.0085 },
-    "parkHalfWidthM": 75,
-    "exclusionRadiusM": 95,
-    "corridorRadiusM": 450
-  },
   "KYOTO_TOWER": {
     "worldPos": { "x": 1251.28, "z": -1541.78 },
     "exclusionRadiusM": 60,

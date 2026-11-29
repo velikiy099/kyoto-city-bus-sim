@@ -1,0 +1,158 @@
+{
+  "note": "京都市域の道路付帯景観（中央分離帯の道路別プロファイル・歩道橋の個別オーバーライド）定義。regionRegistry.js 経由でロードされる Region 層カタログ。",
+  "MEDIANS": {
+    "defaults": {
+      "curbH": 0.18,
+      "isNarrowFlush": false,
+      "grassTop": false,
+      "hasHazardNoses": false,
+      "noseHazardLengthM": 3.6,
+      "furnishing": null
+    },
+    "rules": [
+      {
+        "id": "gojo-dori",
+        "match": { "name": "五条通" },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "hasHazardNoses": true,
+          "furnishing": {
+            "noseDelineators": { "model": "MedianDelineatorOrange", "inset": 0.65, "lateralFracs": [-0.3, 0, 0.3] },
+            "doubleHedge": { "model": "MedianHedge", "inset": 3.5, "widthFactor": 0.14, "minScaleX": 1.0, "maxScaleX": 1.55, "scaleY": 1.08, "lateralOffsetMax": 2.2, "lateralWidthFactor": 0.24 },
+            "trees": { "spacing": 18.0, "inset": 9.0, "minScale": 0.92, "maxScale": 1.08, "minWidth": 4.0 },
+            "lights": { "model": "MedianLightBrownDual", "spacing": 32.0, "inset": 4.2 }
+          }
+        }
+      },
+      {
+        "id": "kujo-dori-east-wide",
+        "match": { "name": "九条通り", "minAvgX": 100, "minAvgW": 2.3 },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "centerTile": { "model": "MedianHedge", "inset": 2.5, "widthMinus": 0.9, "widthDiv": 1.2, "minScaleX": 0.55, "maxScaleX": 1.35, "scaleY": 0.65 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 34.0, "inset": 6.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.8, "minLenBoth": 3.0 }
+          }
+        }
+      },
+      {
+        "id": "kujo-dori-east-narrow",
+        "match": { "name": "九条通り", "minAvgX": 100 },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "centerTile": { "model": "MedianFenceBrown", "inset": 2.0, "scaleX": 1.0, "scaleY": 1.0 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 34.0, "inset": 6.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.8, "minLenBoth": 3.0 }
+          }
+        }
+      },
+      {
+        "id": "kujo-dori-west",
+        "match": { "name": "九条通り" },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": false,
+          "furnishing": {
+            "centerTile": { "model": "MedianFenceBrown", "inset": 2.0, "scaleX": 1.0, "scaleY": 1.0 },
+            "noseBollards": { "model": "MedianNoseZebra", "inset": 1.5, "minLen": 5.0 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 34.0, "inset": 6.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.8, "minLenBoth": 3.0 }
+          }
+        }
+      },
+      {
+        "id": "oike-dori-narrow-flush",
+        "match": { "name": "御池通", "maxAvgW": 1.35 },
+        "style": {
+          "curbH": 0.06,
+          "isNarrowFlush": true,
+          "grassTop": false,
+          "furnishing": {
+            "delineatorLine": { "model": "MedianDelineatorGreen", "spacing": 3.5, "inset": 1.0 }
+          }
+        }
+      },
+      {
+        "id": "oike-dori-wide",
+        "match": { "name": "御池通" },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "centerTile": { "model": "MedianHedge", "inset": 2.5, "widthMinus": 0.65, "widthDiv": 1.2, "minScaleX": 0.6, "maxScaleX": 1.2, "scaleY": 0.95 },
+            "lights": { "model": "MedianLightBrownDual", "spacing": 32.0, "inset": 5.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.8 }
+          }
+        }
+      },
+      {
+        "id": "kuzebashi-dori",
+        "match": { "name": "久世橋通" },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "shrubLine": { "model": "Shrub", "spacing": 8.5, "inset": 4.5, "minLen": 10.0, "scale": 0.65 },
+            "trees": { "spacing": 22.0, "inset": 9.0, "minScale": 0.78, "maxScale": 0.9, "minWidth": 2.0 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 34.0, "inset": 6.5, "phaseOffset": 9.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.6 },
+            "noseBollards": { "model": "MedianNoseZebra", "inset": 1.8, "minLen": 5.0 }
+          }
+        }
+      },
+      {
+        "id": "keihan-kokudo-narrow-flush",
+        "match": { "name": "京阪国道", "maxAvgW": 0.85 },
+        "style": {
+          "curbH": 0.06,
+          "isNarrowFlush": true,
+          "grassTop": false,
+          "furnishing": {
+            "delineatorLine": { "model": "MedianDelineatorOrange", "spacing": 4.5, "inset": 1.0 }
+          }
+        }
+      },
+      {
+        "id": "route1-divided-highway",
+        "match": { "names": ["京阪国道", "南インター竹田線"] },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "centerTile": { "model": "MedianGuardrailSilver", "inset": 3.0, "scaleX": 1.0, "scaleY": 1.0 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 36.0, "inset": 6.0 },
+            "highwayNoses": { "delineatorModel": "MedianDelineatorOrange", "signModel": "MedianSignKeepLeft", "delineatorInset": 0.7, "signInset": 2.0, "minLenBoth": 5.0 }
+          }
+        }
+      }
+    ]
+  },
+  "FOOTBRIDGES": {
+    "materials": {
+      "steelColor": "#a3b2a5",
+      "railAccentColor": "#91a394",
+      "walkwayColor": "#858a8c",
+      "lowerPanelColor": "#e2e4dc",
+      "baseCollarColor": "#9b9e99",
+      "privacyPanelColor": "#e6e8e0",
+      "privacyPanelOpacity": 0.78
+    },
+    "privacyScreens": [
+      {
+        "structureId": "pedestrian-284620455",
+        "segmentIndex": 2,
+        "side": -1,
+        "tStart": 0.02,
+        "tEnd": 0.52,
+        "heightM": 1.85,
+        "mullionStepM": 2.2,
+        "note": "京阪国道口歩道橋・西スパン北半分の西側面（第二足立病院側）目隠しパネル"
+      }
+    ]
+  }
+}

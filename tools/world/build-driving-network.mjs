@@ -3793,6 +3793,15 @@ function buildStopLinesAndDividers() {
     const tx = edx / elen, tz = edz / elen;
     const nx = -tz, nz = tx;
     const cx = pEnd[0] - tx * 1.2, cz = pEnd[2] - tz * 1.2;
+    let bestStopD = Infinity, bestStopS = 0;
+    for (let i = 0; i < roadCenter.length; i += 2) {
+      const d = Math.hypot(roadCenter[i].x - cx, roadCenter[i].z - cz);
+      if (d < bestStopD) {
+        bestStopD = d;
+        bestStopS = nodes[i].s;
+      }
+    }
+    if (bestStopD < 14 && withinAnyOverpass(bestStopS)) continue;
     if (mainStopLines.some((m) =>
       Math.hypot(m.pt[0] - cx, m.pt[1] - cz) < 12
       && m.dir[0] * tx + m.dir[1] * tz > 0.7

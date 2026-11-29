@@ -1,9 +1,51 @@
 {
-  "note": "自然要素のOSM実測由来データと配置定数。座標系はゲーム座標(m)。",
+  "note": "自然要素と地域共通の実在並木区間(AVENUE_TREE_SEGMENTS: 路線コリドー距離で自動フィルタ)定義。座標系はゲーム座標(m)。",
   "RIVER_DEPTH": 3.2,
   "BRIDGE_RAIL": { "clearanceM": 1.1, "heightM": 1.0, "widthM": 0.32, "segmentLengthM": 6 },
   "TREE_DENSITY": { "forestAreaM2PerTree": 15, "scrubAreaM2PerTree": 30 },
-  "STREET_TREES": { "startS": 40, "routeFraction": 0.62, "stepM": 42, "sidewalkOffsetM": 2.4 },
+  "AVENUE_TREE_SEGMENTS": [
+    {
+      "id": "omiya-shichijo-to-jr",
+      "note": "七条大宮～JR在来線交差手前・大宮通・両側歩道",
+      "fromPos": [631.6, -1585.0],
+      "toPos": [635.3, -1247.0],
+      "corridorRadiusM": 40,
+      "sides": [-1, 1],
+      "stepM": 16,
+      "searchMinM": 9.5,
+      "searchMaxM": 16.0
+    },
+    {
+      "id": "omiya-hachijo-to-kujo",
+      "note": "八条大宮～九条大宮・大宮通・両側歩道（東寺慶賀門・東大門前を回避）",
+      "fromPos": [638.0, -1067.0],
+      "toPos": [640.0, -537.0],
+      "corridorRadiusM": 40,
+      "sides": [-1, 1],
+      "stepM": 16,
+      "searchMinM": 9.5,
+      "searchMaxM": 18.0,
+      "avoidPoints": [
+        [628.0, -799.3, 10],
+        [628.0, -667.9, 10],
+        [626.8, -604.9, 8]
+      ]
+    },
+    {
+      "id": "kujo-toji-south-north-sidewalk",
+      "note": "東寺南側の九条通・北側歩道のみ（東寺南大門前を回避）",
+      "fromPos": [615.0, -509.0],
+      "toPos": [380.0, -499.0],
+      "corridorRadiusM": 40,
+      "sides": [1],
+      "stepM": 16,
+      "searchMinM": 16.5,
+      "searchMaxM": 23.5,
+      "avoidPoints": [
+        [495.4, -525.0, 15]
+      ]
+    }
+  ],
   "BRIDGE_SPAN": {
     "paddingM": 10,
     "exactWidthBridges": ["久我橋(桂川)", "天神橋(西高瀬川)"],

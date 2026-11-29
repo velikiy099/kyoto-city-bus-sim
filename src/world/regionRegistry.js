@@ -17,6 +17,8 @@ export const REGIONS = {
         import("../data/definitions/signals.json").then((m) => m.default),
       npcVehicles: () =>
         import("../data/definitions/npc-vehicles.json").then((m) => m.default),
+      streetscape: () =>
+        import("../data/definitions/streetscape.json").then((m) => m.default),
     },
   },
 };

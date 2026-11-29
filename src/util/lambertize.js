@@ -8,6 +8,8 @@ const GLASS = {
   BusGlass: { color: 0x46545f, opacity: 0.28 },
   BusGlassDark: { color: 0x20282e, opacity: 0.55 },
   CarGlass: { color: 0x232e38, opacity: 0.8 },
+  StopGlass: { color: 0xc8d8df, opacity: 0.34 },
+  StopRoofGlass: { color: 0xd0dce0, opacity: 0.44 },
 };
 
 const cache = new Map();

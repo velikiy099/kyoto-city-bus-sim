@@ -1,11 +1,19 @@
 import * as THREE from "three";
 import { terrainHeightAtWorld } from "./declarative/continuousTerrain.js";
 import { makeCar, makeTruck } from "./traffic/vehicleModels.js";
+import { isNearRouteCorridor } from "../route/corridor.js";
 
 const DEFAULT_RAILWAY_DEFS = {
   CONVENTIONAL_UNDERPASS: { trackCountDefault: 6, trackSpacingM: 3.2, approachDefaultM: 52, deckHalfDefaultM: 7.2 },
   SHINKANSEN_VIADUCT: { deckY: 8.2, pierRowsM: [-70, -35, 0, 35, 70] },
   EXPRESSWAY_VIADUCT: { deckY: 7.0, pierRowsDefaultM: [-75, 75], variantRules: [] },
+  ELEVATED_RAILWAY_DEFAULTS: {
+    soffitOffset: 6.8,
+    deckTopOffset: 8.1,
+    parapetHeight: 1.35,
+    pierStepM: 24,
+    catenaryStepM: 36,
+  },
 };
 
 const mat = (color, opts = {}) =>
@@ -530,8 +538,237 @@ function createExpresswayTraffic(scene, trackPolylines) {
         a[2] + (b[2] - a[2]) * t + nz * r.laneOffset,
       );
       r.mesh.rotation.y = Math.atan2(b[0] - a[0], b[2] - a[2]);
+      r.mesh.userData.updateWheels?.(r.speed, dt, 0);
     }
   };
+}
+
+function resampleProfile(points, maxStep = 6) {
+  const out = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(1, Math.ceil(dist / maxStep));
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps;
+      out.push([
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+      ]);
+    }
+  }
+  return out;
+}
+
+/** Variable-width double-track JR concrete viaduct with acoustic barriers, tracks, catenary portals, and road-clearing portal piers. */
+function buildElevatedRailwayViaduct(scene, spec, routePath, halfWidthAt, defaults) {
+  const rawPts = spec.points ?? [];
+  if (rawPts.length < 2) return false;
+  const anchor = spec.corridorAnchor ?? [rawPts[0][0], rawPts[0][1]];
+  if (!isNearRouteCorridor(routePath, anchor[0], anchor[1], spec.corridorRadiusM ?? 450)) {
+    return false;
+  }
+
+  const soffitOffset = Number(spec.soffitOffset ?? defaults.soffitOffset ?? 6.8);
+  const deckTopOffset = Number(spec.deckTopOffset ?? defaults.deckTopOffset ?? 8.1);
+  const parapetHeight = Number(spec.parapetHeight ?? defaults.parapetHeight ?? 1.35);
+  const pierStepM = Number(spec.pierStepM ?? defaults.pierStepM ?? 24);
+  const catenaryStepM = Number(spec.catenaryStepM ?? defaults.catenaryStepM ?? 36);
+  const clearZones = spec.pierClearZones ?? [];
+
+  const points = resampleProfile(rawPts, 6);
+  const frames = [];
+  let sAccum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    const dx = next[0] - prev[0], dz = next[1] - prev[1];
+    const len = Math.hypot(dx, dz) || 1;
+    if (i > 0) sAccum += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    frames.push({
+      x: points[i][0],
+      z: points[i][1],
+      hw: points[i][2],
+      trackHalfSep: points[i][3],
+      tx: dx / len,
+      tz: dz / len,
+      nx: -dz / len,
+      nz: dx / len,
+      s: sAccum,
+      rawGy: terrainHeightAtWorld(points[i][0], points[i][1]),
+    });
+  }
+  const totalLen = sAccum;
+  const deckThickness = deckTopOffset - soffitOffset;
+  for (let i = 0; i < frames.length; i++) {
+    let sum = 0, count = 0;
+    for (let j = Math.max(0, i - 2); j <= Math.min(frames.length - 1, i + 2); j++) {
+      sum += frames[j].rawGy;
+      count++;
+    }
+    const baseGy = Math.max(frames[i].rawGy, sum / count);
+    frames[i].soffitY = baseGy + soffitOffset;
+    frames[i].deckTopY = frames[i].soffitY + deckThickness;
+  }
+
+  const group = new THREE.Group();
+  group.name = `elevated-railway:${spec.id ?? spec.name ?? "viaduct"}`;
+
+  // Box girder deck top, concrete soffit, fascia webs, acoustic barriers, and coping
+  const ballastMat = mat(0x5b5852, { side: THREE.DoubleSide });
+  const soffitMat = mat(0xb0b4b0, { side: THREE.DoubleSide });
+  const concreteMat = mat(0xc2c6c2, { side: THREE.DoubleSide });
+  const barrierMat = mat(0xc9cdc8, { side: THREE.DoubleSide });
+  const copingMat = mat(0x8e9390, { side: THREE.DoubleSide });
+
+  addRibbonMesh(
+    group,
+    frames.map((f) => [
+      [f.x + f.nx * (f.hw - 0.15), f.deckTopY, f.z + f.nz * (f.hw - 0.15)],
+      [f.x - f.nx * (f.hw - 0.15), f.deckTopY, f.z - f.nz * (f.hw - 0.15)],
+    ]),
+    ballastMat,
+    `${group.name}:deck`,
+  );
+  addRibbonMesh(
+    group,
+    frames.map((f) => [
+      [f.x - f.nx * (f.hw - 0.45), f.soffitY, f.z - f.nz * (f.hw - 0.45)],
+      [f.x + f.nx * (f.hw - 0.45), f.soffitY, f.z + f.nz * (f.hw - 0.45)],
+    ]),
+    soffitMat,
+    `${group.name}:soffit`,
+  );
+
+  for (const side of [-1, 1]) {
+    addRibbonMesh(
+      group,
+      frames.map((f) => [
+        [f.x + f.nx * side * f.hw, f.deckTopY, f.z + f.nz * side * f.hw],
+        [f.x + f.nx * side * (f.hw - 0.45), f.soffitY, f.z + f.nz * side * (f.hw - 0.45)],
+      ]),
+      concreteMat,
+      `${group.name}:fascia:${side}`,
+    );
+    const wx = (f) => f.x + f.nx * side * (f.hw - 0.14);
+    const wz = (f) => f.z + f.nz * side * (f.hw - 0.14);
+    addRibbonMesh(
+      group,
+      frames.map((f) => [
+        [wx(f), f.deckTopY, wz(f)],
+        [wx(f), f.deckTopY + parapetHeight, wz(f)],
+      ]),
+      barrierMat,
+      `${group.name}:barrier:${side}`,
+    );
+    addRibbonMesh(
+      group,
+      frames.map((f) => [
+        [wx(f), f.deckTopY + parapetHeight, wz(f)],
+        [wx(f), f.deckTopY + parapetHeight + 0.16, wz(f)],
+      ]),
+      copingMat,
+      `${group.name}:coping:${side}`,
+    );
+  }
+
+  // Dual 1067mm tracks (sleeper beds, steel rails, and overhead catenary wires)
+  const addCenteredRibbon = (offsetFn, halfSpan, yDelta, material, suffix) => {
+    addRibbonMesh(
+      group,
+      frames.map((f) => {
+        const off = offsetFn(f);
+        return [
+          [f.x + f.nx * (off + halfSpan), f.deckTopY + yDelta, f.z + f.nz * (off + halfSpan)],
+          [f.x + f.nx * (off - halfSpan), f.deckTopY + yDelta, f.z + f.nz * (off - halfSpan)],
+        ];
+      }),
+      material,
+      `${group.name}:${suffix}`,
+    );
+  };
+  const sleeperMat = mat(0x4e4840, { side: THREE.DoubleSide });
+  const railMat = mat(0xcbd0d5, { side: THREE.DoubleSide });
+  const wireMat = mat(0x3e4347, { side: THREE.DoubleSide });
+  const gaugeHalf = 1.067 / 2;
+  for (const trackSide of [-1, 1]) {
+    const label = trackSide < 0 ? "R" : "L";
+    addCenteredRibbon((f) => trackSide * f.trackHalfSep, 1.05, 0.05, sleeperMat, `sleeper:${label}`);
+    addCenteredRibbon((f) => trackSide * f.trackHalfSep - gaugeHalf, 0.06, 0.12, railMat, `railA:${label}`);
+    addCenteredRibbon((f) => trackSide * f.trackHalfSep + gaugeHalf, 0.06, 0.12, railMat, `railB:${label}`);
+    addCenteredRibbon((f) => trackSide * f.trackHalfSep, 0.03, 5.1, wireMat, `contactWire:${label}`);
+    addCenteredRibbon((f) => trackSide * f.trackHalfSep, 0.03, 5.8, wireMat, `messengerWire:${label}`);
+  }
+
+  // Overhead steel catenary portals
+  const mastMat = mat(0x6f767c);
+  const mastGeo = new THREE.BoxGeometry(0.26, 5.9, 0.26);
+  let lastCatenaryS = -catenaryStepM;
+  for (const f of frames) {
+    if (f.s < 10 || totalLen - f.s < 10) continue;
+    if (f.s - lastCatenaryS < catenaryStepM) continue;
+    lastCatenaryS = f.s;
+    const portal = new THREE.Group();
+    portal.position.set(f.x, f.deckTopY, f.z);
+    portal.rotation.y = Math.atan2(f.tx, f.tz);
+    const mastX = f.hw - 0.35;
+    for (const side of [-1, 1]) {
+      const mast = new THREE.Mesh(mastGeo, mastMat);
+      mast.position.set(side * mastX, 5.9 / 2, 0);
+      portal.add(mast);
+    }
+    const topBeam = new THREE.Mesh(new THREE.BoxGeometry(2 * (f.hw - 0.25), 0.28, 0.26), mastMat);
+    topBeam.position.set(0, 5.75, 0);
+    const lowerArm = new THREE.Mesh(new THREE.BoxGeometry(2 * mastX, 0.14, 0.14), mastMat);
+    lowerArm.position.set(0, 5.15, 0);
+    portal.add(topBeam, lowerArm);
+    group.add(portal);
+  }
+
+  // Concrete portal piers (clearing pierClearZones and route carriageway)
+  const pierMat = mat(0x9fa39f);
+  const capMat = mat(0xa8aca8);
+  let lastPierS = -pierStepM;
+  for (const f of frames) {
+    if (f.s < 8 || totalLen - f.s < 8) continue;
+    if (f.s - lastPierS < pierStepM) continue;
+    if (clearZones.some((zone) => f.z >= zone.zMin && f.z <= zone.zMax)) continue;
+    const colOffset = Math.max(2.6, f.hw - 1.55);
+    const checkPoints = [
+      [f.x, f.z],
+      [f.x + f.nx * colOffset, f.z + f.nz * colOffset],
+      [f.x - f.nx * colOffset, f.z - f.nz * colOffset],
+    ];
+    const blocksRoad = checkPoints.some(([px, pz]) => {
+      const pr = routePath?.closestS?.([px, pz]);
+      if (!pr) return false;
+      const minClear = halfWidthAt(pr.s) + 6.0;
+      return pr.dist < minClear;
+    });
+    if (blocksRoad) continue;
+
+    lastPierS = f.s;
+    const yaw = Math.atan2(f.tx, f.tz);
+    for (const side of [-1, 1]) {
+      const px = f.x + f.nx * side * colOffset;
+      const pz = f.z + f.nz * side * colOffset;
+      const localGy = terrainHeightAtWorld(px, pz);
+      const pierH = Math.max(1.2, f.soffitY - localGy);
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.15, pierH, 1.5), pierMat);
+      col.position.set(px, localGy + pierH / 2, pz);
+      col.rotation.y = yaw;
+      group.add(col);
+    }
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(2 * colOffset + 1.4, 0.95, 1.55), capMat);
+    cap.position.set(f.x, f.soffitY - 0.95 / 2, f.z);
+    cap.rotation.y = yaw;
+    group.add(cap);
+  }
+
+  scene.add(group);
+  return true;
 }
 
 export function buildRailways(scene, path, structures = [], osmExpressways = [], options = {}) {
@@ -540,6 +777,7 @@ export function buildRailways(scene, path, structures = [], osmExpressways = [],
     CONVENTIONAL_UNDERPASS: { ...DEFAULT_RAILWAY_DEFS.CONVENTIONAL_UNDERPASS, ...(options?.defs?.CONVENTIONAL_UNDERPASS ?? {}) },
     SHINKANSEN_VIADUCT: { ...DEFAULT_RAILWAY_DEFS.SHINKANSEN_VIADUCT, ...(options?.defs?.SHINKANSEN_VIADUCT ?? {}) },
     EXPRESSWAY_VIADUCT: { ...DEFAULT_RAILWAY_DEFS.EXPRESSWAY_VIADUCT, ...(options?.defs?.EXPRESSWAY_VIADUCT ?? {}) },
+    ELEVATED_RAILWAY_DEFAULTS: { ...DEFAULT_RAILWAY_DEFS.ELEVATED_RAILWAY_DEFAULTS, ...(options?.defs?.ELEVATED_RAILWAY_DEFAULTS ?? {}) },
   };
   const ctx = {
     defs,
@@ -561,6 +799,12 @@ export function buildRailways(scene, path, structures = [], osmExpressways = [],
     const track = buildOsmExpressway(scene, spec, path, ctx.halfWidthAt);
     if (track?.length >= 2) elevatedTracks.push(track);
   }
+  let elevatedRailCount = 0;
+  for (const spec of options?.defs?.ELEVATED_RAILWAYS ?? []) {
+    if (buildElevatedRailwayViaduct(scene, spec, path, ctx.halfWidthAt, defs.ELEVATED_RAILWAY_DEFAULTS)) {
+      elevatedRailCount++;
+    }
+  }
   const update = createExpresswayTraffic(scene, elevatedTracks);
-  return { count: structures.length + osmExpressways.length, update };
+  return { count: structures.length + osmExpressways.length + elevatedRailCount, update };
 }

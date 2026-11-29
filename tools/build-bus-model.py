@@ -43,9 +43,19 @@ DEFAULT_RENDER_DIR = TOOLS_DIR / "cache" / "bus-renders"
 KEEP_OBJECTS = frozenset({"Passenger", "Sedan", "TreeA", "TreeB", "Truck"})
 
 
+def _is_kept_object(obj):
+    """Return True if `obj` or any of its ancestors is in `KEEP_OBJECTS`."""
+    cur = obj
+    while cur is not None:
+        if cur.name in KEEP_OBJECTS:
+            return True
+        cur = cur.parent
+    return False
+
+
 def _clean_old_bus_objects():
-    """Remove all objects except the 5 preserved non-bus assets."""
-    to_remove = [o for o in bpy.data.objects if o.name not in KEEP_OBJECTS]
+    """Remove all objects except the preserved non-bus assets and their descendants."""
+    to_remove = [o for o in bpy.data.objects if not _is_kept_object(o)]
     for o in to_remove:
         bpy.data.objects.remove(o, do_unlink=True)
 
@@ -86,7 +96,7 @@ def _select_bus_hierarchy():
 
 def _print_audit_summary():
     """Print Blender Z-up and Three.js Y-up bounding box and triangle statistics."""
-    bus_meshes = [o for o in bpy.data.objects if o.name not in KEEP_OBJECTS and o.type == "MESH"]
+    bus_meshes = [o for o in bpy.data.objects if not _is_kept_object(o) and o.type == "MESH"]
 
     all_x, all_y, all_z = [], [], []
     body_x, body_y, body_z = [], [], []
@@ -189,9 +199,8 @@ def _render_verification_views(render_dir: Path):
     sc.view_settings.look = "None"
 
     # Hide preserved non-bus objects during rendering so they don't photobomb bus views
-    for name in KEEP_OBJECTS:
-        o = bpy.data.objects.get(name)
-        if o:
+    for o in bpy.data.objects:
+        if _is_kept_object(o):
             o.hide_render = True
 
     # Setup bright neutral sky world
@@ -303,9 +312,8 @@ def _render_verification_views(render_dir: Path):
     bpy.data.cameras.remove(cam_data)
     bpy.data.meshes.remove(gnd_mesh)
     bpy.data.materials.remove(gnd_mat)
-    for name in KEEP_OBJECTS:
-        o = bpy.data.objects.get(name)
-        if o:
+    for o in bpy.data.objects:
+        if _is_kept_object(o):
             o.hide_render = False
 
 

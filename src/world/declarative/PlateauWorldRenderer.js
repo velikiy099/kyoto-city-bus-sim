@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
+import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
 
 const DEFAULT_MATERIALS = {
   lowrise: 0xcfc8ba,
@@ -660,11 +661,161 @@ function drivingSurfacePatchMeshes(network) {
   return meshes;
 }
 
+/** Keep only connected pedestrian overpass assemblies whose deck span reaches `minDeckLengthM`, dropping isolated ground-level moat/step stubs. */
+function filterValidFootbridges(footbridges, minDeckLengthM = 15) {
+  if (!footbridges.length) return [];
+  const ptSegDist = (p, a, b) => {
+    const vx = b[0] - a[0], vz = b[2] - a[2];
+    const l2 = vx * vx + vz * vz;
+    const t = l2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[2] - a[2]) * vz) / l2));
+    return Math.hypot(p[0] - (a[0] + vx * t), p[2] - (a[2] + vz * t));
+  };
+  const touches = (f1, f2) => {
+    const p1 = f1.points ?? [], p2 = f2.points ?? [];
+    for (const p of p1) {
+      for (let k = 1; k < p2.length; k++) {
+        if (ptSegDist(p, p2[k - 1], p2[k]) <= 0.6) return true;
+      }
+    }
+    return false;
+  };
+  const parent = footbridges.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < footbridges.length; i++) {
+    for (let j = i + 1; j < footbridges.length; j++) {
+      if (find(i) !== find(j) && (touches(footbridges[i], footbridges[j]) || touches(footbridges[j], footbridges[i]))) {
+        parent[find(i)] = find(j);
+      }
+    }
+  }
+  const deckLengthByRoot = new Map();
+  for (let i = 0; i < footbridges.length; i++) {
+    const fb = footbridges[i];
+    const root = find(i);
+    if (!deckLengthByRoot.has(root)) deckLengthByRoot.set(root, 0);
+    if (fb.kind !== "deck") continue;
+    const pts = fb.points ?? [];
+    let len = 0;
+    for (let k = 1; k < pts.length; k++) {
+      len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][2] - pts[k - 1][2]);
+    }
+    deckLengthByRoot.set(root, deckLengthByRoot.get(root) + len);
+  }
+  return footbridges.filter((_, i) => (deckLengthByRoot.get(find(i)) ?? 0) >= minDeckLengthM);
+}
+
+/** Plan structural pier locations for validated footbridge assemblies without placing piers inside roadway spans. */
+export function planFootbridgePiers(validFootbridges) {
+  const piers = [];
+  const hasPierNear = (x, z, minDist) =>
+    piers.some((p) => Math.hypot(p.x - x, p.z - z) < minDist);
+  const xzLength = (points) => {
+    let total = 0;
+    for (let i = 1; i < points.length; i++) {
+      total += Math.hypot(points[i][0] - points[i - 1][0], points[i][2] - points[i - 1][2]);
+    }
+    return total;
+  };
+  const cornerTurnThreshold = (35 * Math.PI) / 180;
+
+  // Pass 1: Stout main corner piers (or wide river-span piers for isolated long straight decks)
+  for (const structure of validFootbridges ?? []) {
+    if (structure.kind !== "deck") continue;
+    const points = structure.points ?? [];
+    const totalLen = xzLength(points);
+    if (totalLen >= 15 && points.length >= 3) {
+      for (let i = 1; i < points.length - 1; i++) {
+        const prev = points[i - 1];
+        const curr = points[i];
+        const next = points[i + 1];
+        const dx1 = curr[0] - prev[0];
+        const dz1 = curr[2] - prev[2];
+        const dx2 = next[0] - curr[0];
+        const dz2 = next[2] - curr[2];
+        const l1 = Math.hypot(dx1, dz1);
+        const l2 = Math.hypot(dx2, dz2);
+        if (l1 < 0.2 || l2 < 0.2) continue;
+        const dot = (dx1 * dx2 + dz1 * dz2) / (l1 * l2);
+        const turnAngle = Math.acos(Math.max(-1, Math.min(1, dot)));
+        if (turnAngle >= cornerTurnThreshold && !hasPierNear(curr[0], curr[2], 4.0)) {
+          piers.push({
+            structureId: structure.id,
+            x: curr[0],
+            deckY: curr[1],
+            z: curr[2],
+            kind: "main",
+          });
+        }
+      }
+    } else if (totalLen >= 45 && points.length === 2) {
+      const a = points[0];
+      const b = points[1];
+      const spanCount = Math.max(1, Math.round(totalLen / 32));
+      const ts = [0];
+      for (let k = 1; k < spanCount; k++) ts.push(k / spanCount);
+      ts.push(1);
+      for (const t of ts) {
+        const x = a[0] + (b[0] - a[0]) * t;
+        const deckY = a[1] + (b[1] - a[1]) * t;
+        const z = a[2] + (b[2] - a[2]) * t;
+        if (!hasPierNear(x, z, 4.0)) {
+          piers.push({ structureId: structure.id, x, deckY, z, kind: "main" });
+        }
+      }
+    }
+  }
+
+  // Pass 2: Spiral staircase central core column
+  for (const structure of validFootbridges ?? []) {
+    if (structure.kind !== "stairs") continue;
+    const points = structure.points ?? [];
+    if (points.length < 6) continue;
+    const loopPts = points.slice(1);
+    const cx = loopPts.reduce((sum, p) => sum + p[0], 0) / loopPts.length;
+    const cz = loopPts.reduce((sum, p) => sum + p[2], 0) / loopPts.length;
+    const deckY = Math.max(...points.map((p) => p[1]));
+    if (!hasPierNear(cx, cz, 2.0)) {
+      piers.push({ structureId: structure.id, x: cx, deckY, z: cz, kind: "core" });
+    }
+  }
+
+  // Pass 3: Slender auxiliary staircase & landing posts
+  for (const structure of validFootbridges ?? []) {
+    const points = structure.points ?? [];
+    const totalLen = xzLength(points);
+    if (structure.kind === "deck" && totalLen < 8 && points.length >= 3) {
+      const cx = points.reduce((sum, p) => sum + p[0], 0) / points.length;
+      const cy = points.reduce((sum, p) => sum + p[1], 0) / points.length;
+      const cz = points.reduce((sum, p) => sum + p[2], 0) / points.length;
+      if (!hasPierNear(cx, cz, 3.5)) {
+        piers.push({ structureId: structure.id, x: cx, deckY: cy, z: cz, kind: "aux" });
+      }
+    } else if (structure.kind === "deck" && totalLen >= 3 && totalLen < 15 && points.length === 2) {
+      for (const p of points) {
+        if (!hasPierNear(p[0], p[2], 4.5)) {
+          piers.push({ structureId: structure.id, x: p[0], deckY: p[1], z: p[2], kind: "aux" });
+        }
+      }
+    } else if (structure.kind === "stairs" && points.length === 2 && totalLen >= 10) {
+      const a = points[0];
+      const b = points[1];
+      const mx = (a[0] + b[0]) / 2;
+      const my = (a[1] + b[1]) / 2;
+      const mz = (a[2] + b[2]) / 2;
+      if (!hasPierNear(mx, mz, 4.0)) {
+        piers.push({ structureId: structure.id, x: mx, deckY: my, z: mz, kind: "aux" });
+      }
+    }
+  }
+
+  return piers;
+}
+
 /** OSM topology details compiled with the driving network: medians, explicit
  * zebra crossings, bridge-attached sidewalks and pedestrian bridges. Their
  * vertices already carry the selected PLATEAU road elevation, so they never
  * resample a competing surface at runtime. */
-function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
+function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = null, streetscapeDefs = null) {
   const result = [];
   const rowsMesh = (rows, name, material, lift = 0.03) => {
     if (!rows || rows.length < 2) return null;
@@ -683,24 +834,149 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
     return mesh;
   };
   const details = network?.overlays?.roads ?? {};
-  const medianMat = new THREE.MeshLambertMaterial({ color: 0x85867c, side: THREE.DoubleSide });
-  const plantedMat = new THREE.MeshLambertMaterial({ color: 0x58743b });
-  for (const median of details.medians ?? []) {
-    const mesh = rowsMesh(median.rows, `osm-median:${median.id}`, medianMat, 0.075);
-    if (mesh) result.push(mesh);
-    if (!median.planted) continue;
-    const shrub = new THREE.IcosahedronGeometry(0.48, 1);
-    const group = new THREE.Group();
-    for (let i = 1; i < (median.rows?.length ?? 0) - 1; i += 2) {
-      const [a, b] = median.rows[i];
-      const x = (a[0] + b[0]) / 2, z = (a[2] + b[2]) / 2, y = (a[1] + b[1]) / 2 + 0.45;
-      const item = new THREE.Mesh(shrub, plantedMat);
-      item.position.set(x, y, z);
-      item.scale.set(1.25, 0.85, 1.25);
-      group.add(item);
+  const concreteCurbMat = new THREE.MeshLambertMaterial({ color: 0x85867c, side: THREE.DoubleSide });
+  const concreteTopMat = new THREE.MeshLambertMaterial({ color: 0x8d8e85, side: THREE.DoubleSide });
+  const grassBedMat = new THREE.MeshLambertMaterial({ color: 0x4c6436, side: THREE.DoubleSide });
+  let hazardCurbMat = null;
+  const getHazardCurbMat = () => {
+    if (hazardCurbMat) return hazardCurbMat;
+    if (typeof document === "undefined") {
+      hazardCurbMat = new THREE.MeshLambertMaterial({ color: 0xd4a418, side: THREE.DoubleSide });
+      return hazardCurbMat;
     }
-    group.name = `osm-median-shrubs:${median.id}`;
-    result.push(group);
+    const cv = document.createElement("canvas");
+    cv.width = 128;
+    cv.height = 64;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#eab308";
+    ctx.fillRect(0, 0, 128, 64);
+    ctx.fillStyle = "#1d1e20";
+    for (let x = -64; x < 192; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 64);
+      ctx.lineTo(x + 24, 64);
+      ctx.lineTo(x + 56, 0);
+      ctx.lineTo(x + 32, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    hazardCurbMat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
+    return hazardCurbMat;
+  };
+
+  const buildMedianCurbGroup = (median) => {
+    const rows = median.rows;
+    if (!rows || rows.length < 2) return null;
+    let totalLen = 0;
+    let wSum = 0;
+    let xSum = 0;
+    const arc = [0];
+    for (let i = 0; i < rows.length; i++) {
+      const [a, b] = rows[i];
+      wSum += Math.hypot(b[0] - a[0], b[2] - a[2]);
+      xSum += (a[0] + b[0]) * 0.5;
+      if (i > 0) {
+        const [pa, pb] = rows[i - 1];
+        totalLen += Math.hypot((a[0] + b[0] - pa[0] - pb[0]) * 0.5, (a[2] + b[2] - pa[2] - pb[2]) * 0.5);
+        arc.push(totalLen);
+      }
+    }
+    const avgW = wSum / rows.length;
+    const avgX = xSum / rows.length;
+    const style = resolveMedianStyle(median, { avgW, avgX }, streetscapeDefs?.MEDIANS);
+    const curbH = style.curbH ?? 0.18;
+    const baseOff = -0.04;
+    const grassTop = Boolean(style.grassTop);
+    const hasHazardNoses = Boolean(style.hasHazardNoses);
+    const noseHazardLengthM = style.noseHazardLengthM ?? 3.6;
+
+    const medianGroup = new THREE.Group();
+    medianGroup.name = `osm-median:${median.id}`;
+
+    // Top concrete surface cap at y + curbH
+    const topMesh = rowsMesh(rows, `${medianGroup.name}:top`, grassTop ? concreteTopMat : concreteCurbMat, curbH);
+    if (topMesh) medianGroup.add(topMesh);
+
+    // Inset grassy soil/turf bed for planted/grass medians (keeps 0.18m concrete curb border visible)
+    if (grassTop && rows.length >= 2 && avgW > 0.8) {
+      const grassRows = [];
+      for (let i = 0; i < rows.length; i++) {
+        const [a, b] = rows[i];
+        const dx = b[0] - a[0];
+        const dz = b[2] - a[2];
+        const w = Math.hypot(dx, dz);
+        if (w < 0.5) continue;
+        const insetFrac = Math.min(0.42, 0.18 / w);
+        grassRows.push([
+          [a[0] + dx * insetFrac, a[1] + (b[1] - a[1]) * insetFrac, a[2] + dz * insetFrac],
+          [b[0] - dx * insetFrac, b[1] - (b[1] - a[1]) * insetFrac, b[2] - dz * insetFrac],
+        ]);
+      }
+      const grassMesh = rowsMesh(grassRows, `${medianGroup.name}:grass`, grassBedMat, curbH + 0.012);
+      if (grassMesh) medianGroup.add(grassMesh);
+    }
+
+    // Extruded vertical curb walls (with separate hazard-striped nose geometry where configured)
+    const wallPos = [];
+    const wallIdx = [];
+    const hazPos = [];
+    const hazUv = [];
+    const hazIdx = [];
+    const pushQuad = (pos, idx, uv, p0, p1, p2, p3, u0 = 0, u1 = 1) => {
+      const base = pos.length / 3;
+      pos.push(...p0, ...p1, ...p2, ...p3);
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      if (uv) uv.push(u0, 0, u1, 0, u1, 1, u0, 1);
+    };
+
+    const emitSideWall = (pA, pB, u0, u1, isNose) => {
+      const botA = [pA[0], pA[1] + baseOff, pA[2]];
+      const botB = [pB[0], pB[1] + baseOff, pB[2]];
+      const topA = [pA[0], pA[1] + curbH, pA[2]];
+      const topB = [pB[0], pB[1] + curbH, pB[2]];
+      if (isNose) pushQuad(hazPos, hazIdx, hazUv, botA, botB, topB, topA, u0, u1);
+      else pushQuad(wallPos, wallIdx, null, botA, botB, topB, topA);
+    };
+
+    for (let i = 0; i < rows.length - 1; i++) {
+      const sMid = (arc[i] + arc[i + 1]) * 0.5;
+      const isNose = hasHazardNoses && (sMid < noseHazardLengthM || sMid > totalLen - noseHazardLengthM);
+      const u0 = arc[i] / 0.7;
+      const u1 = arc[i + 1] / 0.7;
+      emitSideWall(rows[i][0], rows[i + 1][0], u0, u1, isNose);
+      emitSideWall(rows[i + 1][1], rows[i][1], u1, u0, isNose);
+    }
+    // Start & end nose end-caps
+    const endW0 = Math.hypot(rows[0][1][0] - rows[0][0][0], rows[0][1][2] - rows[0][0][2]);
+    const endW1 = Math.hypot(rows[rows.length - 1][1][0] - rows[rows.length - 1][0][0], rows[rows.length - 1][1][2] - rows[rows.length - 1][0][2]);
+    emitSideWall(rows[0][1], rows[0][0], 0, endW0 / 0.7, hasHazardNoses);
+    emitSideWall(rows[rows.length - 1][0], rows[rows.length - 1][1], 0, endW1 / 0.7, hasHazardNoses);
+
+    if (wallPos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(wallPos, 3));
+      geo.setIndex(wallIdx);
+      geo.computeVertexNormals();
+      medianGroup.add(new THREE.Mesh(geo, concreteCurbMat));
+    }
+    if (hazPos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(hazPos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(hazUv, 2));
+      geo.setIndex(hazIdx);
+      geo.computeVertexNormals();
+      medianGroup.add(new THREE.Mesh(geo, getHazardCurbMat()));
+    }
+    return medianGroup;
+  };
+
+  for (const median of details.medians ?? []) {
+    const group = buildMedianCurbGroup(median);
+    if (group) result.push(group);
   }
   const white = new THREE.MeshBasicMaterial({
     color: 0xf7f7f2,
@@ -723,11 +999,20 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
     }
   }
   if (details.stopLines?.length) {
+    const elevatedStructures = (network?.structures ?? []).filter((st) => Number(st.height) > 0);
     const stopPositions = [];
     const stopIndices = [];
     for (const stopLine of details.stopLines) {
       const quad = stopLine.quad ?? [];
       if (quad.length < 4) continue;
+      if (stopLine.kind === "graph" && routePath && elevatedStructures.length) {
+        const cx = (quad[0][0] + quad[2][0]) / 2;
+        const cz = (quad[0][2] + quad[2][2]) / 2;
+        const pr = routePath.closestS([cx, cz]);
+        if (elevatedStructures.some((st) => pr.s >= st.from && pr.s <= st.to && pr.dist < 14)) {
+          continue;
+        }
+      }
       const base = stopPositions.length / 3;
       for (const [x, y, z] of quad) stopPositions.push(x, y + 0.064, z);
       stopIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -789,62 +1074,321 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld) {
       result.push(divMesh);
     }
   }
-  const deckMat = new THREE.MeshLambertMaterial({ color: 0x8c9194 });
   const sidewalkMat = new THREE.MeshLambertMaterial({ color: 0xcfd2cc, side: THREE.DoubleSide });
-  const railMat = new THREE.MeshLambertMaterial({ color: 0xd8dde0 });
   for (const sidewalk of details.bridgeSidewalks ?? []) {
     const mesh = rowsMesh(sidewalk.rows, `osm-bridge-sidewalk:${sidewalk.id}`, sidewalkMat, 0.045);
     if (mesh) result.push(mesh);
   }
-  for (const structure of details.footbridges ?? []) {
+  const validFootbridges = filterValidFootbridges(details.footbridges ?? []);
+  result.push(...buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld, streetscapeDefs?.FOOTBRIDGES));
+  return result;
+}
+
+/** Build pedestrian overpass meshes with corner piers, spiral core column, open picket rails, and optional privacy screens. */
+function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld, footbridgeDefs = null) {
+  if (!validFootbridges.length) return [];
+  const matCfg = footbridgeDefs?.materials ?? {};
+  const steelMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.steelColor, 0xa3b2a5) });
+  const railAccentMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.railAccentColor, 0x91a394) });
+  const walkwayMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.walkwayColor, 0x858a8c) });
+  const lowerPanelMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.lowerPanelColor, 0xe2e4dc) });
+  const baseCollarMat = new THREE.MeshLambertMaterial({ color: colorValue(matCfg.baseCollarColor, 0x9b9e99) });
+  const privacyPanelMat = new THREE.MeshLambertMaterial({
+    color: colorValue(matCfg.privacyPanelColor, 0xe6e8e0),
+    transparent: true,
+    opacity: matCfg.privacyPanelOpacity ?? 0.78,
+    side: THREE.DoubleSide,
+  });
+  const postGeometry = new THREE.BoxGeometry(0.048, 1.02, 0.048);
+  const tempObj = new THREE.Object3D();
+  const cornerTurnThreshold = (35 * Math.PI) / 180;
+
+  const privacyScreensBySeg = new Map();
+  for (const screenDef of footbridgeDefs?.privacyScreens ?? []) {
+    const key = `${screenDef.structureId}:${screenDef.segmentIndex}`;
+    if (!privacyScreensBySeg.has(key)) privacyScreensBySeg.set(key, []);
+    privacyScreensBySeg.get(key).push(screenDef);
+  }
+
+  const piers = planFootbridgePiers(validFootbridges);
+  const piersByStructure = new Map();
+  for (const pier of piers) {
+    if (!piersByStructure.has(pier.structureId)) piersByStructure.set(pier.structureId, []);
+    piersByStructure.get(pier.structureId).push(pier);
+  }
+
+  const meshes = [];
+  for (const structure of validFootbridges) {
     const points = structure.points ?? [];
+    const width = structure.width ?? 2.0;
     const group = new THREE.Group();
+    const postTransforms = [];
+
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1], b = points[i];
-      const dx = b[0] - a[0], dz = b[2] - a[2], length = Math.hypot(dx, dz);
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      const length = Math.hypot(dx, dz);
       if (length < 0.2) continue;
-      const heading = Math.atan2(dx, dz), pitch = -Math.atan2(b[1] - a[1], length);
+      const segLen3D = Math.hypot(length, dy);
+      const heading = Math.atan2(dx, dz);
+      const pitch = -Math.atan2(dy, length);
+      const midX = (a[0] + b[0]) / 2;
       const midY = (a[1] + b[1]) / 2;
+      const midZ = (a[2] + b[2]) / 2;
+
       if (structure.kind === "stairs") {
         const count = Math.max(1, Math.ceil(length / 0.38));
+        const treadWidth = Math.max(0.6, width - 0.14);
+        const treadGeo = new THREE.BoxGeometry(treadWidth, 0.14, length / count + 0.03);
         for (let step = 0; step < count; step++) {
           const t = (step + 0.5) / count;
-          const x = a[0] + dx * t, z = a[2] + dz * t, y = a[1] + (b[1] - a[1]) * t;
-          const box = new THREE.Mesh(new THREE.BoxGeometry(structure.width, 0.16, length / count + 0.03), deckMat);
+          const x = a[0] + dx * t, y = a[1] + dy * t, z = a[2] + dz * t;
+          const box = new THREE.Mesh(treadGeo, walkwayMat);
           box.position.set(x, y, z);
           box.rotation.y = heading;
           group.add(box);
         }
+        for (const side of [-1, 1]) {
+          const sOff = side * (width / 2 - 0.05);
+          const stringer = new THREE.Mesh(
+            new THREE.BoxGeometry(0.10, 0.30, segLen3D + 0.06),
+            steelMat,
+          );
+          stringer.position.set(
+            midX + Math.cos(heading) * sOff,
+            midY - 0.06,
+            midZ - Math.sin(heading) * sOff,
+          );
+          stringer.rotation.order = "YXZ";
+          stringer.rotation.y = heading;
+          stringer.rotation.x = pitch;
+          group.add(stringer);
+        }
       } else {
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(structure.width, 0.18, length + 0.04), deckMat);
-        deck.position.set((a[0] + b[0]) / 2, midY, (a[2] + b[2]) / 2);
-        deck.rotation.order = "YXZ";
-        deck.rotation.y = heading;
-        deck.rotation.x = pitch;
-        group.add(deck);
+        const girder = new THREE.Mesh(
+          new THREE.BoxGeometry(width, 0.50, segLen3D + 0.06),
+          steelMat,
+        );
+        girder.position.set(midX, midY - 0.21, midZ);
+        girder.rotation.order = "YXZ";
+        girder.rotation.y = heading;
+        girder.rotation.x = pitch;
+        group.add(girder);
+
+        const walkway = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(0.6, width - 0.14), 0.06, segLen3D + 0.04),
+          walkwayMat,
+        );
+        walkway.position.set(midX, midY + 0.05, midZ);
+        walkway.rotation.order = "YXZ";
+        walkway.rotation.y = heading;
+        walkway.rotation.x = pitch;
+        group.add(walkway);
       }
+
       for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.05, length + 0.03), railMat);
-        rail.position.set((a[0] + b[0]) / 2 + Math.cos(heading) * side * (structure.width / 2 - 0.04), midY + 0.58, (a[2] + b[2]) / 2 - Math.sin(heading) * side * (structure.width / 2 - 0.04));
-        rail.rotation.order = "YXZ";
-        rail.rotation.y = heading;
-        rail.rotation.x = pitch;
-        group.add(rail);
+        const off = side * (width / 2 - 0.04);
+        const ox = Math.cos(heading) * off;
+        const oz = -Math.sin(heading) * off;
+
+        const addRail = (hOffset, thickness, height, mat, extraLen = 0.04) => {
+          const bar = new THREE.Mesh(
+            new THREE.BoxGeometry(thickness, height, segLen3D + extraLen),
+            mat,
+          );
+          bar.position.set(midX + ox, midY + hOffset, midZ + oz);
+          bar.rotation.order = "YXZ";
+          bar.rotation.y = heading;
+          bar.rotation.x = pitch;
+          group.add(bar);
+        };
+
+        addRail(1.12, 0.075, 0.065, railAccentMat);
+        addRail(0.62, 0.055, 0.045, steelMat);
+        addRail(0.16, 0.065, 0.055, steelMat);
+        if (structure.kind !== "stairs") {
+          addRail(0.39, 0.03, 0.42, lowerPanelMat, 0.02);
+        }
+
+        const postCount = Math.max(2, Math.round(length / 1.6) + 1);
+        for (let k = 0; k < postCount; k++) {
+          const t = k / (postCount - 1);
+          postTransforms.push({
+            x: a[0] + dx * t + ox,
+            y: a[1] + dy * t + 0.62,
+            z: a[2] + dz * t + oz,
+            heading,
+          });
+        }
       }
-      if (structure.kind === "deck") for (let d = 6; d < length; d += 10) {
-        const t = d / length;
-        const x = a[0] + dx * t, z = a[2] + dz * t, y = a[1] + (b[1] - a[1]) * t;
-        const groundY = terrainHeightAtWorld?.(x, z) ?? 0;
-        const height = Math.max(1, y - groundY - 0.1);
-        const support = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, height, 8), deckMat);
-        support.position.set(x, groundY + height / 2, z);
-        group.add(support);
+
+      for (const screenDef of privacyScreensBySeg.get(`${structure.id}:${i}`) ?? []) {
+        const t0 = screenDef.tStart ?? 0;
+        const t1 = screenDef.tEnd ?? 1;
+        const panelLen = length * Math.max(0, t1 - t0);
+        if (panelLen < 0.2) continue;
+        const screenH = screenDef.heightM ?? 1.85;
+        const mullionStep = screenDef.mullionStepM ?? 2.2;
+        const tm = (t0 + t1) / 2;
+        const off = (screenDef.side ?? -1) * (width / 2 - 0.04);
+        const ox = Math.cos(heading) * off;
+        const oz = -Math.sin(heading) * off;
+        const px = a[0] + dx * tm + ox;
+        const py = a[1] + dy * tm;
+        const pz = a[2] + dz * tm + oz;
+
+        const screen = new THREE.Mesh(
+          new THREE.BoxGeometry(0.035, screenH, panelLen),
+          privacyPanelMat,
+        );
+        screen.position.set(px, py + 0.095 + screenH / 2, pz);
+        screen.rotation.y = heading;
+        group.add(screen);
+
+        const topFrame = new THREE.Mesh(
+          new THREE.BoxGeometry(0.07, 0.06, panelLen + 0.04),
+          steelMat,
+        );
+        topFrame.position.set(px, py + 0.11 + screenH, pz);
+        topFrame.rotation.y = heading;
+        group.add(topFrame);
+
+        const mullionCount = Math.max(2, Math.round(panelLen / mullionStep) + 1);
+        const mullionGeo = new THREE.BoxGeometry(0.055, screenH + 0.01, 0.055);
+        for (let m = 0; m < mullionCount; m++) {
+          const t = t0 + ((t1 - t0) * m) / (mullionCount - 1);
+          const mullion = new THREE.Mesh(mullionGeo, steelMat);
+          mullion.position.set(a[0] + dx * t + ox, a[1] + dy * t + 0.095 + screenH / 2, a[2] + dz * t + oz);
+          mullion.rotation.y = heading;
+          group.add(mullion);
+        }
       }
     }
+
+    if (structure.kind === "deck" && points.length >= 3) {
+      const walkwayInner = Math.max(0.6, width - 0.14);
+      for (let i = 1; i < points.length - 1; i++) {
+        const prev = points[i - 1], curr = points[i], next = points[i + 1];
+        const dx1 = curr[0] - prev[0], dz1 = curr[2] - prev[2];
+        const dx2 = next[0] - curr[0], dz2 = next[2] - curr[2];
+        const l1 = Math.hypot(dx1, dz1), l2 = Math.hypot(dx2, dz2);
+        if (l1 < 0.2 || l2 < 0.2) continue;
+        const dot = (dx1 * dx2 + dz1 * dz2) / (l1 * l2);
+        const turnAngle = Math.acos(Math.max(-1, Math.min(1, dot)));
+        if (turnAngle < cornerTurnThreshold) continue;
+
+        const girderCorner = new THREE.Mesh(
+          new THREE.BoxGeometry(width, 0.50, width),
+          steelMat,
+        );
+        girderCorner.position.set(curr[0], curr[1] - 0.21, curr[2]);
+        group.add(girderCorner);
+
+        const walkCorner = new THREE.Mesh(
+          new THREE.BoxGeometry(walkwayInner, 0.06, walkwayInner),
+          walkwayMat,
+        );
+        walkCorner.position.set(curr[0], curr[1] + 0.05, curr[2]);
+        group.add(walkCorner);
+      }
+    }
+
+    if (postTransforms.length > 0) {
+      const postMesh = new THREE.InstancedMesh(postGeometry, railAccentMat, postTransforms.length);
+      for (let idx = 0; idx < postTransforms.length; idx++) {
+        const pt = postTransforms[idx];
+        tempObj.position.set(pt.x, pt.y, pt.z);
+        tempObj.rotation.set(0, pt.heading, 0);
+        tempObj.scale.set(1, 1, 1);
+        tempObj.updateMatrix();
+        postMesh.setMatrixAt(idx, tempObj.matrix);
+      }
+      postMesh.instanceMatrix.needsUpdate = true;
+      group.add(postMesh);
+    }
+
+    for (const pier of piersByStructure.get(structure.id) ?? []) {
+      const { x, deckY, z, kind } = pier;
+      const groundY = terrainHeightAtWorld?.(x, z) ?? (deckY - 5.2);
+      const soffitY = kind === "main" ? deckY - 0.46 : deckY - 0.14;
+      if (soffitY - groundY < 0.6) continue;
+
+      if (kind === "main") {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.46, 0.44, 16),
+          baseCollarMat,
+        );
+        collar.position.set(x, groundY + 0.17, z);
+        group.add(collar);
+
+        const shaftBottom = groundY + 0.28;
+        const shaftTop = soffitY - 0.16;
+        const shaftH = Math.max(0.4, shaftTop - shaftBottom);
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.33, 0.33, shaftH, 16),
+          steelMat,
+        );
+        shaft.position.set(x, shaftBottom + shaftH / 2, z);
+        group.add(shaft);
+
+        const capital = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.46, 0.34, 0.24, 16),
+          steelMat,
+        );
+        capital.position.set(x, soffitY - 0.08, z);
+        group.add(capital);
+
+        const capPlate = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.10, 1.1), steelMat);
+        capPlate.position.set(x, soffitY + 0.02, z);
+        group.add(capPlate);
+      } else if (kind === "core") {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.38, 0.42, 0.40, 16),
+          baseCollarMat,
+        );
+        collar.position.set(x, groundY + 0.15, z);
+        group.add(collar);
+
+        const shaftBottom = groundY + 0.25;
+        const shaftTop = deckY + 0.10;
+        const shaftH = Math.max(0.4, shaftTop - shaftBottom);
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.30, 0.30, shaftH, 16),
+          steelMat,
+        );
+        shaft.position.set(x, shaftBottom + shaftH / 2, z);
+        group.add(shaft);
+
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.34, 0.34, 0.08, 16),
+          steelMat,
+        );
+        cap.position.set(x, deckY + 0.12, z);
+        group.add(cap);
+      } else {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.20, 0.23, 0.32, 12),
+          baseCollarMat,
+        );
+        collar.position.set(x, groundY + 0.11, z);
+        group.add(collar);
+
+        const shaftBottom = groundY + 0.18;
+        const shaftTop = soffitY + 0.05;
+        const shaftH = Math.max(0.4, shaftTop - shaftBottom);
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.14, 0.14, shaftH, 12),
+          steelMat,
+        );
+        shaft.position.set(x, shaftBottom + shaftH / 2, z);
+        group.add(shaft);
+      }
+    }
+
     group.name = `osm-pedestrian-structure:${structure.id}`;
-    result.push(group);
+    meshes.push(group);
   }
-  return result;
+  return meshes;
 }
 
 /**
@@ -1204,6 +1748,9 @@ function appendBuilding(building, positions, indices, heightAt) {
 function buildingMeshes(document, exclusions, heightAt) {
   const groups = new Map();
   const excluded = (building) => exclusions.some((entry) => {
+    if (entry.buildingClass != null && building.attributes?.class !== entry.buildingClass) return false;
+    if (entry.maxHeight != null && Number(building.height ?? Infinity) > entry.maxHeight) return false;
+    if (entry.maxStoreys != null && Number(building.attributes?.storeysAboveGround ?? 0) > entry.maxStoreys) return false;
     const center = building.center ?? [0, 0];
     return (center[0] - entry.x) ** 2 + (center[1] - entry.z) ** 2 < entry.r ** 2;
   });
@@ -1318,7 +1865,9 @@ export class PlateauWorldRenderer {
         this.add(mesh.name, mesh);
       }
       for (const mesh of drivingSurfacePatchMeshes(this.routeData?.drivingNetwork)) this.add(mesh.name, mesh);
-      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld)) this.add(mesh.name, mesh);
+      const streetscapeDefs = this.routeData?.definitions?.streetscape ?? null;
+      for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath, streetscapeDefs)) this.add(mesh.name, mesh);
+      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork, streetscapeDefs?.MEDIANS));
     }
     if (documents["osm-road-overlays"]) {
       // Road markings come from the compiled driving network above. Ignore
