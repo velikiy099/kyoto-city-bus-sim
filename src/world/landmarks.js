@@ -169,33 +169,6 @@ function buildToji(scene, path, defs) {
   ];
 }
 
-/** 水族館 + 公園芝生 */
-function buildAquarium(scene, path, def) {
-  if (!def?.worldPos) return null;
-  const { x, z, ry = 0 } = def.worldPos;
-  if (!isNearRouteCorridor(path, x, z, def.corridorRadiusM ?? 450)) return null;
-
-  const g = new THREE.Group();
-  g.position.set(x, 0, z);
-  g.rotation.y = ry;
-
-  const park = new THREE.Mesh(new THREE.PlaneGeometry(150, 120), mat(0x86a86b));
-  park.rotation.x = -Math.PI / 2;
-  park.position.y = 0.07;
-  g.add(park);
-  const aq = new THREE.Mesh(new THREE.BoxGeometry(52, 12, 30), mat(0x3a7ca5));
-  aq.position.set(-20, 6, -20);
-  g.add(aq);
-  const aqRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(56, 1.6, 34),
-    mat(0xe8ecef),
-  );
-  aqRoof.position.set(-20, 12.8, -20);
-  g.add(aqRoof);
-  scene.add(g);
-  return { x, z, r: def.exclusionRadiusM ?? 95 };
-}
-
 /** 遠景タワー */
 function buildKyotoTower(scene, path, def) {
   if (!def?.worldPos) return null;
@@ -509,8 +482,6 @@ export function buildLandmarks(scene, path, options = {}) {
   if (defs.TOJI_POS && defs.TOJI_REFS) {
     exclusions.push(...buildToji(scene, path, defs));
   }
-  const aq = buildAquarium(scene, path, defs.AQUARIUM);
-  if (aq) exclusions.push(aq);
   const tower = buildKyotoTower(scene, path, defs.KYOTO_TOWER);
   if (tower) exclusions.push(tower);
   for (const lotDef of defs.TERMINUS_LOTS ?? []) {

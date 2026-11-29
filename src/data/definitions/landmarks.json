@@ -23,12 +23,6 @@
       "corridorRadiusM": 250
     }
   ],
-  "AQUARIUM": {
-    "worldPos": { "x": 537.95, "z": -1520.06, "ry": 0.0085 },
-    "parkHalfWidthM": 75,
-    "exclusionRadiusM": 95,
-    "corridorRadiusM": 450
-  },
   "KYOTO_TOWER": {
     "worldPos": { "x": 1251.28, "z": -1541.78 },
     "exclusionRadiusM": 60,
