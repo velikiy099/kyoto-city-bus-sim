@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { isNearRouteCorridor } from "../route/corridor.js";
 import { lambertize } from "../util/lambertize.js";
-import { snapHierarchyToTerrain } from "./declarative/continuousTerrain.js";
+import { snapHierarchyToTerrain, terrainHeightAtWorld } from "./declarative/continuousTerrain.js";
 
 const mat = (color, opts = {}) =>
   new THREE.MeshLambertMaterial({ color, ...opts });
@@ -41,11 +41,16 @@ function makeParkedBus() {
   return holder;
 }
 
-// 五重塔・三門の実測GLB(Blender製)。一度だけロードして共有する。
+// 五重塔・三門・金堂・築地塀の実測GLB(Blender製)。一度だけロードして共有する。
 let tojiModelsPromise = null;
 function loadTojiModels() {
   tojiModelsPromise ??= Promise.all(
-    ["models/toji-pagoda.glb", "models/toji-gates.glb"].map(
+    [
+      "models/toji-pagoda.glb",
+      "models/toji-gates.glb",
+      "models/toji-kondo.glb",
+      "models/toji-walls.glb",
+    ].map(
       (url) =>
         new Promise((resolve, reject) => {
           gltfLoader.load(
@@ -61,6 +66,33 @@ function loadTojiModels() {
     ),
   );
   return tojiModelsPromise;
+}
+
+function addInstancedTemplate(parent, templateRoot, transforms) {
+  if (!templateRoot || !transforms.length) return;
+  templateRoot.updateWorldMatrix(true, true);
+  const invRoot = new THREE.Matrix4().copy(templateRoot.matrixWorld).invert();
+  const childLocal = new THREE.Matrix4();
+  const instMat = new THREE.Matrix4();
+  const dummy = new THREE.Object3D();
+
+  templateRoot.traverse((obj) => {
+    if (!obj.isMesh) return;
+    childLocal.multiplyMatrices(invRoot, obj.matrixWorld);
+    const inst = new THREE.InstancedMesh(obj.geometry, obj.material, transforms.length);
+    inst.frustumCulled = false;
+    for (let i = 0; i < transforms.length; i++) {
+      const tr = transforms[i];
+      dummy.position.set(tr.x, tr.y, tr.z);
+      dummy.rotation.set(0, tr.ry ?? 0, 0);
+      dummy.scale.set(tr.sx ?? 1, 1, tr.sz ?? 1);
+      dummy.updateMatrix();
+      instMat.multiplyMatrices(dummy.matrix, childLocal);
+      inst.setMatrixAt(i, instMat);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    parent.add(inst);
+  });
 }
 
 /**
@@ -94,41 +126,8 @@ function buildToji(scene, path, defs) {
   ground.position.y = 0.08;
   g.add(ground);
 
-  // 塀(門の開口部を除いて敷設)。horizontal=trueはX方向(南北の塀)。
-  const wallSeg = (horizontal, fixed, from, to) => {
-    const len = to - from;
-    if (len < 1) return;
-    const [ww, dd] = horizontal ? [len, 2] : [2, len];
-    const x = (horizontal ? (from + to) / 2 : fixed) - cx;
-    const z = (horizontal ? fixed : (from + to) / 2) - cz;
-    const wall = new THREE.Mesh(
-      new THREE.BoxGeometry(ww, 3.2, dd),
-      mat(0xe8e0d0),
-    );
-    wall.position.set(x, 1.6, z);
-    g.add(wall);
-    const cap = new THREE.Mesh(
-      new THREE.BoxGeometry(ww + 0.6, 0.5, dd + 0.6),
-      mat(0x4a4f55),
-    );
-    cap.position.set(x, 3.4, z);
-    g.add(cap);
-  };
-  wallSeg(true, northZ, westX, eastX);
-  wallSeg(false, westX, northZ, southZ);
-  wallSeg(true, southZ, westX, nandaimon.x - nandaimon.halfGap);
-  wallSeg(true, southZ, nandaimon.x + nandaimon.halfGap, eastX);
-  wallSeg(false, eastX, northZ, keigamon.z - keigamon.halfGap);
-  wallSeg(
-    false,
-    eastX,
-    keigamon.z + keigamon.halfGap,
-    todaimon.z - todaimon.halfGap,
-  );
-  wallSeg(false, eastX, todaimon.z + todaimon.halfGap, southZ);
-
-  // 五重塔・三門(実測GLB)
-  loadTojiModels().then(([pagodaLib, gatesLib]) => {
+  // 五重塔・三門・金堂・築地塀(Blender製GLB)
+  loadTojiModels().then(([pagodaLib, gatesLib, kondoLib, wallsLib]) => {
     const place = (lib, name, itemPos, ry) => {
       const node = lib.getObjectByName(name).clone(true);
       node.position.set(itemPos.x - cx, 0, itemPos.z - cz);
@@ -141,26 +140,68 @@ function buildToji(scene, path, defs) {
     place(gatesLib, "NandaiMon", nandaimon, 0);
     place(gatesLib, "TodaiMon", todaimon, Math.PI / 2);
     place(gatesLib, "KeigaMon", keigamon, Math.PI / 2);
-  });
+    place(kondoLib, "TojiKondo", pos.kondo, 0);
 
-  // 金堂
-  const hall = new THREE.Group();
-  hall.position.set(pos.kondo.x - cx, 0, pos.kondo.z - cz);
-  const hallBody = new THREE.Mesh(
-    new THREE.BoxGeometry(38, 10, 26),
-    mat(0xa08464),
-  );
-  hallBody.position.y = 5;
-  hall.add(hallBody);
-  const hallRoof = new THREE.Mesh(
-    new THREE.ConeGeometry(30, 7, 4),
-    mat(0x3d4750),
-  );
-  hallRoof.rotation.y = Math.PI / 4;
-  hallRoof.scale.set(1.35, 1, 0.95);
-  hallRoof.position.y = 13.5;
-  hall.add(hallRoof);
-  g.add(hall);
+    // 築地塀モジュール(コーナー4隅・4m標準スパン・控柱付きスパン・妻端キャップ)をインスタンス配置
+    const baseY = g.position.y;
+    const localYAt = (wx, wz) => terrainHeightAtWorld(wx, wz) - baseY;
+    const cornerTransforms = [
+      { x: westX - cx, y: localYAt(westX, northZ), z: northZ - cz, ry: 0 },
+      { x: westX - cx, y: localYAt(westX, southZ), z: southZ - cz, ry: Math.PI / 2 },
+      { x: eastX - cx, y: localYAt(eastX, southZ), z: southZ - cz, ry: Math.PI },
+      { x: eastX - cx, y: localYAt(eastX, northZ), z: northZ - cz, ry: -Math.PI / 2 },
+    ];
+    const bayTransforms = [];
+    const buttressTransforms = [];
+    const endTransforms = [];
+
+    const queueWallRun = (horizontal, fixed, from, to, outwardRy, useButtress, startIsCorner, endIsCorner) => {
+      const start = from + (startIsCorner ? 1.0 : 0.0);
+      const end = to - (endIsCorner ? 1.0 : 0.0);
+      const len = end - start;
+      if (len < 0.2) return;
+      const count = Math.max(1, Math.round(len / 4.0));
+      const step = len / count;
+      const sx = step / 4.0;
+      const targetList = useButtress ? buttressTransforms : bayTransforms;
+      for (let i = 0; i < count; i++) {
+        const mid = start + (i + 0.5) * step;
+        const wx = horizontal ? mid : fixed;
+        const wz = horizontal ? fixed : mid;
+        targetList.push({
+          x: wx - cx,
+          y: localYAt(wx, wz),
+          z: wz - cz,
+          ry: outwardRy,
+          sx,
+        });
+      }
+      const endRy = horizontal ? 0 : Math.PI / 2;
+      if (!startIsCorner) {
+        const wx = horizontal ? start : fixed;
+        const wz = horizontal ? fixed : start;
+        endTransforms.push({ x: wx - cx, y: localYAt(wx, wz), z: wz - cz, ry: endRy });
+      }
+      if (!endIsCorner) {
+        const wx = horizontal ? end : fixed;
+        const wz = horizontal ? fixed : end;
+        endTransforms.push({ x: wx - cx, y: localYAt(wx, wz), z: wz - cz, ry: endRy });
+      }
+    };
+
+    queueWallRun(true, northZ, westX, eastX, Math.PI, false, true, true);
+    queueWallRun(false, westX, northZ, southZ, -Math.PI / 2, false, true, true);
+    queueWallRun(true, southZ, westX, nandaimon.x - nandaimon.halfGap, 0, false, true, false);
+    queueWallRun(true, southZ, nandaimon.x + nandaimon.halfGap, eastX, 0, false, false, true);
+    queueWallRun(false, eastX, northZ, keigamon.z - keigamon.halfGap, Math.PI / 2, true, true, false);
+    queueWallRun(false, eastX, keigamon.z + keigamon.halfGap, todaimon.z - todaimon.halfGap, Math.PI / 2, true, false, false);
+    queueWallRun(false, eastX, todaimon.z + todaimon.halfGap, southZ, Math.PI / 2, true, false, true);
+
+    addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallCorner"), cornerTransforms);
+    addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallBay"), bayTransforms);
+    addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallBayButtress"), buttressTransforms);
+    addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallEnd"), endTransforms);
+  });
 
   scene.add(g);
   return [
