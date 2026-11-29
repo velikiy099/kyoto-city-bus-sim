@@ -15,9 +15,11 @@ from . import spec
 
 # Non-bus materials in tools/bus-model.blend that must NEVER be removed.
 KEEP_MATERIALS = frozenset({
-    "CarGlass", "CarHub", "CarLight", "CarPaint", "CarRed", "CarTire", "CarTrim",
-    "CargoWhite", "PaxBody", "PaxDark", "PaxSkin", "PlateWhite",
-    "TreeLeafA", "TreeLeafB", "TreeTrunk", "TruckCab",
+    "CanterFrontBadge", "CanterModelBadge", "CarAmber", "CarChrome",
+    "CarGlass", "CarHub", "CarInteriorDark", "CarLight", "CarPaint", "CarRed",
+    "CarTire", "CarTrim", "CargoWhite", "PaxBody", "PaxDark", "PaxSkin",
+    "PlateGreen", "PlateWhite", "ToyotaEmblem", "TreeLeafA", "TreeLeafB",
+    "TreeTrunk", "TruckCab",
 })
 
 FONT_BOLD_PATH = "/System/Library/Fonts/ヒラギノ角ゴシック W8.ttc"

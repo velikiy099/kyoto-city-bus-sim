@@ -530,6 +530,7 @@ function createExpresswayTraffic(scene, trackPolylines) {
         a[2] + (b[2] - a[2]) * t + nz * r.laneOffset,
       );
       r.mesh.rotation.y = Math.atan2(b[0] - a[0], b[2] - a[2]);
+      r.mesh.userData.updateWheels?.(r.speed, dt, 0);
     }
   };
 }

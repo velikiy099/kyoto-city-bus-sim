@@ -245,6 +245,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     agent.blendOffsetZ = 0;
     agent.yieldStuckTime = 0;
     agent.yieldBypassUntil = 0;
+    agent.inner.userData.resetWheels?.();
     agent.outer.visible = false;
     if (stats.despawned[reason] != null) stats.despawned[reason]++;
     stats.active = countActive();
@@ -810,6 +811,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
             agent.v = agent.phys.v;
             stats.snapBacks++;
             place(agent, dt);
+            if (agent.outer.visible) {
+              agent.inner.userData.updateWheels?.(agent.v, dt, 0);
+            }
             if (!hasHorizon) blockedTails++;
             continue;
           }
@@ -865,6 +869,10 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           ? Math.max(0, configuredCullRadius)
           : Infinity;
         agent.outer.visible = busDistance <= cullRadius;
+        if (agent.outer.visible) {
+          const steer = agent.lod === "physics" && agent.phys ? (agent.phys.delta ?? 0) : 0;
+          agent.inner.userData.updateWheels?.(agent.v, dt, steer);
+        }
         if (busDistance > CFG.traffic.spawn.despawnRadius && !agent.outer.visible) {
           deactivate(agent, "radius");
           continue;
