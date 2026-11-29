@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
+import { createMedianFurnishingsGroup } from "./medianFurnishings.js";
 
 const DEFAULT_MATERIALS = {
   lowrise: 0xcfc8ba,
@@ -726,24 +727,156 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     return mesh;
   };
   const details = network?.overlays?.roads ?? {};
-  const medianMat = new THREE.MeshLambertMaterial({ color: 0x85867c, side: THREE.DoubleSide });
-  const plantedMat = new THREE.MeshLambertMaterial({ color: 0x58743b });
-  for (const median of details.medians ?? []) {
-    const mesh = rowsMesh(median.rows, `osm-median:${median.id}`, medianMat, 0.075);
-    if (mesh) result.push(mesh);
-    if (!median.planted) continue;
-    const shrub = new THREE.IcosahedronGeometry(0.48, 1);
-    const group = new THREE.Group();
-    for (let i = 1; i < (median.rows?.length ?? 0) - 1; i += 2) {
-      const [a, b] = median.rows[i];
-      const x = (a[0] + b[0]) / 2, z = (a[2] + b[2]) / 2, y = (a[1] + b[1]) / 2 + 0.45;
-      const item = new THREE.Mesh(shrub, plantedMat);
-      item.position.set(x, y, z);
-      item.scale.set(1.25, 0.85, 1.25);
-      group.add(item);
+  const concreteCurbMat = new THREE.MeshLambertMaterial({ color: 0x85867c, side: THREE.DoubleSide });
+  const concreteTopMat = new THREE.MeshLambertMaterial({ color: 0x8d8e85, side: THREE.DoubleSide });
+  const grassBedMat = new THREE.MeshLambertMaterial({ color: 0x4c6436, side: THREE.DoubleSide });
+  let hazardCurbMat = null;
+  const getHazardCurbMat = () => {
+    if (hazardCurbMat) return hazardCurbMat;
+    if (typeof document === "undefined") {
+      hazardCurbMat = new THREE.MeshLambertMaterial({ color: 0xd4a418, side: THREE.DoubleSide });
+      return hazardCurbMat;
     }
-    group.name = `osm-median-shrubs:${median.id}`;
-    result.push(group);
+    const cv = document.createElement("canvas");
+    cv.width = 128;
+    cv.height = 64;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#eab308";
+    ctx.fillRect(0, 0, 128, 64);
+    ctx.fillStyle = "#1d1e20";
+    for (let x = -64; x < 192; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 64);
+      ctx.lineTo(x + 24, 64);
+      ctx.lineTo(x + 56, 0);
+      ctx.lineTo(x + 32, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    hazardCurbMat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
+    return hazardCurbMat;
+  };
+
+  const buildMedianCurbGroup = (median) => {
+    const rows = median.rows;
+    if (!rows || rows.length < 2) return null;
+    let totalLen = 0;
+    let wSum = 0;
+    let xSum = 0;
+    const arc = [0];
+    for (let i = 0; i < rows.length; i++) {
+      const [a, b] = rows[i];
+      wSum += Math.hypot(b[0] - a[0], b[2] - a[2]);
+      xSum += (a[0] + b[0]) * 0.5;
+      if (i > 0) {
+        const [pa, pb] = rows[i - 1];
+        totalLen += Math.hypot((a[0] + b[0] - pa[0] - pb[0]) * 0.5, (a[2] + b[2] - pa[2] - pb[2]) * 0.5);
+        arc.push(totalLen);
+      }
+    }
+    const avgW = wSum / rows.length;
+    const avgX = xSum / rows.length;
+    const name = median.name ?? "";
+    const isNarrowFlush = (name === "御池通" && avgW < 1.35) || (name === "京阪国道" && avgW < 0.85);
+    const curbH = isNarrowFlush ? 0.06 : 0.18;
+    const baseOff = -0.04;
+    const grassTop =
+      !isNarrowFlush &&
+      (name === "五条通" ||
+        name === "久世橋通" ||
+        name === "御池通" ||
+        name === "京阪国道" ||
+        name === "南インター竹田線" ||
+        (name === "九条通り" && avgX >= 100));
+    const hasHazardNoses = name === "五条通";
+
+    const medianGroup = new THREE.Group();
+    medianGroup.name = `osm-median:${median.id}`;
+
+    // Top concrete surface cap at y + curbH
+    const topMesh = rowsMesh(rows, `${medianGroup.name}:top`, grassTop ? concreteTopMat : concreteCurbMat, curbH);
+    if (topMesh) medianGroup.add(topMesh);
+
+    // Inset grassy soil/turf bed for planted/grass medians (keeps 0.18m concrete curb border visible)
+    if (grassTop && rows.length >= 2 && avgW > 0.8) {
+      const grassRows = [];
+      for (let i = 0; i < rows.length; i++) {
+        const [a, b] = rows[i];
+        const dx = b[0] - a[0];
+        const dz = b[2] - a[2];
+        const w = Math.hypot(dx, dz);
+        if (w < 0.5) continue;
+        const insetFrac = Math.min(0.42, 0.18 / w);
+        grassRows.push([
+          [a[0] + dx * insetFrac, a[1] + (b[1] - a[1]) * insetFrac, a[2] + dz * insetFrac],
+          [b[0] - dx * insetFrac, b[1] - (b[1] - a[1]) * insetFrac, b[2] - dz * insetFrac],
+        ]);
+      }
+      const grassMesh = rowsMesh(grassRows, `${medianGroup.name}:grass`, grassBedMat, curbH + 0.012);
+      if (grassMesh) medianGroup.add(grassMesh);
+    }
+
+    // Extruded vertical curb walls (with separate hazard-striped nose geometry on Gojo-dori)
+    const wallPos = [];
+    const wallIdx = [];
+    const hazPos = [];
+    const hazUv = [];
+    const hazIdx = [];
+    const pushQuad = (pos, idx, uv, p0, p1, p2, p3, u0 = 0, u1 = 1) => {
+      const base = pos.length / 3;
+      pos.push(...p0, ...p1, ...p2, ...p3);
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      if (uv) uv.push(u0, 0, u1, 0, u1, 1, u0, 1);
+    };
+
+    const emitSideWall = (pA, pB, u0, u1, isNose) => {
+      const botA = [pA[0], pA[1] + baseOff, pA[2]];
+      const botB = [pB[0], pB[1] + baseOff, pB[2]];
+      const topA = [pA[0], pA[1] + curbH, pA[2]];
+      const topB = [pB[0], pB[1] + curbH, pB[2]];
+      if (isNose) pushQuad(hazPos, hazIdx, hazUv, botA, botB, topB, topA, u0, u1);
+      else pushQuad(wallPos, wallIdx, null, botA, botB, topB, topA);
+    };
+
+    for (let i = 0; i < rows.length - 1; i++) {
+      const sMid = (arc[i] + arc[i + 1]) * 0.5;
+      const isNose = hasHazardNoses && (sMid < 3.6 || sMid > totalLen - 3.6);
+      const u0 = arc[i] / 0.7;
+      const u1 = arc[i + 1] / 0.7;
+      emitSideWall(rows[i][0], rows[i + 1][0], u0, u1, isNose);
+      emitSideWall(rows[i + 1][1], rows[i][1], u1, u0, isNose);
+    }
+    // Start & end nose end-caps
+    const endW0 = Math.hypot(rows[0][1][0] - rows[0][0][0], rows[0][1][2] - rows[0][0][2]);
+    const endW1 = Math.hypot(rows[rows.length - 1][1][0] - rows[rows.length - 1][0][0], rows[rows.length - 1][1][2] - rows[rows.length - 1][0][2]);
+    emitSideWall(rows[0][1], rows[0][0], 0, endW0 / 0.7, hasHazardNoses);
+    emitSideWall(rows[rows.length - 1][0], rows[rows.length - 1][1], 0, endW1 / 0.7, hasHazardNoses);
+
+    if (wallPos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(wallPos, 3));
+      geo.setIndex(wallIdx);
+      geo.computeVertexNormals();
+      medianGroup.add(new THREE.Mesh(geo, concreteCurbMat));
+    }
+    if (hazPos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(hazPos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(hazUv, 2));
+      geo.setIndex(hazIdx);
+      geo.computeVertexNormals();
+      medianGroup.add(new THREE.Mesh(geo, getHazardCurbMat()));
+    }
+    return medianGroup;
+  };
+
+  for (const median of details.medians ?? []) {
+    const group = buildMedianCurbGroup(median);
+    if (group) result.push(group);
   }
   const white = new THREE.MeshBasicMaterial({
     color: 0xf7f7f2,
@@ -1374,6 +1507,7 @@ export class PlateauWorldRenderer {
       }
       for (const mesh of drivingSurfacePatchMeshes(this.routeData?.drivingNetwork)) this.add(mesh.name, mesh);
       for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath)) this.add(mesh.name, mesh);
+      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork));
     }
     if (documents["osm-road-overlays"]) {
       // Road markings come from the compiled driving network above. Ignore
