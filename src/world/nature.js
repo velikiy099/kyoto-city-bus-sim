@@ -11,7 +11,6 @@ const DEFAULT_NATURE_DEFS = {
   RIVER_DEPTH: 3.2,
   BRIDGE_RAIL: { clearanceM: 1.1, heightM: 1.0, widthM: 0.32, segmentLengthM: 6 },
   TREE_DENSITY: { forestAreaM2PerTree: 15, scrubAreaM2PerTree: 30 },
-  STREET_TREES: { startS: 40, routeFraction: 0.62, stepM: 42, sidewalkOffsetM: 2.4 },
   AVENUE_TREE_SEGMENTS: [],
   BRIDGE_SPAN: { paddingM: 10, exactWidthBridges: [] },
   PARKS: [],
@@ -328,15 +327,6 @@ export function buildNature(scene, path, options = {}) {
 
   // ---- 街路樹(Blender製2種を InstancedMesh で量産) ----
   const turnZones = turnExclusions(); // 右左折交差点のスタブ道路上には植えない
-  // 線路の下(桁が路側を大きく覆う区間)には植えない
-  const railZones = (world.railStructures ?? []).map((r) => ({
-    from: r.s - (r.width ?? 20) / 2 - 6,
-    to: r.s + (r.width ?? 20) / 2 + 6,
-  }));
-  // 歩道が無い区間には街路樹を植えない
-  const noSidewalkZones = (world.roadSections ?? [])
-    .filter((sec) => sec.sidewalk === "none")
-    .map((sec) => ({ from: sec.from, to: sec.to }));
   const items = [];
   const scrubItems = [];
   const treeKeys = new Set();
@@ -489,22 +479,6 @@ export function buildNature(scene, path, options = {}) {
       .filter((e) => e.profile === "flat-deck" || Number(e.height) > 0)
       .map((e) => ({ from: Number(e.from) - 4, to: Number(e.to) + 4 })),
   ];
-  for (let s = defs.STREET_TREES.startS; s < path.length * defs.STREET_TREES.routeFraction; s += defs.STREET_TREES.stepM) {
-    if (railZones.some((z) => s > z.from && s < z.to)) continue;
-    if (noSidewalkZones.some((z) => s > z.from && s < z.to)) continue;
-    if (bridgeRanges.some((z) => s >= z.from && s <= z.to)) continue;
-    for (const side of [-1, 1]) {
-      if (((s / defs.STREET_TREES.stepM) | 0) % 2 === (side === -1 ? 0 : 1)) continue; // 互い違い
-      const [px, pz] = path.getPoint(s);
-      const [tx, tz] = path.getTangent(s);
-      const lat = side * ((side < 0 ? leftWidthAt(s) : rightWidthAt(s)) + defs.STREET_TREES.sidewalkOffsetM); // 道路幅に合わせて外側へ
-      const x = px + -tz * lat,
-        z = pz + tx * lat;
-      if (turnZones.some((e) => (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r))
-        continue;
-      if (isValidTreePos(x, z)) addTree(x, z);
-    }
-  }
   // ---- 地域定義公園(経路コリドー内の公園のみ樹木を配置し建物除外円を返す) ----
   for (const park of defs.PARKS ?? []) {
     if (!park?.worldPos) continue;
@@ -602,9 +576,16 @@ export function buildNature(scene, path, options = {}) {
     const avenueTrees = [];
     for (const seg of defs.AVENUE_TREE_SEGMENTS ?? []) {
       if (!Array.isArray(seg?.fromPos) || !Array.isArray(seg?.toPos)) continue;
+      const segDx = seg.toPos[0] - seg.fromPos[0];
+      const segDz = seg.toPos[1] - seg.fromPos[1];
+      const segLen = Math.hypot(segDx, segDz);
+      if (segLen < 1) continue;
+      const segUx = segDx / segLen;
+      const segUz = segDz / segLen;
+      const corridorRadiusM = seg.corridorRadiusM ?? 40;
       const a = path.closestS(seg.fromPos);
       const b = path.closestS(seg.toPos);
-      if (a.dist > 40 || b.dist > 40) continue;
+      if (a.dist > corridorRadiusM || b.dist > corridorRadiusM) continue;
       const sStart = Math.min(a.s, b.s);
       const sEnd = Math.max(a.s, b.s);
       const stepM = seg.stepM ?? 16;
@@ -617,8 +598,9 @@ export function buildNature(scene, path, options = {}) {
         if (intersections.some((ix) => Math.abs(s - ix.s) < 9)) continue;
         const [px, pz] = path.getPoint(s);
         const [tx, tz] = path.getTangent(s);
-        const nx = -tz;
-        const nz = tx;
+        const dirSign = tx * segUx + tz * segUz < 0 ? -1 : 1;
+        const nx = -tz * dirSign;
+        const nz = tx * dirSign;
         for (const side of sides) {
           const hits = [];
           for (let d = searchMinM; d <= searchMaxM; d += 0.5) {
