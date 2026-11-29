@@ -533,3 +533,37 @@ export function buildLandmarks(scene, path, options = {}) {
   if (depot) exclusions.push(depot);
   return exclusions;
 }
+
+function rectPolygon2D(cx, cz, w, d, ry = 0) {
+  const hw = w / 2;
+  const hd = d / 2;
+  const c = Math.cos(ry);
+  const s = Math.sin(ry);
+  return [
+    [-hw, -hd],
+    [hw, -hd],
+    [hw, hd],
+    [-hw, hd],
+  ].map(([lx, lz]) => [cx + lx * c + lz * s, cz - lx * s + lz * c]);
+}
+
+/**
+ * 路線コリドー内にある地域ランドマーク上のアスファルト舗装敷地（終点転回場・操車場）の2Dポリゴンを返す。
+ */
+export function collectLandmarkAsphaltPolygons(path, defs = {}) {
+  const polys = [];
+  for (const lotDef of defs?.TERMINUS_LOTS ?? []) {
+    const lot = terminusLotAnchor(lotDef);
+    if (!lot) continue;
+    if (!isNearRouteCorridor(path, lot.x, lot.z, lotDef.corridorRadiusM ?? 250)) continue;
+    polys.push(rectPolygon2D(lot.x, lot.z, lot.lotW, lot.lotD, lot.ry ?? 0));
+  }
+  const depot = defs?.MIBU_DEPOT;
+  if (depot?.worldPos) {
+    const { x, z, ry = 0 } = depot.worldPos;
+    if (isNearRouteCorridor(path, x, z, depot.corridorRadiusM ?? 350)) {
+      polys.push(rectPolygon2D(x, z, depot.lotW ?? 40, depot.lotD ?? 37, ry));
+    }
+  }
+  return polys;
+}

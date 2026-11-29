@@ -23,11 +23,12 @@ import { createPassengers } from "./game/passengers.js";
 import { createScoring } from "./game/scoring.js";
 import { createOps } from "./game/gameState.js";
 import { createTimetable, fmtTime } from "./game/timetable.js";
-import { buildLandmarks, resolveTerminusStopOverride } from "./world/landmarks.js";
+import { buildLandmarks, collectLandmarkAsphaltPolygons, resolveTerminusStopOverride } from "./world/landmarks.js";
 import { buildNature } from "./world/nature.js";
 import { buildRailways } from "./world/railways.js";
 import { buildTraffic } from "./world/traffic/index.js";
 import { buildWorldScenery } from "./world/declarative/buildWorldScenery.js";
+import { createAsphaltSurfaceIndex } from "./world/declarative/asphaltSurfaceIndex.js";
 import * as sfx from "./audio/sfx.js";
 import { createAnnouncements } from "./audio/announcements.js";
 
@@ -74,6 +75,10 @@ scene.add(sun);
 const baseTerrain = buildContinuousTerrain(path, world.bridges, world.rivers);
 scene.add(baseTerrain);
 let railwaysView = null;
+let asphaltIndex = createAsphaltSurfaceIndex({
+  drivingNetwork: world.drivingNetwork,
+  extraPolygons: collectLandmarkAsphaltPolygons(world.surfacePath ?? path, world.definitions?.landmarks),
+});
 void buildWorldScenery(scene, path, world, {
   buildRailways,
   buildLandmarks,
@@ -86,6 +91,7 @@ void buildWorldScenery(scene, path, world, {
   baseTerrain,
 }).then((res) => {
   railwaysView = res?.railways ?? null;
+  if (res?.asphaltIndex) asphaltIndex = res.asphaltIndex;
 });
 
 // ---------------------------------------------------------------- bus / game objects
@@ -104,6 +110,7 @@ const state = {
   s: 0,
   lateral: 0,
   offRoute: false,
+  onAsphalt: true,
   clock: firstDepartTime - 45, // 始発発車の 45 秒前から乗車扱い
   score: 0,
   fareTotal: 0,
@@ -241,6 +248,19 @@ const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();
 let camInit = false;
 
+function busSurfaceElevationAt(x, z, s = state.s) {
+  return state.offRoute ? roadHeightAtWorld(x, z) : route.surfaceElevationAt(s, x, z);
+}
+
+function busGradeAt(x, z, fx, fz, s = state.s) {
+  if (!state.offRoute) return route.gradeAt(s);
+  return (
+    (roadHeightAtWorld(x + fx * 3, z + fz * 3) -
+      roadHeightAtWorld(x - fx * 3, z - fz * 3)) /
+    6
+  );
+}
+
 function updateCamera(dt) {
   if (state.camMode === "cockpit") {
     busModel.cockpitAnchor.updateWorldMatrix(true, false);
@@ -251,9 +271,9 @@ function updateCamera(dt) {
   }
   camera.matrixAutoUpdate = true;
   const [fx, fz] = bus.forward;
-  // 追従カメラも路面標高(跨線橋)に追従させる
-  const camElev = world.elevationAt(Math.max(0, state.s - 13));
-  const lookElev = world.elevationAt(state.s + 8);
+  // 追従カメラも路面標高(跨線橋・枝道)に追従させる
+  const camElev = busSurfaceElevationAt(bus.x - fx * 13, bus.z - fz * 13, Math.max(0, state.s - 13));
+  const lookElev = busSurfaceElevationAt(bus.x + fx * 8, bus.z + fz * 8, state.s + 8);
   const targetPos = new THREE.Vector3(
     bus.x - fx * 13,
     5.2 + camElev,
@@ -405,7 +425,11 @@ function tick(dt, ePressed) {
 
   bus.step(dt, axes);
 
-  const proj = path.closestS([bus.x, bus.z], state.s, 150);
+  let proj = path.closestS([bus.x, bus.z], state.s, 150);
+  if (proj.dist > 60) {
+    const fullProj = path.closestS([bus.x, bus.z]);
+    if (fullProj.dist < proj.dist) proj = fullProj;
+  }
   state.s = proj.s;
   state.lateral = proj.lateral;
   const roadBounds = route.driveBoundsAt(state.s);
@@ -414,21 +438,23 @@ function tick(dt, ePressed) {
     state.lateral - busHalfWidth < -roadBounds.left - CFG.road.offroadMargin ||
     state.lateral + busHalfWidth > roadBounds.right + CFG.road.offroadMargin;
 
-  if (state.offRoute && bus.v > 15 / 3.6) bus.v = 15 / 3.6;
+  const [bfx, bfz] = bus.forward;
+  const centerOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang;
+  const busCx = bus.x + bfx * centerOffset;
+  const busCz = bus.z + bfz * centerOffset;
+  state.onAsphalt =
+    !state.offRoute ||
+    Boolean(asphaltIndex?.contains(busCx, busCz, 0.5) || asphaltIndex?.contains(bus.x, bus.z, 0.5));
+
+  if (!state.onAsphalt && bus.v > 15 / 3.6) bus.v = 15 / 3.6;
 
   state.clock += dt;
   ops.update(dt, ePressed);
   if (state.completed) return;
   // 衝突判定・中央線判定は後軸でなく車体中心基準
-  const [bfx, bfz] = bus.forward;
-  const centerOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang;
   const hasCenterline = route.hasCenterlineAt(state.s);
   const centerLateral = hasCenterline
-    ? route.centerlineLateralAt(
-        bus.x + bfx * centerOffset,
-        bus.z + bfz * centerOffset,
-        state.s,
-      )
+    ? route.centerlineLateralAt(busCx, busCz, state.s)
     : -Infinity;
   scoring.tick(dt, bus, route.speedLimitAt(state.s), {
     hasCenterline,
@@ -438,9 +464,9 @@ function tick(dt, ePressed) {
     dt,
     state.s,
     [
-      bus.x + bfx * centerOffset,
-      bus.z + bfz * centerOffset,
-      route.surfaceElevationAt(state.s, bus.x + bfx * centerOffset, bus.z + bfz * centerOffset) + 1.6,
+      busCx,
+      busCz,
+      busSurfaceElevationAt(busCx, busCz, state.s) + 1.6,
     ],
     bus.v,
     bus.heading,
@@ -534,6 +560,7 @@ function returnToTitle() {
   traffic.reset();
   state.lateral = 0;
   state.offRoute = false;
+  state.onAsphalt = true;
   state.fareTotal = 0;
   state.nextStopIndex = 0;
   state.doorState = "CLOSED";
@@ -579,7 +606,7 @@ function frame(now) {
         el.style.display = el.style.display === "none" ? "block" : "none";
       }
       if (input.pressed("KeyR") && !state.demoMode) {
-        if (state.offRoute)
+        if (!state.onAsphalt)
           scoring.add(CFG.score.offroadReset, "コース外から復帰");
         placeBusAtS(state.s);
         camInit = false;
@@ -638,11 +665,12 @@ function frame(now) {
     }
   }
 
+  const [modelFx, modelFz] = bus.forward;
   busModel.update(
     bus,
     dt,
-    route.surfaceElevationAt(state.s, bus.x, bus.z),
-    route.gradeAt(state.s),
+    busSurfaceElevationAt(bus.x, bus.z, state.s),
+    busGradeAt(bus.x, bus.z, modelFx, modelFz, state.s),
     {
       headsignPhaseId: resolveHeadsignPhaseId(
         semantics.headsignPhases,
@@ -751,6 +779,7 @@ setupDebug({
     fare: state.fareTotal,
     buzzer: state.buzzer,
     offRoute: state.offRoute,
+    onAsphalt: state.onAsphalt,
     collisionLog: state.collisionLog ?? [],
     autoDrive: dbg.autoDrive,
     timeScale: dbg.timeScale,

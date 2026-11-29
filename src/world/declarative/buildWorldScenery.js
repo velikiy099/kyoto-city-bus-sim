@@ -1,6 +1,8 @@
 import { WORLD_CONFIG } from "./config.js";
 import { PlateauWorldRenderer, loadWorldManifest } from "./PlateauWorldRenderer.js";
 import { snapHierarchyToTerrain } from "./continuousTerrain.js";
+import { createAsphaltSurfaceIndex } from "./asphaltSurfaceIndex.js";
+import { collectLandmarkAsphaltPolygons } from "../landmarks.js";
 
 const asArray = (value) => Array.isArray(value) ? value : [];
 
@@ -91,10 +93,15 @@ export async function buildWorldScenery(scene, path, world, builders) {
     roadFeatures: plateau.roadFeatures ?? [],
     sidewalkFeatures: plateau.sidewalkFeatures ?? [],
   });
+  const asphaltIndex = createAsphaltSurfaceIndex({
+    roadFeatures: plateau.roadFeatures ?? [],
+    drivingNetwork: world.drivingNetwork,
+    extraPolygons: collectLandmarkAsphaltPolygons(surfacePath, world.definitions?.landmarks),
+  });
   if (plateau.hasConnectedTerrain && builders.baseTerrain) builders.baseTerrain.visible = false;
   if (!plateau.hasPlateauBuildings) {
     throw new Error("PLATEAU building layer is empty; OSM building fallback is intentionally disabled.");
   }
-  console.info("PLATEAU-authoritative world loaded", { counts: plateau.counts });
-  return { mode: "plateau", exclusions, plateau, manifest, railways };
+  console.info("PLATEAU-authoritative world loaded", { counts: plateau.counts, asphaltPolygons: asphaltIndex.polygonCount });
+  return { mode: "plateau", exclusions, plateau, manifest, railways, asphaltIndex };
 }
