@@ -660,6 +660,49 @@ function drivingSurfacePatchMeshes(network) {
   return meshes;
 }
 
+/** Keep only connected pedestrian overpass assemblies whose deck span reaches `minDeckLengthM`, dropping isolated ground-level moat/step stubs. */
+function filterValidFootbridges(footbridges, minDeckLengthM = 15) {
+  if (!footbridges.length) return [];
+  const ptSegDist = (p, a, b) => {
+    const vx = b[0] - a[0], vz = b[2] - a[2];
+    const l2 = vx * vx + vz * vz;
+    const t = l2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[2] - a[2]) * vz) / l2));
+    return Math.hypot(p[0] - (a[0] + vx * t), p[2] - (a[2] + vz * t));
+  };
+  const touches = (f1, f2) => {
+    const p1 = f1.points ?? [], p2 = f2.points ?? [];
+    for (const p of p1) {
+      for (let k = 1; k < p2.length; k++) {
+        if (ptSegDist(p, p2[k - 1], p2[k]) <= 0.6) return true;
+      }
+    }
+    return false;
+  };
+  const parent = footbridges.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < footbridges.length; i++) {
+    for (let j = i + 1; j < footbridges.length; j++) {
+      if (find(i) !== find(j) && (touches(footbridges[i], footbridges[j]) || touches(footbridges[j], footbridges[i]))) {
+        parent[find(i)] = find(j);
+      }
+    }
+  }
+  const deckLengthByRoot = new Map();
+  for (let i = 0; i < footbridges.length; i++) {
+    const fb = footbridges[i];
+    const root = find(i);
+    if (!deckLengthByRoot.has(root)) deckLengthByRoot.set(root, 0);
+    if (fb.kind !== "deck") continue;
+    const pts = fb.points ?? [];
+    let len = 0;
+    for (let k = 1; k < pts.length; k++) {
+      len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][2] - pts[k - 1][2]);
+    }
+    deckLengthByRoot.set(root, deckLengthByRoot.get(root) + len);
+  }
+  return footbridges.filter((_, i) => (deckLengthByRoot.get(find(i)) ?? 0) >= minDeckLengthM);
+}
+
 /** OSM topology details compiled with the driving network: medians, explicit
  * zebra crossings, bridge-attached sidewalks and pedestrian bridges. Their
  * vertices already carry the selected PLATEAU road elevation, so they never
@@ -805,7 +848,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     const mesh = rowsMesh(sidewalk.rows, `osm-bridge-sidewalk:${sidewalk.id}`, sidewalkMat, 0.045);
     if (mesh) result.push(mesh);
   }
-  for (const structure of details.footbridges ?? []) {
+  for (const structure of filterValidFootbridges(details.footbridges ?? [])) {
     const points = structure.points ?? [];
     const group = new THREE.Group();
     for (let i = 1; i < points.length; i++) {
