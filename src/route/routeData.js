@@ -38,6 +38,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     wR: section.wR ?? 4,
   }));
   const excludedStops = semantics?.excludedStops ?? [];
+  const shelteredStops = new Set(semantics?.shelteredStops ?? []);
 
   const route = {
     name: raw?.routeName ?? semantics?.routeTitle ?? "",
@@ -46,7 +47,9 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     path,
     surfacePath,
     terminalStop: raw?.terminalStop ?? null,
-    stops: (drivingNetwork.stops ?? []).filter((stop) => !excludedStops.includes(stop.name)),
+    stops: (drivingNetwork.stops ?? [])
+      .filter((stop) => !excludedStops.includes(stop.name))
+      .map((stop) => (shelteredStops.has(stop.name) ? { ...stop, shelter: true } : stop)),
     bridges: drivingNetwork.bridges ?? [],
     rivers: raw?.rivers ?? [],
     waterPolygons: raw?.waterPolygons ?? [],

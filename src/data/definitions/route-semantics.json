@@ -12,6 +12,7 @@
   "titleHeadsign": "大宮通 久我石原町",
   "fareSummary": "後乗り・前降り・運賃230円均一。",
   "excludedStops": ["上鳥羽村山町"],
+  "shelteredStops": ["二条駅西口"],
   "headsignPhases": [
     {
       "id": "initial",

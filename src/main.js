@@ -79,6 +79,7 @@ void buildWorldScenery(scene, path, world, {
   buildLandmarks,
   buildNature,
   turnExclusions: world.turnExclusions,
+  stops: route.stops,
   elevationAt: world.elevationAt,
   terrainHeightAtWorld,
   roadHeightAtWorld,

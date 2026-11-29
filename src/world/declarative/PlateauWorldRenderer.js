@@ -1204,6 +1204,9 @@ function appendBuilding(building, positions, indices, heightAt) {
 function buildingMeshes(document, exclusions, heightAt) {
   const groups = new Map();
   const excluded = (building) => exclusions.some((entry) => {
+    if (entry.buildingClass != null && building.attributes?.class !== entry.buildingClass) return false;
+    if (entry.maxHeight != null && Number(building.height ?? Infinity) > entry.maxHeight) return false;
+    if (entry.maxStoreys != null && Number(building.attributes?.storeysAboveGround ?? 0) > entry.maxStoreys) return false;
     const center = building.center ?? [0, 0];
     return (center[0] - entry.x) ** 2 + (center[1] - entry.z) ** 2 < entry.r ** 2;
   });
