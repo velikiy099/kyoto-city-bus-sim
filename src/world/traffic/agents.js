@@ -980,7 +980,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           while (
             targetStop &&
             !agent.dwellingAtStop &&
-            ((agent.cursor.plannedIndex ?? 0) > targetStop.edgeIndex ||
+            ((agent.cursor.currentPlannedIndex ?? 0) > targetStop.edgeIndex ||
               (agent.cursor.current?.id === targetStop.edgeId &&
                 agent.cursor.distance > targetStop.localDist + 3))
           ) {
@@ -990,6 +990,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           if (targetStop) {
             if (agent.dwellingAtStop) {
               desired = 0;
+              gap = 0;
+              leadSpeed = 0;
+              leadIsNpc = false;
               stoppedForSignalOrBus = true;
               agent.stopDwellRemaining -= dt;
               agent.stopHoldElapsed += dt;
@@ -1024,9 +1027,18 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
                   agent.stopDwellRemaining = targetStop.dwellSec ?? 8;
                   agent.stopHoldElapsed = 0;
                   desired = 0;
+                  gap = 0;
+                  leadSpeed = 0;
+                  leadIsNpc = false;
                   stoppedForSignalOrBus = true;
                 } else {
                   desired = Math.min(desired, Math.sqrt(2 * 1.4 * Math.max(0, distToStop)));
+                  const stopGap = Math.max(0.5, distToStop + (CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP) - 1.0);
+                  if (stopGap < gap) {
+                    gap = stopGap;
+                    leadSpeed = 0;
+                    leadIsNpc = false;
+                  }
                 }
               }
             }
@@ -1034,46 +1046,53 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         }
         let res;
         if (isPhysics) {
-          const accel = idmAcceleration(
-            agent.phys.v,
-            desired,
-            gap,
-            gap < Infinity ? leadSpeed : desired,
-            {
-              minimumGap: CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP,
-              timeHeadway: CFG.traffic.driver.headway ?? 1.35,
-            },
-          );
-          const pedals = pedalsForAccel(agent.phys, accel);
-          const steer = steerInput(agent.phys, agent.cursor);
-          agent.phys.step(dt, { ...pedals, steer });
-          const proj = agent.cursor.project(
-            agent.phys.x,
-            agent.phys.z,
-            agent.phys.v * dt * 4 + 4,
-            agent.phys.heading,
-          );
-          if (proj == null || proj.lateral > 3.0 || proj.headingErr > Math.PI / 3) {
-            const pose = agent.cursor.pose();
-            if (pose) {
-              agent.phys.x = pose.x;
-              agent.phys.z = pose.z;
-              agent.phys.heading = pose.heading;
-            }
-            agent.phys.delta = 0;
+          if (agent.dwellingAtStop) {
+            agent.phys.v = 0;
             agent.phys.throttleState = 0;
-            agent.phys.v *= 0.5;
-            agent.v = agent.phys.v;
-            stats.snapBacks++;
-            place(agent, dt);
-            if (agent.outer.visible) {
-              agent.inner.userData.updateWheels?.(agent.v, dt, 0);
+            agent.v = 0;
+            res = { enteredConnector: null, ended: false };
+          } else {
+            const accel = idmAcceleration(
+              agent.phys.v,
+              desired,
+              gap,
+              gap < Infinity ? leadSpeed : desired,
+              {
+                minimumGap: CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP,
+                timeHeadway: CFG.traffic.driver.headway ?? 1.35,
+              },
+            );
+            const pedals = pedalsForAccel(agent.phys, accel);
+            const steer = steerInput(agent.phys, agent.cursor);
+            agent.phys.step(dt, { ...pedals, steer });
+            const proj = agent.cursor.project(
+              agent.phys.x,
+              agent.phys.z,
+              agent.phys.v * dt * 4 + 4,
+              agent.phys.heading,
+            );
+            if (proj == null || proj.lateral > 3.0 || proj.headingErr > Math.PI / 3) {
+              const pose = agent.cursor.pose();
+              if (pose) {
+                agent.phys.x = pose.x;
+                agent.phys.z = pose.z;
+                agent.phys.heading = pose.heading;
+              }
+              agent.phys.delta = 0;
+              agent.phys.throttleState = 0;
+              agent.phys.v *= 0.5;
+              agent.v = agent.phys.v;
+              stats.snapBacks++;
+              place(agent, dt);
+              if (agent.outer.visible) {
+                agent.inner.userData.updateWheels?.(agent.v, dt, 0);
+              }
+              if (!hasHorizon) blockedTails++;
+              continue;
             }
-            if (!hasHorizon) blockedTails++;
-            continue;
+            agent.v = agent.phys.v;
+            res = agent.cursor.advance(proj.deltaArc);
           }
-          agent.v = agent.phys.v;
-          res = agent.cursor.advance(proj.deltaArc);
         } else {
           agent.v = clamp(
             agent.v + idmAcceleration(

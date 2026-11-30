@@ -332,12 +332,15 @@ export class RouteCursor {
     strictPlanned = false,
   ) {
     this.runtime = runtime;
-    this.entries = startItem ? [{ item: startItem }] : [];
+    this.plannedSequence = Array.isArray(plannedSequence) ? plannedSequence : null;
+    this.plannedIndex = Number.isInteger(plannedIndex) ? plannedIndex : 0;
+    this.currentPlannedIndex = this.plannedIndex;
+    this.entries = startItem
+      ? [{ item: startItem, plannedEdgeIndex: startItem?.edge ? this.plannedIndex : null }]
+      : [];
     this.distance = startItem
       ? clamp(startDistance, 0, startItem.length)
       : 0;
-    this.plannedSequence = Array.isArray(plannedSequence) ? plannedSequence : null;
-    this.plannedIndex = Number.isInteger(plannedIndex) ? plannedIndex : 0;
     this.strictPlanned = Boolean(strictPlanned);
     // スポーン直後は旋回可能。旋回後は advance() が 0 に戻す。
     this.distanceSinceTurn = CFG.traffic.driver.minStraightAfterTurn;
@@ -448,14 +451,19 @@ export class RouteCursor {
           blocked = true;
           break;
         }
+        let matchedPlannedEdge = false;
         if (
           this.plannedSequence
           && this.plannedIndex + 1 < this.plannedSequence.length
           && this.plannedSequence[this.plannedIndex + 1] === edgePath.id
         ) {
           this.plannedIndex += 1;
+          matchedPlannedEdge = true;
         }
-        this.entries.push({ item: edgePath });
+        this.entries.push({
+          item: edgePath,
+          plannedEdgeIndex: matchedPlannedEdge ? this.plannedIndex : null,
+        });
       } else {
         blocked = true;
         break;
@@ -498,7 +506,11 @@ export class RouteCursor {
       const finished = item;
       this.entries.shift();
       this.distance = 0;
-      const next = this.entries[0].item;
+      const nextEntry = this.entries[0];
+      if (nextEntry?.plannedEdgeIndex != null) {
+        this.currentPlannedIndex = nextEntry.plannedEdgeIndex;
+      }
+      const next = nextEntry.item;
       if (finished.connector && this.runtime.isTurnConnector(finished.connector)) {
         this.distanceSinceTurn = 0;
       }
