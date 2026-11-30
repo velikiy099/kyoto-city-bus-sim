@@ -201,6 +201,10 @@ function resample(points, spacing = 2) {
 function effectiveLaneOverride(wayId) {
   return PATCHES_ROADS.WAY_LANE_OVERRIDES?.[String(wayId)] ?? null;
 }
+function effectiveMaxspeedOverride(wayId) {
+  const value = PATCHES_ROADS.WAY_MAXSPEED_OVERRIDES?.[String(wayId)];
+  return Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
+}
 function filletCorner(prev, corner, next, radius = 6, steps = 4) {
   const dx1 = prev[0] - corner[0], dz1 = prev[1] - corner[1];
   const dx2 = next[0] - corner[0], dz2 = next[1] - corner[1];
@@ -2134,7 +2138,11 @@ function buildTrafficGraph() {
           length: +length.toFixed(3),
           physicsSafe: maxJump < Math.PI / 4,
           extremeFold: maxJump >= (135 * Math.PI) / 180,
-          speed: Math.max(15, numberTag(tags.maxspeed, tags.highway === "service" ? 20 : 40)) / 3.6,
+          speed: Math.max(
+            15,
+            effectiveMaxspeedOverride(road.id)
+              ?? numberTag(tags.maxspeed, tags.highway === "service" ? 20 : 40),
+          ) / 3.6,
         };
         edges.push(edge);
         nodesByKey.get(edge.from).outgoing.push(id);

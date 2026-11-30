@@ -97,6 +97,11 @@
     "531155907": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
     "296206310": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 }
   },
+  "WAY_MAXSPEED_OVERRIDES": {
+    "27427872": 50,
+    "27427868": 50,
+    "968070113": 50
+  },
   "SECTION_RANGE_OVERRIDES": [
     {
       "afterStructure": "大宮跨線橋",
