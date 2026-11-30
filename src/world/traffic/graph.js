@@ -423,22 +423,10 @@ export class RouteCursor {
             this.plannedSequence = null;
           }
         }
-        if (!connectorPath) {
-          if (this.strictPlanned) {
-            const sameRoadConn = tail.edge.name
-              ? (this.runtime.connectorsByEdge.get(tail.edge.id) ?? []).find(
-                  (c) =>
-                    !this.runtime.isTurnConnector(c)
-                    && this.runtime.continuingEdgeIds.has(c.to)
-                    && this.runtime.edgeById.get(c.to)?.name === tail.edge.name,
-                )
-              : null;
-            connectorPath = sameRoadConn && this.runtime.paths.get(sameRoadConn.id);
-          } else {
-            const turnCtx = this.tailTurnContext();
-            const connector = this.runtime.chooseNextConnector(tail, turnCtx.canTurn, turnCtx);
-            connectorPath = connector && this.runtime.paths.get(connector.id);
-          }
+        if (!connectorPath && !this.strictPlanned) {
+          const turnCtx = this.tailTurnContext();
+          const connector = this.runtime.chooseNextConnector(tail, turnCtx.canTurn, turnCtx);
+          connectorPath = connector && this.runtime.paths.get(connector.id);
         }
         if (!connectorPath) {
           blocked = true;
