@@ -492,6 +492,59 @@ function sampleDistanceAtElapsed(profile, elapsedSec) {
   return last.d;
 }
 
+function buildArterialExitTail(runtime, sequence, maxMeters = 300, maxEdges = 10) {
+  if (!runtime || !sequence?.length) return [];
+  let cur = sequence.at(-1);
+  const visited = new Set(sequence);
+  const tail = [];
+  let addedLen = 0;
+
+  for (let step = 0; step < maxEdges && addedLen < maxMeters; step++) {
+    const curEdge = runtime.edgeById?.get(cur);
+    if (!curEdge) break;
+    const fromH = runtime.edgeEndHeading?.get(cur);
+    const outs = (runtime.connectorsByEdge?.get(cur) ?? []).filter((c) => {
+      if (visited.has(c.to)) return false;
+      const toEdge = runtime.edgeById?.get(c.to);
+      if (!toEdge || !runtime.paths?.has(c.to)) return false;
+      if (LOCAL_HIGHWAYS.has(toEdge.highway)) return false;
+      const sameName = Boolean(curEdge.name && toEdge.name === curEdge.name);
+      if (runtime.isTurnConnector?.(c) && !sameName) return false;
+      const toH = runtime.edgeStartHeading?.get(c.to);
+      if (
+        Number.isFinite(fromH) &&
+        Number.isFinite(toH) &&
+        runtime.isUturnHeadingChange?.(fromH, toH)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (!outs.length) break;
+
+    outs.sort((a, b) => {
+      const ea = runtime.edgeById.get(a.to);
+      const eb = runtime.edgeById.get(b.to);
+      const sa =
+        (ea?.name === curEdge.name ? 0 : 10) +
+        (runtime.isTurnConnector?.(a) ? 5 : 0) +
+        (a.laneChange ? 1 : 0);
+      const sb =
+        (eb?.name === curEdge.name ? 0 : 10) +
+        (runtime.isTurnConnector?.(b) ? 5 : 0) +
+        (b.laneChange ? 1 : 0);
+      return sa - sb;
+    });
+
+    const chosen = outs[0];
+    cur = chosen.to;
+    visited.add(cur);
+    addedLen += runtime.paths.get(cur)?.length ?? 0;
+    tail.push(cur);
+  }
+  return tail;
+}
+
 /**
  * 地域カタログ(`SERVICES[]`)を走行グラフへコンパイルし、
  * 現在時刻に応じた定時便の出現候補を返すコンパイラを構築する。
@@ -610,6 +663,8 @@ export function compileBusRoutes(runtime, busRouteDefs) {
     const timeDistanceProfile = buildTimeDistanceProfile(def, stops, cum, scheduledSpeedMs);
     const durationSec = timeDistanceProfile.durationSec;
     const trips = expandSchedule(def.schedule, durationSec, def.id);
+    const sequence = edgeSlots.map((slot) => slot.edgeId);
+    const exitTail = buildArterialExitTail(runtime, sequence);
 
     services.push({
       id: def.id,
@@ -618,7 +673,8 @@ export function compileBusRoutes(runtime, busRouteDefs) {
       tariffKind: def.tariffKind ?? def.fareType ?? "uniform",
       headsign: def.headsign ?? null,
       weight: Number(def.weight ?? 1),
-      sequence: edgeSlots.map((slot) => slot.edgeId),
+      sequence,
+      exitSequence: [...sequence, ...exitTail],
       edgeSlots,
       edgeCumStarts: edgeSlots.map((slot) => slot.cumStart),
       segments,
@@ -685,6 +741,7 @@ export function compileBusRoutes(runtime, busRouteDefs) {
           startPath: sampled.startPath,
           startDistance: sampled.startDistance,
           sequence: service.sequence,
+          exitSequence: service.exitSequence,
           sequenceIndex: sampled.sequenceIndex,
           edgeCumStarts: service.edgeCumStarts,
           stops: service.stops,

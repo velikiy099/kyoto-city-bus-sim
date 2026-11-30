@@ -151,8 +151,8 @@
     }
   },
   "speedZones": [
-    { "fromStop": null, "toStop": "九条大宮", "limit": 40 },
-    { "fromStop": "九条大宮", "toStop": "羅城門", "limit": 50 },
+    { "fromStop": null, "toIntersection": "七条通", "limit": 40 },
+    { "fromIntersection": "七条通", "toStop": "羅城門", "limit": 50 },
     { "fromStop": "羅城門", "toStop": "赤池", "limit": 40 },
     { "fromStop": "赤池", "toStop": "久我", "limit": 50 },
     { "fromStop": "久我", "toStop": null, "limit": 40 }

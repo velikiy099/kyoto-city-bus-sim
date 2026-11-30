@@ -2387,12 +2387,6 @@ async function main() {
     ? project([terminalStopLL.latlon], origin)[0].map((v) => v * SCALE)
     : null;
 
-  const stopS = (name) => stops.find((st) => st.name === name)?.s;
-  const speedZones = SPEED_ZONES.map((z) => ({
-    from: z.fromStop ? stopS(z.fromStop) : 0,
-    to: z.toStop ? stopS(z.toStop) : +totalLength.toFixed(1),
-    limit: z.limit,
-  }));
   const { intersections, signals: signalsRaw } = roadMetadata(
     path,
     cumLen,
@@ -2400,6 +2394,18 @@ async function main() {
     roads,
     signalNodes,
   );
+  const stopS = (name) => stops.find((st) => st.name === name)?.s;
+  const intersectionS = (name) => intersections.find((ix) => ix.name === name)?.s;
+  const resolveBoundaryS = (stopName, intersectionName, fallback) => {
+    if (intersectionName) return intersectionS(intersectionName) ?? fallback;
+    if (stopName) return stopS(stopName) ?? fallback;
+    return fallback;
+  };
+  const speedZones = SPEED_ZONES.map((z) => ({
+    from: resolveBoundaryS(z.fromStop, z.fromIntersection, 0),
+    to: resolveBoundaryS(z.toStop, z.toIntersection, +totalLength.toFixed(1)),
+    limit: z.limit,
+  }));
 
   const railStructures = railwayMetadata(
     path,
