@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
+const REQUIRED_TRAFFIC_GRAPH_VERSION = 4;
 const ctx = loadPipelineContext(routeIdFromArgv());
 const requiredFiles = [
   ctx.paths.routeFile,
@@ -22,7 +23,25 @@ const requiredFiles = [
 const missingFiles = requiredFiles.filter((relPath) => !existsSync(resolveRoot(relPath)));
 
 if (missingFiles.length === 0) {
-  process.exit(0);
+  let network = null;
+  try {
+    network = JSON.parse(readFileSync(resolveRoot(ctx.paths.drivingNetwork), "utf8"));
+  } catch (error) {
+    console.error(`生成データの読み込みに失敗しました (${ctx.paths.drivingNetwork}): ${error?.message ?? error}`);
+    process.exit(1);
+  }
+  const graphVersion = Number(network?.trafficGraph?.version ?? 0);
+  if (graphVersion >= REQUIRED_TRAFFIC_GRAPH_VERSION) {
+    process.exit(0);
+  }
+  console.error(
+    `生成データが古いバージョンです (${ctx.routeId}: trafficGraph v${graphVersion} < 必須 v${REQUIRED_TRAFFIC_GRAPH_VERSION})。`
+    + "交通グラフ仕様が更新されており、一部NPC路線バスがコンパイルされません。",
+  );
+  console.error("\n次のコマンドで走行ネットワークを再生成してください:");
+  console.error(`- node tools/world/build-driving-network.mjs --route-id ${ctx.routeId}`);
+  console.error(`- または npm run world:build -- --route-id ${ctx.routeId}`);
+  process.exit(1);
 }
 
 console.error(`生成データが不足しています (${ctx.routeId})。次のファイルが見つかりません:`);

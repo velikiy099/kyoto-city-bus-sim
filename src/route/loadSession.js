@@ -34,6 +34,7 @@ export async function loadSessionBundle(
     signals,
     npcVehicles,
     streetscape,
+    busRoutes,
     semantics,
     timetable,
     announcements,
@@ -47,6 +48,7 @@ export async function loadSessionBundle(
     regionEntry.definitions.signals(),
     regionEntry.definitions.npcVehicles(),
     regionEntry.definitions.streetscape?.() ?? Promise.resolve(null),
+    regionEntry.definitions.busRoutes?.() ?? Promise.resolve(null),
     routeEntry.definitions.semantics(),
     routeEntry.definitions.timetable(),
     routeEntry.definitions.announcements(),
@@ -68,6 +70,7 @@ export async function loadSessionBundle(
       signals,
       npcVehicles,
       streetscape,
+      busRoutes,
     },
   };
 

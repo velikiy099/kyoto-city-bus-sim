@@ -204,9 +204,16 @@ export function createGraphRuntime(trafficGraph) {
   // Include any continuing-core edge that receives zero continuing incoming connectors
   // (e.g. a boundary lane of a multi-lane carriageway whose start node also touches
   // a non-continuing edge or side street), preventing single-lane starvation.
+  const hasRegularContinuingOut = new Set();
+  for (const connector of graph.connectors ?? []) {
+    if (connector.laneChange) continue;
+    if (!continuingEdgeIds.has(connector.from) || !continuingEdgeIds.has(connector.to)) continue;
+    hasRegularContinuingOut.add(connector.from);
+  }
   const continuingInDegree = new Map();
   for (const connector of graph.connectors ?? []) {
     if (!continuingEdgeIds.has(connector.from) || !continuingEdgeIds.has(connector.to)) continue;
+    if (connector.laneChange && hasRegularContinuingOut.has(connector.from)) continue;
     continuingInDegree.set(connector.to, (continuingInDegree.get(connector.to) ?? 0) + 1);
   }
   for (const edgeId of continuingEdgeIds) {
@@ -276,15 +283,24 @@ export function createGraphRuntime(trafficGraph) {
       }
       return true;
     });
-    const straightCandidates = safeOptions.filter((connector) => !isTurnConnector(connector));
+    const viableOptions = safeOptions.length ? safeOptions : options;
+    const straightCandidates = viableOptions.filter((connector) => !isTurnConnector(connector));
     // minStraightAfterTurn is a preference.  If obeying it would terminate
     // the route, take the available non-U-turn turn and keep the vehicle alive.
     const candidates = canTurn || !straightCandidates.length
-      ? safeOptions
+      ? viableOptions
       : straightCandidates;
     if (!candidates.length) return null;
+    const regularCandidates = candidates.filter((connector) => !connector.laneChange);
+    const basePool = regularCandidates.length ? regularCandidates : candidates;
+    let pool = basePool;
+    if (turnContext?.avoidNarrow) {
+      const blocked = CFG.traffic.spawn?.truckBlockedHighways ?? [];
+      const widePool = basePool.filter((connector) => !blocked.includes(edgeById.get(connector.to)?.highway));
+      if (widePool.length) pool = widePool;
+    }
 
-    const weights = candidates.map((connector) => {
+    const weights = pool.map((connector) => {
       const toEdge = edgeById.get(connector.to);
       const highwayWeight = CFG.traffic.routeWeights[toEdge?.highway] ?? 1;
       return highwayWeight
@@ -292,13 +308,13 @@ export function createGraphRuntime(trafficGraph) {
         * regionMultiplier(connector.to);
     });
     const total = weights.reduce((sum, weight) => sum + Math.max(0, weight), 0);
-    if (!(total > 0)) return candidates[Math.floor(rng() * candidates.length)] ?? null;
+    if (!(total > 0)) return pool[Math.floor(rng() * pool.length)] ?? null;
     let cursor = Math.max(0, Math.min(0.999999999, rng())) * total;
-    for (let i = 0; i < candidates.length; i++) {
+    for (let i = 0; i < pool.length; i++) {
       cursor -= Math.max(0, weights[i]);
-      if (cursor < 0) return candidates[i];
+      if (cursor < 0) return pool[i];
     }
-    return candidates.at(-1) ?? null;
+    return pool.at(-1) ?? null;
   };
 
   return {
@@ -321,15 +337,29 @@ export function createGraphRuntime(trafficGraph) {
 }
 
 export class RouteCursor {
-  constructor(runtime, startItem, startDistance = 0) {
+  constructor(
+    runtime,
+    startItem,
+    startDistance = 0,
+    plannedSequence = null,
+    plannedIndex = 0,
+    strictPlanned = false,
+  ) {
     this.runtime = runtime;
-    this.entries = startItem ? [{ item: startItem }] : [];
+    this.plannedSequence = Array.isArray(plannedSequence) ? plannedSequence : null;
+    this.plannedIndex = Number.isInteger(plannedIndex) ? plannedIndex : 0;
+    this.currentPlannedIndex = this.plannedIndex;
+    this.entries = startItem
+      ? [{ item: startItem, plannedEdgeIndex: startItem?.edge ? this.plannedIndex : null }]
+      : [];
     this.distance = startItem
       ? clamp(startDistance, 0, startItem.length)
       : 0;
+    this.strictPlanned = Boolean(strictPlanned);
     // スポーン直後は旋回可能。旋回後は advance() が 0 に戻す。
     this.distanceSinceTurn = CFG.traffic.driver.minStraightAfterTurn;
     this.lastTurnFromHeading = null;
+    this.avoidNarrow = false;
   }
 
   get current() {
@@ -386,9 +416,37 @@ export class RouteCursor {
     while (this.entries.length && this.remainingDistance() < horizon && guard++ < 512) {
       const tail = this.entries.at(-1).item;
       if (tail.edge) {
-        const turnCtx = this.tailTurnContext();
-        const connector = this.runtime.chooseNextConnector(tail, turnCtx.canTurn, turnCtx);
-        const connectorPath = connector && this.runtime.paths.get(connector.id);
+        let connectorPath = null;
+        if (this.plannedSequence && this.plannedIndex + 1 < this.plannedSequence.length) {
+          const nextId = this.plannedSequence[this.plannedIndex + 1];
+          const directConn = this.runtime.paths.get(nextId);
+          if (directConn?.connector?.from === tail.edge.id) {
+            connectorPath = directConn;
+            this.plannedIndex += 1;
+          } else {
+            const edgeConn = (this.runtime.connectorsByEdge.get(tail.edge.id) ?? [])
+              .find((c) => c.to === nextId);
+            if (edgeConn) {
+              connectorPath = this.runtime.paths.get(edgeConn.id) ?? null;
+            }
+          }
+          if (!connectorPath) {
+            if (this.strictPlanned) {
+              blocked = true;
+              break;
+            }
+            this.plannedSequence = null;
+          }
+        }
+        if (!connectorPath && !this.strictPlanned) {
+          const turnCtx = this.tailTurnContext();
+          const connector = this.runtime.chooseNextConnector(
+            tail,
+            turnCtx.canTurn,
+            this.avoidNarrow ? { ...turnCtx, avoidNarrow: true } : turnCtx,
+          );
+          connectorPath = connector && this.runtime.paths.get(connector.id);
+        }
         if (!connectorPath) {
           blocked = true;
           break;
@@ -400,7 +458,19 @@ export class RouteCursor {
           blocked = true;
           break;
         }
-        this.entries.push({ item: edgePath });
+        let matchedPlannedEdge = false;
+        if (
+          this.plannedSequence
+          && this.plannedIndex + 1 < this.plannedSequence.length
+          && this.plannedSequence[this.plannedIndex + 1] === edgePath.id
+        ) {
+          this.plannedIndex += 1;
+          matchedPlannedEdge = true;
+        }
+        this.entries.push({
+          item: edgePath,
+          plannedEdgeIndex: matchedPlannedEdge ? this.plannedIndex : null,
+        });
       } else {
         blocked = true;
         break;
@@ -443,7 +513,11 @@ export class RouteCursor {
       const finished = item;
       this.entries.shift();
       this.distance = 0;
-      const next = this.entries[0].item;
+      const nextEntry = this.entries[0];
+      if (nextEntry?.plannedEdgeIndex != null) {
+        this.currentPlannedIndex = nextEntry.plannedEdgeIndex;
+      }
+      const next = nextEntry.item;
       if (finished.connector && this.runtime.isTurnConnector(finished.connector)) {
         this.distanceSinceTurn = 0;
       }

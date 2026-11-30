@@ -142,6 +142,10 @@ const traffic = buildTraffic(scene, path, {
   trafficPaths: world.trafficPaths,
   trafficGraph: world.trafficGraph,
   useTrafficGraph: true,
+  playerService: {
+    routeId: route.id,
+    departureTimeSec: firstDepartTime,
+  },
   onCollision() {
     scoring.add(CFG.score.collision, "他車と接触!");
     (state.collisionLog ??= []).push(Math.round(state.s)); // 発生位置(デバッグ用)
@@ -161,6 +165,7 @@ const ops = createOps({
   stopsView,
   events: {
     onDoorOpen: () => {
+      announcements.cancelStopping();
       sfx.doorAir();
       sfx.doorBuzzer();
     },
@@ -471,6 +476,7 @@ function tick(dt, ePressed) {
     bus.v,
     bus.heading,
     state.lateral,
+    state.clock,
   );
   stopsView.updateWalkers(dt);
   railwaysView?.update?.(dt);
@@ -535,6 +541,7 @@ function returnToTitle() {
   dbg.autoDrive = false;
   setPaused(false);
   // 音声を停止
+  announcements.cancel();
   sfx.stopEngine();
   // 既存のタイトル画面以外のスクリーンとHUDメッセージを消す
   document.querySelectorAll(".screen").forEach((el) => el.remove());

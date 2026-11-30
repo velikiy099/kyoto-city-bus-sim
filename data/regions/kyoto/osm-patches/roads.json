@@ -50,6 +50,28 @@
     }
   ],
   "EXTRA_ROAD_WIDTH_M": 3.2,
+  "EXTRA_GRAPH_LINKS": [
+    {
+      "id": 990001001,
+      "fromOsmNode": 5874527215,
+      "toOsmNode": 5874527228,
+      "name": "千本通",
+      "highway": "tertiary",
+      "oneway": "yes",
+      "lanes": "1",
+      "note": "小枝橋西詰: 西行き車線橋(way 621847402)から千本通北行き(way 1061759795)への横断接続"
+    },
+    {
+      "id": 990001002,
+      "fromOsmNode": 311268415,
+      "toOsmNode": 1318952770,
+      "name": "十条通り",
+      "highway": "secondary",
+      "oneway": "yes",
+      "lanes": "2",
+      "note": "新千本十条: 新千本通交差点(osm:311268415)から十条通り東行き(osm:1318952770)への短区間(11.8m)接続補完"
+    }
+  ],
   "ONEWAY_CORRIDOR_PATCHES": [
     {
       "id": "oike-eastbound",

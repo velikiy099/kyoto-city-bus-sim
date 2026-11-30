@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { compileBusRoutes } from "../src/world/traffic/busRoutes.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
@@ -81,7 +82,7 @@ assert(mainTrafficPaths.some((item) => item.laterals?.some((lateral) => Math.abs
 assert(network.trafficPaths?.some((item) => item.role === "merge"), "Connecting-road traffic paths were not compiled");
 assert(network.trafficGraph?.edges?.length > 500, "Unified OSM traffic graph was not compiled");
 assert(network.trafficGraph?.connectors?.length > 100, "Traffic graph junction connectors are missing");
-assert(network.trafficGraph.version >= 3, "Traffic graph predates left-side lane and safe connector semantics");
+assert(network.trafficGraph.version >= 4, "Traffic graph predates current lane, connector, and stop-routing semantics");
 assert(network.trafficGraph.branchMeters === 250, "Traffic graph branch extent is not 250m");
 const graphEdgeById = new Map(network.trafficGraph.edges.map((edge) => [edge.id, edge]));
 const normalizeAngle = (angle) => {
@@ -224,7 +225,29 @@ for (const connector of network.trafficGraph.connectors) {
     && ex.turnDirection === expectedDirection,
   ) ?? null;
   let expectedLane;
-  if (expectedDirection === "left") {
+  if (connector.laneChange === true) {
+    const validWidening =
+      expectedDirection === "straight"
+      && outgoing.laneCount > incoming.laneCount
+      && incoming.lane === incoming.laneCount - 1
+      && outgoing.lane > incoming.lane;
+    const validAdjacent =
+      expectedDirection === "straight"
+      && incoming.laneCount >= 2
+      && outgoing.laneCount >= 2
+      && Math.abs(outgoing.lane - incoming.lane) === 1
+      && !connector.zeroLength;
+    const validSingleRightToLeftmost =
+      expectedDirection === "right"
+      && incoming.laneCount === 1
+      && outgoing.laneCount >= 2
+      && outgoing.lane === outgoing.laneCount - 1;
+    assert(
+      validWidening || validAdjacent || validSingleRightToLeftmost,
+      `Invalid lane-change connector: ${connector.id}`,
+    );
+    expectedLane = outgoing.lane;
+  } else if (expectedDirection === "left") {
     const allowed = matchedEx ? (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft) : incoming.lane === incoming.laneCount - 1;
     assert(allowed, `Left turn from non-leftmost lane violates Road Traffic Act: ${connector.id} (lane=${incoming.lane}/${incoming.laneCount})`);
     expectedLane = matchedEx ? Math.max(0, (outgoing.laneCount - 1) - fromLeft) : outgoing.laneCount - 1;
@@ -650,6 +673,17 @@ const sharedSignalPoles = [...headsPerPole.values()].filter((count) => count >= 
 if (isKyoto18) {
   assert((network.signals?.length ?? 0) === 38, `Expected 38 signals for kyoto-18, got ${network.signals?.length}`);
   assert(sharedSignalPoles >= 10, `Expected shared multi-head signal poles (>=10), got ${sharedSignalPoles}`);
+  const busRouteDefs = read("src/data/definitions/bus-routes.json");
+  const busRuntime = createGraphRuntime(network.trafficGraph);
+  const compiledBusRoutes = compileBusRoutes(busRuntime, busRouteDefs);
+  assert(
+    compiledBusRoutes.failedServiceIds.length === 0,
+    `Failed to compile bus services: ${compiledBusRoutes.failedServiceIds.join(", ")}`,
+  );
+  assert(
+    compiledBusRoutes.missingScheduledStops.length === 0,
+    `Timetabled intermediate stops failed to resolve: ${compiledBusRoutes.missingScheduledStops.map((s) => `${s.serviceId}:${s.stopName}`).join(", ")}`,
+  );
 }
 
 console.log(JSON.stringify({

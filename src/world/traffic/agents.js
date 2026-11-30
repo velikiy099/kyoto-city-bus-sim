@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { CFG } from "../../config.js";
-import { makeCar, makeTruck } from "./vehicleModels.js";
+import { makeBus, makeCar, makeTruck } from "./vehicleModels.js";
+import { compileBusRoutes } from "./busRoutes.js";
 import {
   clamp,
   idmAcceleration,
@@ -45,6 +46,10 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     ...spec,
   }));
   const trafficSpawner = spawner ?? createSpawner(runtime);
+  const compiledBusRoutes = compileBusRoutes(
+    runtime,
+    events?.busRouteDefs ?? world.definitions?.busRoutes,
+  );
   const agents = [];
   const stats = {
     active: 0,
@@ -59,14 +64,25 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     visibleTerminalHolds: 0,
   };
   const maxVehicles = Math.max(0, Math.floor(CFG.traffic.maxVehicles));
+  const maxBuses = compiledBusRoutes.services.length > 0
+    ? Math.max(0, Math.floor(CFG.traffic.maxBuses ?? 8))
+    : 0;
+  const playerService = events?.playerService ?? null;
+  const spawnedTripIds = new Set();
   let serial = 0;
   let simulationTime = 0;
+  let lastClockSec = null;
   let collisionCooldown = 0;
+  let busRefillAccumulator = 0;
   let initialSeeded = false;
   let lastBusPoint = null;
   const junctionBusy = new Map();
 
   const countActive = () => agents.reduce((count, agent) => count + (agent.active ? 1 : 0), 0);
+  const countActiveGeneric = () =>
+    agents.reduce((count, agent) => count + (agent.active && !agent.isRouteBus ? 1 : 0), 0);
+  const countActiveBuses = () =>
+    agents.reduce((count, agent) => count + (agent.active && agent.isRouteBus ? 1 : 0), 0);
   const effectiveCullRadius = () => {
     const configured = Number(CFG.traffic.lod?.cullRadius);
     return Number.isFinite(configured) ? Math.max(0, configured) : Infinity;
@@ -85,6 +101,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       outer,
       inner,
       ...def,
+      isRouteBus: false,
       wheelbase: physParams?.wheelbase ?? 2.7,
       maxSteerRad: ((physParams?.maxSteerDeg ?? 36) * Math.PI) / 180,
       steerSpeedFactor: physParams?.steerSpeedFactor ?? 7,
@@ -100,10 +117,71 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       blendOffsetZ: 0,
       yieldStuckTime: 0,
       yieldBypassUntil: 0,
+      snapBackCount: 0,
+      postRouteExit: false,
+      routeEdgeCumStarts: null,
+      routeServiceId: null,
+      routeNumber: null,
+      tripId: null,
+      routeStops: null,
+      nextStopIndex: 0,
+      tripDepartSec: null,
+      dwellingAtStop: false,
+      stopDwellRemaining: 0,
+      stopHoldElapsed: 0,
+    };
+  };
+
+  const makeBusAgent = () => {
+    const busParams = CFG.traffic.physics.bus ?? CFG.traffic.physics.truck;
+    const inner = makeBus();
+    const outer = new THREE.Group();
+    outer.visible = false;
+    outer.add(inner);
+    group.add(outer);
+    return {
+      id: `bus-${serial++}`,
+      outer,
+      inner,
+      kind: "bus",
+      isRouteBus: true,
+      length: 10.49,
+      width: 2.49,
+      height: 2.99,
+      vMax: 10.0,
+      physics: "bus",
+      wheelbase: busParams?.wheelbase ?? 4.8,
+      maxSteerRad: ((busParams?.maxSteerDeg ?? 42) * Math.PI) / 180,
+      steerSpeedFactor: busParams?.steerSpeedFactor ?? 10,
+      active: false,
+      cursor: null,
+      v: 0,
+      stuckTime: 0,
+      terminalHolding: false,
+      lod: "simple",
+      phys: null,
+      displayHeading: null,
+      blendOffsetX: 0,
+      blendOffsetZ: 0,
+      yieldStuckTime: 0,
+      yieldBypassUntil: 0,
+      snapBackCount: 0,
+      postRouteExit: false,
+      routeEdgeCumStarts: null,
+      routeServiceId: null,
+      routeNumber: null,
+      tripId: null,
+      routeStops: null,
+      nextStopIndex: 0,
+      tripDepartSec: null,
+      dwellingAtStop: false,
+      stopDwellRemaining: 0,
+      stopHoldElapsed: 0,
     };
   };
 
   for (let i = 0; i < maxVehicles; i++) agents.push(makeAgent(i));
+  for (let i = 0; i < maxBuses; i++) agents.push(makeBusAgent());
 
   const place = (agent, dt = 0) => {
     const pose = agent.cursor ? agent.cursor.pose() : null;
@@ -147,6 +225,22 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     return true;
   };
 
+  const isSpawnSpotOccupied = (pose, startPathId, alignedClearance = 22) => {
+    const spawnFwdX = Math.sin(pose.heading);
+    const spawnFwdZ = Math.cos(pose.heading);
+    const spawnY = pose.y + 0.04;
+    return agents.some((other) => {
+      if (!other.active) return false;
+      if (Math.abs(other.outer.position.y - spawnY) >= 3.0) return false;
+      const dist = Math.hypot(other.outer.position.x - pose.x, other.outer.position.z - pose.z);
+      const sameEdge = other.cursor?.current?.id === startPathId;
+      const otherHeading = other.outer.rotation.y;
+      const align = spawnFwdX * Math.sin(otherHeading) + spawnFwdZ * Math.cos(otherHeading);
+      const minClearance = (sameEdge || align > 0.7) ? alignedClearance : Math.max(12, alignedClearance * 0.55);
+      return dist < minClearance;
+    });
+  };
+
   /** 空間距離・高さ層・道路種別(車種制限)・信号状態を考慮して流入させる。 */
   const tryActivate = (startPath, startDistance = 3, initialSpeed = 5) => {
     if (!startPath?.id || !runtime.paths.has(startPath.id)) return false;
@@ -158,31 +252,18 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       return false;
     }
 
-    // 空間距離(2D + 高さ層)で他車との重なり・近接を防止する
-    const spawnFwdX = Math.sin(pose.heading);
-    const spawnFwdZ = Math.cos(pose.heading);
-    const spawnY = pose.y + 0.04;
-    const occupied = agents.some((other) => {
-      if (!other.active) return false;
-      if (Math.abs(other.outer.position.y - spawnY) >= 3.0) return false;
-      const dist = Math.hypot(other.outer.position.x - pose.x, other.outer.position.z - pose.z);
-      const sameEdge = other.cursor?.current?.id === startPath.id;
-      const otherHeading = other.outer.rotation.y;
-      const align = spawnFwdX * Math.sin(otherHeading) + spawnFwdZ * Math.cos(otherHeading);
-      const minClearance = (sameEdge || align > 0.7) ? 22 : 12;
-      return dist < minClearance;
-    });
-    if (occupied) return false;
+    if (isSpawnSpotOccupied(pose, startPath.id, 22)) return false;
 
     // 狭路(service/residential/unclassified等)にはトラックを割り当てない
     const truckBlocked = CFG.traffic.spawn.truckBlockedHighways ?? [];
     const disallowTruck = truckBlocked.includes(startPath.edge?.highway);
     const agent = agents.find(
-      (candidate) => !candidate.active && (!disallowTruck || candidate.physics !== "truck"),
+      (candidate) => !candidate.active && !candidate.isRouteBus && (!disallowTruck || candidate.physics !== "truck"),
     );
     if (!agent) return false;
 
     const cursor = new RouteCursor(runtime, startPath, startDistance);
+    cursor.avoidNarrow = agent.physics === "truck";
     const roadSpeed = Math.min(agent.vMax, startPath.edge?.speed ?? 8.5);
     let speed = Number.isFinite(initialSpeed)
       ? Math.min(roadSpeed * 0.85, Math.max(2, initialSpeed))
@@ -213,6 +294,11 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     agent.blendOffsetZ = 0;
     agent.yieldStuckTime = 0;
     agent.yieldBypassUntil = 0;
+    agent.snapBackCount = 0;
+    agent.postRouteExit = false;
+    agent.routeEdgeCumStarts = null;
+    agent.routeServiceId = null;
+    agent.routeNumber = null;
     if (!place(agent, 0)) {
       agent.cursor = null;
       agent.v = 0;
@@ -226,6 +312,102 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     stats.spawned++;
     stats.active++;
     return true;
+  };
+
+  const activateScheduledBus = (cand, busPoint) => {
+    if (!cand || !Array.isArray(busPoint)) return false;
+    const agent = agents.find((candidate) => !candidate.active && candidate.isRouteBus);
+    if (!agent) return false;
+    const pose = runtime.sample(cand.startPath, cand.startDistance);
+    if (!pose) return false;
+    if (Math.hypot(pose.x - busPoint[0], pose.z - busPoint[1]) < 60) return false;
+    if (isSpawnSpotOccupied(pose, cand.startPath.id, 28)) return false;
+
+    const { service, startPath, startDistance, sequenceIndex, tripId } = cand;
+    agent.inner.userData.setHeadsign?.({
+      routeNumber: service.routeNumber,
+      tariffKind: service.tariffKind,
+      copy: service.headsign,
+    });
+    agent.cursor = new RouteCursor(
+      runtime,
+      startPath,
+      startDistance,
+      service.sequence,
+      sequenceIndex,
+      true,
+    );
+    agent.cursor.avoidNarrow = true;
+    const roadSpeed = Math.min(agent.vMax, startPath.edge?.speed ?? service.scheduledSpeedMs ?? 8.5);
+    let initialSpeed = Math.max(2, Math.min(roadSpeed, service.scheduledSpeedMs || 4.5));
+    const firstTargetStop = cand.stops?.[cand.nextStopIndex];
+    if (firstTargetStop && Number.isFinite(cand.distM)) {
+      const distToFirstStop = Math.max(0, firstTargetStop.cumDist - cand.distM);
+      if (distToFirstStop <= 25) {
+        initialSpeed = Math.min(initialSpeed, Math.sqrt(2 * 1.4 * distToFirstStop));
+      }
+    }
+    agent.v = initialSpeed;
+    agent.stuckTime = 0;
+    agent.terminalHolding = false;
+    agent.lod = "simple";
+    agent.phys = null;
+    agent.displayHeading = null;
+    agent.blendOffsetX = 0;
+    agent.blendOffsetZ = 0;
+    agent.yieldStuckTime = 0;
+    agent.yieldBypassUntil = 0;
+    agent.snapBackCount = 0;
+    agent.postRouteExit = false;
+    agent.routeEdgeCumStarts = cand.edgeCumStarts ?? null;
+    agent.routeServiceId = service.id;
+    agent.routeNumber = service.routeNumber;
+    agent.tripId = tripId ?? null;
+    agent.routeStops = cand.stops ?? null;
+    agent.nextStopIndex = cand.nextStopIndex ?? 0;
+    agent.tripDepartSec = cand.departSec ?? null;
+    agent.dwellingAtStop = false;
+    agent.stopDwellRemaining = 0;
+    agent.stopHoldElapsed = 0;
+    if (!place(agent, 0)) {
+      agent.cursor = null;
+      agent.v = 0;
+      agent.snapBackCount = 0;
+      agent.postRouteExit = false;
+      agent.routeEdgeCumStarts = null;
+      agent.routeServiceId = null;
+      agent.routeNumber = null;
+      agent.tripId = null;
+      agent.routeStops = null;
+      agent.nextStopIndex = 0;
+      agent.tripDepartSec = null;
+      return false;
+    }
+    agent.active = true;
+    const cullRadius = effectiveCullRadius();
+    agent.outer.visible = horizontalDistanceToBus(agent, busPoint) <= cullRadius;
+    if (tripId) spawnedTripIds.add(tripId);
+    stats.spawned++;
+    stats.active++;
+    return true;
+  };
+
+  const spawnScheduledBuses = (clockSec, busPoint, isInitial = false) => {
+    if (!compiledBusRoutes.services.length || !Number.isFinite(clockSec) || !Array.isArray(busPoint)) {
+      return 0;
+    }
+    const candidates = compiledBusRoutes.findDueBusSpawns(clockSec, busPoint, {
+      spawnedTripIds,
+      playerService,
+      minDist: isInitial ? 70 : 120,
+      maxDist: 920,
+    });
+    let spawned = 0;
+    for (const cand of candidates) {
+      if (countActiveBuses() >= maxBuses) break;
+      if (activateScheduledBus(cand, busPoint)) spawned++;
+    }
+    return spawned;
   };
 
   const deactivate = (agent, reason) => {
@@ -245,6 +427,18 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     agent.blendOffsetZ = 0;
     agent.yieldStuckTime = 0;
     agent.yieldBypassUntil = 0;
+    agent.snapBackCount = 0;
+    agent.postRouteExit = false;
+    agent.routeEdgeCumStarts = null;
+    agent.routeServiceId = null;
+    agent.routeNumber = null;
+    agent.tripId = null;
+    agent.routeStops = null;
+    agent.nextStopIndex = 0;
+    agent.tripDepartSec = null;
+    agent.dwellingAtStop = false;
+    agent.stopDwellRemaining = 0;
+    agent.stopHoldElapsed = 0;
     agent.inner.userData.resetWheels?.();
     agent.outer.visible = false;
     if (stats.despawned[reason] != null) stats.despawned[reason]++;
@@ -442,7 +636,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     let farthest = null;
     let farthestDist = minDist;
     for (const agent of agents) {
-      if (!agent.active || agent.outer.visible) continue;
+      if (!agent.active || agent.isRouteBus || agent.outer.visible) continue;
       const dist = horizontalDistanceToBus(agent, lastBusPoint);
       if (dist > farthestDist) {
         farthestDist = dist;
@@ -481,10 +675,25 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       agent.blendOffsetZ = 0;
       agent.yieldStuckTime = 0;
       agent.yieldBypassUntil = 0;
+      agent.snapBackCount = 0;
+      agent.postRouteExit = false;
+      agent.routeEdgeCumStarts = null;
+      agent.routeServiceId = null;
+      agent.routeNumber = null;
+      agent.tripId = null;
+      agent.routeStops = null;
+      agent.nextStopIndex = 0;
+      agent.tripDepartSec = null;
+      agent.dwellingAtStop = false;
+      agent.stopDwellRemaining = 0;
+      agent.stopHoldElapsed = 0;
       agent.outer.visible = false;
     }
     junctionBusy.clear();
+    spawnedTripIds.clear();
+    lastClockSec = null;
     collisionCooldown = 0;
+    busRefillAccumulator = 0;
     initialSeeded = false;
     lastBusPoint = null;
     stats.active = 0;
@@ -503,8 +712,14 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     agents,
     stats,
     reset,
-    update(dt, busS, busPos, busV, busHeading = 0, busLat = laneCenterAt(busS)) {
+    update(dt, busS, busPos, busV, busHeading = 0, busLat = laneCenterAt(busS), clockSec = null) {
       simulationTime += dt;
+      if (Number.isFinite(clockSec)) {
+        if (lastClockSec != null && Math.abs(clockSec - lastClockSec) > 60) {
+          spawnedTripIds.clear();
+        }
+        lastClockSec = clockSec;
+      }
       const bus = busPose(busS, busPos, busV, busHeading, busLat);
       const busPoint = [bus.x, bus.z];
       lastBusPoint = busPoint;
@@ -512,6 +727,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       // 初回だけ、現在の自車位置を基準に周辺エッジへ初期配置する。
       if (!initialSeeded) {
         trafficSpawner.seedInitial(busPoint, tryActivate);
+        spawnScheduledBuses(clockSec, busPoint, true);
         initialSeeded = true;
       }
       const cullRadiusNow = effectiveCullRadius();
@@ -520,23 +736,56 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         if (!agent.active) continue;
         const vis = horizontalDistanceToBus(agent, busPoint) <= cullRadiusNow;
         agent.outer.visible = vis;
-        if (vis) visibleBeforeSpawn++;
+        if (vis && !agent.isRouteBus) visibleBeforeSpawn++;
       }
-      trafficSpawner.update(dt, busPoint, countActive(), tryActivate, {
+      trafficSpawner.update(dt, busPoint, countActiveGeneric(), tryActivate, {
         visibleCount: visibleBeforeSpawn,
         recycleFarthest,
       });
+      if (maxBuses > 0) {
+        busRefillAccumulator += dt;
+        if (busRefillAccumulator >= 0.5) {
+          busRefillAccumulator -= 0.5;
+          for (const agent of agents) {
+            if (!agent.active || !agent.isRouteBus || agent.outer.visible) continue;
+            if (horizontalDistanceToBus(agent, busPoint) > 920) {
+              deactivate(agent, "radius");
+            }
+          }
+          spawnScheduledBuses(clockSec, busPoint, false);
+        }
+      }
       updateLod(busPoint);
       const buckets = buildPathBuckets();
       let blockedTails = 0;
 
       for (const agent of agents) {
         if (!agent.active || !agent.cursor?.current) continue;
+        if (agent.isRouteBus && agent.postRouteExit && !agent.outer.visible) {
+          deactivate(agent, "sink");
+          continue;
+        }
         if (agent.lod === "physics" && !physicsPathClear(agent)) {
           demoteToSimple(agent);
         }
         const isPhysics = agent.lod === "physics" && agent.phys;
         const speed = isPhysics ? agent.phys.v : agent.v;
+        if (
+          agent.isRouteBus &&
+          !agent.postRouteExit &&
+          agent.cursor.plannedSequence &&
+          agent.cursor.plannedIndex >= agent.cursor.plannedSequence.length - 1
+        ) {
+          const horizonNeed = Math.max(45, speed * 4 + 10);
+          if (agent.outer.visible && agent.cursor.remainingDistance() < horizonNeed) {
+            agent.postRouteExit = true;
+            agent.cursor.strictPlanned = false;
+            agent.cursor.plannedSequence = null;
+            agent.routeStops = null;
+            agent.nextStopIndex = 0;
+            agent.dwellingAtStop = false;
+          }
+        }
         const hasHorizon = agent.cursor.ensureHorizon(Math.max(40, speed * 4));
 
         const current = agent.cursor.current;
@@ -671,13 +920,46 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
 
         const node = current.edge ? runtime.nodeById.get(current.edge.to) : null;
         const remaining = agent.cursor.remainingOnCurrent();
-        const busyUntil = node ? junctionBusy.get(node.id) ?? 0 : 0;
-        if (!node?.signal && busyUntil > simulationTime && remaining < 10) {
-          const stopGap = Math.max(0, remaining - 3);
-          if (stopGap < gap) {
-            gap = stopGap;
-            leadSpeed = 0;
-            leadIsNpc = false;
+        const busy = node ? junctionBusy.get(node.id) ?? null : null;
+        if (!node?.signal && busy && busy.until > simulationTime && remaining < 12 && simulationTime >= agent.yieldBypassUntil) {
+          const ownH = runtime.edgeEndHeading.get(current.edge.id) ?? agent.outer.rotation.y;
+          const axisDot = Math.abs(Math.sin(ownH) * Math.sin(busy.heading) + Math.cos(ownH) * Math.cos(busy.heading));
+          if (axisDot < 0.75 && remaining > agent.length * 0.5 + 1.0) {
+            const stopGap = Math.max(0, remaining - agent.length * 0.5 - 1.5);
+            if (stopGap < gap) {
+              gap = stopGap;
+              leadSpeed = 0;
+              leadIsNpc = true;
+              yieldingToCrossNpc = true;
+            }
+          }
+        }
+        if (
+          !current.connector
+          && node?.signal
+          && simulationTime >= agent.yieldBypassUntil
+          && remaining < 16
+          && remaining > agent.length * 0.5 + 1.0
+          && agent.cursor.entries.length >= 3
+          && agent.cursor.entries[1]?.item?.connector
+          && agent.cursor.entries[2]?.item?.edge
+        ) {
+          const exitEdge = agent.cursor.entries[2].item.edge;
+          if (exitEdge.length >= agent.length + 6) {
+            const exitBucket = buckets.get(exitEdge.id);
+            const firstOnExit = exitBucket?.[0] ?? null;
+            if (firstOnExit && firstOnExit.active) {
+              const firstSpeed = firstOnExit.lod === "physics" && firstOnExit.phys ? firstOnExit.phys.v : firstOnExit.v;
+              if (firstSpeed < 0.35 && firstOnExit.cursor.distance - firstOnExit.length * 0.5 < agent.length + 2.5) {
+                const boxGap = Math.max(0, remaining - agent.length * 0.5 - 1.5);
+                if (boxGap < gap) {
+                  gap = boxGap;
+                  leadSpeed = 0;
+                  leadIsNpc = true;
+                  yieldingToCrossNpc = true;
+                }
+              }
+            }
           }
         }
         if (!current.connector && node && !node.signal && node.point && remaining < 18
@@ -718,18 +1000,34 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
             if (Math.hypot(ox - ownPose.x, oz - ownPose.z) > 28) continue;
 
             const proj = agent.cursor.projectPoint(ox, oz, 22);
-            if (proj && proj.arcAhead > 0.5 && proj.lateral < (agent.width + other.width) * 0.58) {
+            if (proj && proj.arcAhead > 0.5) {
               const otherH = other.outer.rotation.y;
               const dot = Math.sin(otherH) * Math.sin(proj.segmentHeading)
                 + Math.cos(otherH) * Math.cos(proj.segmentHeading);
-              const crossGap = Math.max(0, proj.arcAhead - (agent.length + other.length) * 0.55);
-              if (crossGap < gap) {
-                gap = crossGap;
-                leadSpeed = dot > 0.5 ? other.v : 0;
-                leadIsNpc = true;
-                if (dot <= 0.5 || (other.cursor?.current?.id !== current.id && crossGap < 4.0)) {
-                  yieldingToCrossNpc = true;
-                  blockingNpc = other;
+              const bothOnEdges = !current.connector && !other.cursor?.current?.connector;
+              const sameWay = bothOnEdges
+                && current.edge?.wayId != null
+                && other.cursor?.current?.edge?.wayId === current.edge.wayId;
+              const samePathFuture = agent.cursor.entries.some(
+                (entry, idx) => idx > 0 && entry.item?.id === other.cursor?.current?.id,
+              );
+              const skipParallel = sameWay && (
+                dot < -0.65
+                || (dot > 0.7 && other.cursor.current.id !== current.id && !samePathFuture)
+              );
+              const latThreshold = bothOnEdges && Math.abs(dot) > 0.65
+                ? (agent.width + other.width) * 0.45
+                : (agent.width + other.width) * 0.55;
+              if (!skipParallel && proj.lateral < latThreshold) {
+                const crossGap = Math.max(0, proj.arcAhead - (agent.length + other.length) * 0.55);
+                if (crossGap < gap) {
+                  gap = crossGap;
+                  leadSpeed = dot > 0.5 ? other.v : 0;
+                  leadIsNpc = true;
+                  if (dot <= 0.5 || (other.cursor?.current?.id !== current.id && crossGap < 4.0)) {
+                    yieldingToCrossNpc = true;
+                    blockingNpc = other;
+                  }
                 }
               }
             }
@@ -740,8 +1038,18 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
                 const otherH = other.outer.rotation.y;
                 const oppDot = Math.sin(otherH) * Math.sin(ownApproachH)
                   + Math.cos(otherH) * Math.cos(ownApproachH);
+                const otherFwdX = Math.sin(otherH);
+                const otherFwdZ = Math.cos(otherH);
+                const otherAheadTowardNode = (rightNode.point[0] - ox) * otherFwdX
+                  + (rightNode.point[1] - oz) * otherFwdZ;
+                const otherSpeed = other.lod === "physics" && other.phys ? other.phys.v : other.v;
                 const otherRight = findUpcomingRightTurn(other.cursor, 18);
-                if (oppDot < -0.5 && (!otherRight || otherRight.connector.node !== ownRightTurn.connector.node)) {
+                if (
+                  oppDot < -0.5
+                  && otherAheadTowardNode > -3
+                  && (otherSpeed > 0.4 || otherDistToNode < 9)
+                  && (!otherRight || otherRight.connector.node !== ownRightTurn.connector.node)
+                ) {
                   const yieldGap = Math.max(0, ownRightTurn.distToEntry - agent.length * 0.5 - 1.5);
                   if (yieldGap < gap) {
                     gap = yieldGap;
@@ -765,60 +1073,156 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
             (agent.yieldStuckTime >= 2.5 && blockerSpeed < 0.15 && (!blockingNpc || agent.id < blockingNpc.id))
             || agent.yieldStuckTime >= 4.0
           ) {
-            agent.yieldBypassUntil = simulationTime + 2.5;
+            agent.yieldBypassUntil = simulationTime + 4.5;
             agent.yieldStuckTime = 0;
           }
         } else {
           agent.yieldStuckTime = 0;
         }
 
-        const desired = Math.min(
+        let desired = Math.min(
           agent.vMax,
           current.edge?.speed ?? 8.5,
           curveSpeedLimit(agent.cursor, speed),
         );
+        if (agent.isRouteBus && agent.routeStops?.length) {
+          let targetStop = agent.routeStops[agent.nextStopIndex] ?? null;
+          while (
+            targetStop &&
+            !agent.dwellingAtStop &&
+            ((agent.cursor.currentPlannedIndex ?? 0) > targetStop.edgeIndex ||
+              (agent.cursor.current?.id === targetStop.edgeId &&
+                agent.cursor.distance > targetStop.localDist + 3))
+          ) {
+            agent.nextStopIndex++;
+            targetStop = agent.routeStops[agent.nextStopIndex] ?? null;
+          }
+          if (targetStop) {
+            if (agent.dwellingAtStop) {
+              desired = 0;
+              gap = 0;
+              leadSpeed = 0;
+              leadIsNpc = false;
+              stoppedForSignalOrBus = true;
+              agent.stopDwellRemaining -= dt;
+              agent.stopHoldElapsed += dt;
+              const scheduledDepart = (agent.tripDepartSec ?? 0) + (targetStop.offsetSec ?? 0);
+              const scheduleReady = !Number.isFinite(clockSec) || clockSec >= scheduledDepart;
+              if (agent.stopDwellRemaining <= 0 && scheduleReady) {
+                agent.dwellingAtStop = false;
+                agent.stopDwellRemaining = 0;
+                agent.stopHoldElapsed = 0;
+                agent.nextStopIndex++;
+              }
+            } else {
+              if (!agent.postRouteExit && Number.isFinite(clockSec)) {
+                const curIdx = agent.cursor.currentPlannedIndex ?? 0;
+                const edgeCum = agent.routeEdgeCumStarts?.[curIdx];
+                if (Number.isFinite(edgeCum)) {
+                  const curCum = edgeCum + (current.edge ? agent.cursor.distance : 0);
+                  const remDist = Math.max(0, targetStop.cumDist - curCum);
+                  const targetArriveSec =
+                    (agent.tripDepartSec ?? 0) + (targetStop.offsetSec ?? 0) - (targetStop.dwellSec ?? 8);
+                  const timeLeft = targetArriveSec - clockSec;
+                  if (timeLeft > 1 && remDist > 12) {
+                    const pacedSpeed = clamp(remDist / timeLeft, 4.2, desired);
+                    desired = Math.min(desired, pacedSpeed);
+                  }
+                }
+              }
+              let distToStop = null;
+              let arc = 0;
+              for (let ei = 0; ei < agent.cursor.entries.length; ei++) {
+                const entryItem = agent.cursor.entries[ei].item;
+                if (!entryItem) continue;
+                const startOnItem = ei === 0 ? agent.cursor.distance : 0;
+                if (entryItem.id === targetStop.edgeId) {
+                  if (ei > 0 || targetStop.localDist >= startOnItem - 0.5) {
+                    const d = arc + Math.max(0, targetStop.localDist - startOnItem);
+                    if (d <= 75) distToStop = d;
+                  }
+                  break;
+                }
+                arc += Math.max(0, entryItem.length - startOnItem);
+                if (arc > 75) break;
+              }
+              if (distToStop != null) {
+                if (distToStop <= 2.2 && speed <= 0.8) {
+                  agent.dwellingAtStop = true;
+                  agent.stopDwellRemaining = targetStop.dwellSec ?? 8;
+                  agent.stopHoldElapsed = 0;
+                  desired = 0;
+                  gap = 0;
+                  leadSpeed = 0;
+                  leadIsNpc = false;
+                  stoppedForSignalOrBus = true;
+                } else {
+                  desired = Math.min(desired, Math.sqrt(2 * 1.4 * Math.max(0, distToStop)));
+                  const stopGap = Math.max(0.5, distToStop + (CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP) - 1.0);
+                  if (stopGap < gap) {
+                    gap = stopGap;
+                    leadSpeed = 0;
+                    leadIsNpc = false;
+                  }
+                }
+              }
+            }
+          }
+        }
         let res;
         if (isPhysics) {
-          const accel = idmAcceleration(
-            agent.phys.v,
-            desired,
-            gap,
-            gap < Infinity ? leadSpeed : desired,
-            {
-              minimumGap: CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP,
-              timeHeadway: CFG.traffic.driver.headway ?? 1.35,
-            },
-          );
-          const pedals = pedalsForAccel(agent.phys, accel);
-          const steer = steerInput(agent.phys, agent.cursor);
-          agent.phys.step(dt, { ...pedals, steer });
-          const proj = agent.cursor.project(
-            agent.phys.x,
-            agent.phys.z,
-            agent.phys.v * dt * 4 + 4,
-            agent.phys.heading,
-          );
-          if (proj == null || proj.lateral > 3.0 || proj.headingErr > Math.PI / 3) {
-            const pose = agent.cursor.pose();
-            if (pose) {
-              agent.phys.x = pose.x;
-              agent.phys.z = pose.z;
-              agent.phys.heading = pose.heading;
-            }
-            agent.phys.delta = 0;
+          if (agent.dwellingAtStop) {
+            agent.phys.v = 0;
             agent.phys.throttleState = 0;
-            agent.phys.v *= 0.5;
-            agent.v = agent.phys.v;
-            stats.snapBacks++;
-            place(agent, dt);
-            if (agent.outer.visible) {
-              agent.inner.userData.updateWheels?.(agent.v, dt, 0);
+            agent.v = 0;
+            res = { enteredConnector: null, ended: false };
+          } else {
+            const accel = idmAcceleration(
+              agent.phys.v,
+              desired,
+              gap,
+              gap < Infinity ? leadSpeed : desired,
+              {
+                minimumGap: CFG.traffic.driver.minGap ?? SIGNAL_STOP_GAP,
+                timeHeadway: CFG.traffic.driver.headway ?? 1.35,
+              },
+            );
+            const pedals = pedalsForAccel(agent.phys, accel);
+            const steer = steerInput(agent.phys, agent.cursor);
+            agent.phys.step(dt, { ...pedals, steer });
+            const proj = agent.cursor.project(
+              agent.phys.x,
+              agent.phys.z,
+              agent.phys.v * dt * 4 + 4,
+              agent.phys.heading,
+            );
+            if (proj == null || proj.lateral > 3.0 || proj.headingErr > Math.PI / 3) {
+              const pose = agent.cursor.pose();
+              if (pose) {
+                agent.phys.x = pose.x;
+                agent.phys.z = pose.z;
+                agent.phys.heading = pose.heading;
+              }
+              agent.phys.delta = 0;
+              agent.phys.throttleState = 0;
+              agent.phys.v *= 0.5;
+              agent.v = agent.phys.v;
+              agent.snapBackCount++;
+              stats.snapBacks++;
+              if (agent.snapBackCount >= 3) {
+                demoteToSimple(agent);
+              }
+              place(agent, dt);
+              if (agent.outer.visible) {
+                agent.inner.userData.updateWheels?.(agent.v, dt, 0);
+              }
+              if (!hasHorizon) blockedTails++;
+              continue;
             }
-            if (!hasHorizon) blockedTails++;
-            continue;
+            agent.snapBackCount = 0;
+            agent.v = agent.phys.v;
+            res = agent.cursor.advance(proj.deltaArc);
           }
-          agent.v = agent.phys.v;
-          res = agent.cursor.advance(proj.deltaArc);
         } else {
           agent.v = clamp(
             agent.v + idmAcceleration(
@@ -837,9 +1241,31 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           res = agent.cursor.advance(agent.v * dt);
         }
         if (res.enteredConnector) {
-          junctionBusy.set(res.enteredConnector.node, simulationTime + 2.5);
+          junctionBusy.set(res.enteredConnector.node, {
+            until: simulationTime + 1.4,
+            heading: runtime.edgeEndHeading.get(res.enteredConnector.from) ?? agent.outer.rotation.y,
+          });
         }
         if (res.ended) {
+          if (agent.isRouteBus) {
+            if (!agent.outer.visible) {
+              deactivate(agent, "sink");
+              continue;
+            }
+            if (!agent.postRouteExit) {
+              agent.postRouteExit = true;
+              agent.cursor.strictPlanned = false;
+              agent.cursor.plannedSequence = null;
+              agent.routeStops = null;
+              agent.nextStopIndex = 0;
+              agent.dwellingAtStop = false;
+              agent.cursor.ensureHorizon(40);
+              if (agent.cursor.entries.length > 1) {
+                place(agent, dt);
+                continue;
+              }
+            }
+          }
           // Core routing makes this unreachable for normal agents.  Retain a
           // visible vehicle as a diagnostic-safe fallback; graph-boundary
           // despawn is permitted only after it leaves the culling radius.
@@ -877,9 +1303,12 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           deactivate(agent, "radius");
           continue;
         }
-        if (agent.v < 0.05 && !agent.outer.visible && leadIsNpc) agent.stuckTime += dt;
-        else agent.stuckTime = 0;
-        if (agent.stuckTime >= 90) {
+        if (agent.v < 0.05 && !agent.outer.visible && !agent.dwellingAtStop && !stoppedForSignalOrBus) {
+          agent.stuckTime += dt;
+        } else {
+          agent.stuckTime = 0;
+        }
+        if (agent.stuckTime >= 35) {
           deactivate(agent, "stuck");
           continue;
         }
