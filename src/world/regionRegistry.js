@@ -19,6 +19,8 @@ export const REGIONS = {
         import("../data/definitions/npc-vehicles.json").then((m) => m.default),
       streetscape: () =>
         import("../data/definitions/streetscape.json").then((m) => m.default),
+      busRoutes: () =>
+        import("../data/definitions/bus-routes.json").then((m) => m.default),
     },
   },
 };

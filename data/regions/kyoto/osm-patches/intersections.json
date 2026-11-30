@@ -129,6 +129,15 @@
       "turnDirection": "right",
       "allowedLanesFromRight": [0, 1],
       "note": "九条大宮(東寺前T字路): 大宮通南行き3車線のうち右2車線(lane 0, 1)から九条通り西行き2車線へ並行右折"
+    },
+    {
+      "id": "koedabashi-west-to-senbon-nb",
+      "fromWayId": 621847402,
+      "viaNodeId": 5874527215,
+      "toWayId": 990001001,
+      "turnDirection": "right",
+      "allowedLanesFromRight": [0, 1],
+      "note": "小枝橋西詰: 西行き車線橋2車線(lane 0, 1)から千本通北行き横断リンクへ合流右折"
     }
   ]
 }

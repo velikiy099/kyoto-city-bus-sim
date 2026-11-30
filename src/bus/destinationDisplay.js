@@ -10,6 +10,24 @@ const ENGLISH_MAX_SIZE = 23;
 const DIVIDER_Y = 81;
 const NUMBER_VERTICAL_SCALE = 1.3;
 
+export const TARIFF_HEADSIGN_STYLES = {
+  uniform: {
+    numberBoxColor: "#0068d9",
+    numberTextColor: "#ffffff",
+    numberStrokeColor: "#000000",
+  },
+  circular: {
+    numberBoxColor: "#e06210",
+    numberTextColor: "#ffffff",
+    numberStrokeColor: "#000000",
+  },
+  multizone: {
+    numberBoxColor: "#f4f6f8",
+    numberTextColor: "#11161b",
+    numberStrokeColor: null,
+  },
+};
+
 function fittedFont(ctx, text, maxSize, maxWidth, weight = "bold") {
   let size = maxSize;
   while (size > 12) {
@@ -59,13 +77,17 @@ function drawJustified(ctx, text, y, maxSize, left, right, color = "#ffffff") {
   });
 }
 
-function drawDisplay(ctx, routeNumber, copy) {
+function drawDisplay(ctx, routeNumber, copy, style = {}) {
   ctx.clearRect(0, 0, SIGN_WIDTH, SIGN_HEIGHT);
   ctx.fillStyle = "#0d1116";
   ctx.fillRect(0, 0, SIGN_WIDTH, SIGN_HEIGHT);
 
-  // Route number panel retained from the existing city-bus sign layout.
-  ctx.fillStyle = NUMBER_BOX_COLOR;
+  const boxColor = style.numberBoxColor ?? NUMBER_BOX_COLOR;
+  const textColor = style.numberTextColor ?? "#ffffff";
+  const strokeColor = style.numberStrokeColor === undefined ? "#000000" : style.numberStrokeColor;
+
+  // Route number panel (blue=uniform, orange=circular, white=multi-zone).
+  ctx.fillStyle = boxColor;
   ctx.fillRect(NUMBER_BOX_X, 0, SIGN_WIDTH - NUMBER_BOX_X, SIGN_HEIGHT);
   const numberPanelWidth = SIGN_WIDTH - NUMBER_BOX_X;
   const label = String(routeNumber ?? "");
@@ -73,14 +95,16 @@ function drawDisplay(ctx, routeNumber, copy) {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const numberX = NUMBER_BOX_X + numberPanelWidth / 2;
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 5;
-  ctx.lineJoin = "round";
   ctx.save();
   ctx.translate(numberX, 66);
-  ctx.scale(1, NUMBER_VERTICAL_SCALE);
-  ctx.strokeText(label, 0, 0);
-  ctx.fillStyle = "#ffffff";
+  ctx.scale(1, label.length >= 3 ? 1.05 : NUMBER_VERTICAL_SCALE);
+  if (strokeColor) {
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 5;
+    ctx.lineJoin = "round";
+    ctx.strokeText(label, 0, 0);
+  }
+  ctx.fillStyle = textColor;
   ctx.fillText(label, 0, 0);
   ctx.restore();
 
@@ -125,7 +149,19 @@ export function createDestinationDisplay({
   phases = [],
   oncomingHeadsign = null,
   direction = "self",
+  tariffKind = "uniform",
+  numberBoxColor = null,
+  numberTextColor = null,
+  numberStrokeColor = undefined,
 } = {}) {
+  if (typeof document === "undefined") {
+    const texture = new THREE.Texture();
+    return {
+      texture,
+      setPhase() {},
+      setHeadsign() {},
+    };
+  }
   const canvas = document.createElement("canvas");
   canvas.width = SIGN_WIDTH;
   canvas.height = SIGN_HEIGHT;
@@ -137,12 +173,22 @@ export function createDestinationDisplay({
   const phaseMap = new Map((phases ?? []).map((p) => [p.id, p.copy]));
   const defaultPhaseId = phases?.[0]?.id ?? "initial";
   let phaseId = direction === "oncoming" ? "oncoming" : defaultPhaseId;
+  let currentNumber = routeNumber;
+  let overrideCopy = null;
+  let style = {
+    ...(TARIFF_HEADSIGN_STYLES[tariffKind] ?? TARIFF_HEADSIGN_STYLES.uniform),
+    ...(numberBoxColor ? { numberBoxColor } : {}),
+    ...(numberTextColor ? { numberTextColor } : {}),
+    ...(numberStrokeColor !== undefined ? { numberStrokeColor } : {}),
+  };
 
   const render = () => {
-    const copy = direction === "oncoming"
-      ? oncomingHeadsign
-      : phaseMap.get(phaseId) ?? phases?.[0]?.copy ?? oncomingHeadsign;
-    drawDisplay(context, routeNumber, copy);
+    const copy =
+      overrideCopy ??
+      (direction === "oncoming"
+        ? oncomingHeadsign
+        : phaseMap.get(phaseId) ?? phases?.[0]?.copy ?? oncomingHeadsign);
+    drawDisplay(context, currentNumber, copy, style);
     texture.needsUpdate = true;
   };
 
@@ -150,8 +196,26 @@ export function createDestinationDisplay({
   return {
     texture,
     setPhase(nextPhaseId) {
-      if (direction === "oncoming" || !nextPhaseId || nextPhaseId === phaseId) return;
+      if (direction === "oncoming" || overrideCopy || !nextPhaseId || nextPhaseId === phaseId) return;
       phaseId = nextPhaseId;
+      render();
+    },
+    setHeadsign({
+      routeNumber: nextNumber = currentNumber,
+      copy = null,
+      tariffKind: nextTariff = "uniform",
+      numberBoxColor: nextBoxColor = null,
+      numberTextColor: nextTextColor = null,
+      numberStrokeColor: nextStrokeColor = undefined,
+    } = {}) {
+      currentNumber = nextNumber;
+      overrideCopy = copy;
+      style = {
+        ...(TARIFF_HEADSIGN_STYLES[nextTariff] ?? TARIFF_HEADSIGN_STYLES.uniform),
+        ...(nextBoxColor ? { numberBoxColor: nextBoxColor } : {}),
+        ...(nextTextColor ? { numberTextColor: nextTextColor } : {}),
+        ...(nextStrokeColor !== undefined ? { numberStrokeColor: nextStrokeColor } : {}),
+      };
       render();
     },
   };

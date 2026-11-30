@@ -142,6 +142,10 @@ const traffic = buildTraffic(scene, path, {
   trafficPaths: world.trafficPaths,
   trafficGraph: world.trafficGraph,
   useTrafficGraph: true,
+  playerService: {
+    routeId: route.id,
+    departureTimeSec: firstDepartTime,
+  },
   onCollision() {
     scoring.add(CFG.score.collision, "他車と接触!");
     (state.collisionLog ??= []).push(Math.round(state.s)); // 発生位置(デバッグ用)
@@ -471,6 +475,7 @@ function tick(dt, ePressed) {
     bus.v,
     bus.heading,
     state.lateral,
+    state.clock,
   );
   stopsView.updateWalkers(dt);
   railwaysView?.update?.(dt);

@@ -55,9 +55,9 @@ export function buildTraffic(scene, path, events = {}) {
     agents: agentsApi.agents,
     stats: agentsApi.stats,
     reset: agentsApi.reset,
-    update(dt, busS, busPos, busV, busHeading = 0, busLat) {
+    update(dt, busS, busPos, busV, busHeading = 0, busLat, clockSec = null) {
       signalsApi.update(dt, busS, busV, events.onRedLight);
-      agentsApi.update(dt, busS, busPos, busV, busHeading, busLat);
+      agentsApi.update(dt, busS, busPos, busV, busHeading, busLat, clockSec);
     },
     leadGapAhead: agentsApi.leadGapAhead,
     nextSignal: signalsApi.nextSignal,

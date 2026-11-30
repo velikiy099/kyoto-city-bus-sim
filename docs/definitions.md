@@ -59,6 +59,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 | streetscape.json | Region | 道路別中央分離帯プロファイル(`MEDIANS.rules[]`: 縁石高・芝張・ゼブラノーズ・植栽/防護柵/街灯/デリネータ構成)と歩道橋個別オーバーライド(`FOOTBRIDGES`: 色・目隠しパネル `privacyScreens[]`) | src/world/declarative/PlateauWorldRenderer.js / medianFurnishings.js |
 | signals.json | Region | 信号位相(周期42s/青22s/黄3s)、フォールバック信号設定 | src/world/traffic/signals.js |
 | npc-vehicles.json | Region | NPC車5種(車種・塗色・寸法・最高速・物理クラス) | src/world/traffic/agents.js |
+| bus-routes.json | Region | 京都市バス実在運行系統カタログ(`SERVICES[]`: 系統番号・運賃種別色・方向幕・ウェイポイント・時刻表`schedule`) | src/world/traffic/busRoutes.js / agents.js |
 | route-semantics.json | Route | 系統番号、タイトルUIメタデータ、起終点、除外停留所、屋根付き停留所(`shelteredStops[]`)、汎用方向幕配列(`headsignPhases[]`)・対向車幕(`oncomingHeadsign`) | loadSession.js / destinationDisplay.js / screens.js / minimap.js |
 | timetable.json | Route | 固定時刻表29エントリ(9:56二条駅西口発〜10:44久我石原町着) | src/game/timetable.js |
 | announcements.json | Route | 車内放送文言4種(`{stop}` は停留所名に置換) | src/audio/announcements.js |

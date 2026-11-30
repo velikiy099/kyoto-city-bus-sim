@@ -25,7 +25,8 @@ export const CFG = {
   },
   // --- NPC交通 ---
   traffic: {
-    maxVehicles: 64, // 同時存在数の上限
+    maxVehicles: 64, // 同時存在数の上限(一般車・トラック)
+    maxBuses: 14, // 実在系統・時刻表に沿って走行するNPC路線バスの同時存在数上限
     lod: {
       physicsRadius: 120, // 自車からこれ以内で物理LODへ昇格 [m]
       simpleRadius: 160, // これ以遠で簡易LODへ降格 [m](ヒステリシス40m)
@@ -58,6 +59,19 @@ export const CFG = {
         maxSteerDeg: 35,
         steerSpeedFactor: 6,
         steerRateDeg: 100,
+        centerRateDeg: 80,
+      },
+      bus: {
+        wheelbase: 4.8,
+        maxAccel: 1.25,
+        maxBrake: 3.6,
+        throttleTau: 0.22,
+        rollingDrag: 0.35,
+        speedDrag: 0.06,
+        maxSpeed: 12.5,
+        maxSteerDeg: 42,
+        steerSpeedFactor: 10,
+        steerRateDeg: 95,
         centerRateDeg: 80,
       },
     },

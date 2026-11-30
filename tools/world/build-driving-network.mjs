@@ -1731,7 +1731,7 @@ function tessellateGraphConnector(points, divisions = 24) {
   }
   return result;
 }
-function graphConnectorGeometryValid(points, inVector, outVector, isTurn = false) {
+function graphConnectorGeometryValid(points, inVector, outVector, isTurn = false, allowSCurve = false) {
   const segments = [];
   const segLengths = [];
   const samples = tessellateGraphConnector(points);
@@ -1767,10 +1767,11 @@ function graphConnectorGeometryValid(points, inVector, outVector, isTurn = false
   const inHeading = Math.atan2(inVector[0], inVector[1]);
   const outHeading = Math.atan2(outVector[0], outVector[1]);
   const netTurn = Math.abs(wrapGraphAngle(outHeading - inHeading));
-  if (totalAbsTurn - netTurn > (30 * Math.PI) / 180) return false;
+  const maxExcess = allowSCurve ? (60 * Math.PI) / 180 : (30 * Math.PI) / 180;
+  if (totalAbsTurn - netTurn > maxExcess) return false;
   if (totalAbsTurn > (155 * Math.PI) / 180) return false;
   if (maxSegBend > (30 * Math.PI) / 180) return false;
-  if (minRadius < (isTurn ? 0.95 : 1.1)) return false;
+  if (minRadius < (isTurn ? (netTurn > (100 * Math.PI) / 180 ? 0.55 : 0.95) : 1.1)) return false;
   return true;
 }
 function buildTrafficGraph() {
@@ -1930,13 +1931,64 @@ function buildTrafficGraph() {
       splitSegments.push({ road, tags, segmentIndex, segmentPoints, startNodeId, endNodeId, fromKey, toKey, directions });
     }
   }
+  const osmNodePoints = new Map();
+  for (const seg of splitSegments) {
+    if (seg.startNodeId != null && !osmNodePoints.has(Number(seg.startNodeId))) {
+      osmNodePoints.set(Number(seg.startNodeId), seg.segmentPoints[0]);
+    }
+    if (seg.endNodeId != null && !osmNodePoints.has(Number(seg.endNodeId))) {
+      osmNodePoints.set(Number(seg.endNodeId), seg.segmentPoints.at(-1));
+    }
+  }
+  for (const link of PATCHES_ROADS.EXTRA_GRAPH_LINKS ?? []) {
+    const pFrom = osmNodePoints.get(Number(link.fromOsmNode));
+    const pTo = osmNodePoints.get(Number(link.toOsmNode));
+    if (!pFrom || !pTo) continue;
+    const len = Math.hypot(pTo[0] - pFrom[0], pTo[1] - pFrom[1]);
+    if (!(len > 1)) continue;
+    const tags = {
+      name: link.name ?? "",
+      highway: link.highway ?? "unclassified",
+      oneway: link.oneway ?? "yes",
+      lanes: String(link.lanes ?? 1),
+    };
+    const directions = tags.oneway === "yes" ? [1] : [1, -1];
+    const fromKey = `osm:${link.fromOsmNode}`;
+    const toKey = `osm:${link.toOsmNode}`;
+    splitSegments.push({
+      road: { id: link.id, tags },
+      tags,
+      segmentIndex: 0,
+      segmentPoints: [pFrom, pTo],
+      startNodeId: Number(link.fromOsmNode),
+      endNodeId: Number(link.toOsmNode),
+      fromKey,
+      toKey,
+      directions,
+      isExtraLink: true,
+    });
+  }
   const nodeTrimAmount = (nodeKey, point) => {
     const info = nodeTopology.get(nodeKey);
     if (!info) return 0;
     if (info.dirs.length >= 3) {
       if (graphNodeOnOverpass(point) && info.wayIds.size === 1) return 0;
-      const baseTrim = clamp(info.maxLanes * 2.2, 4.0, 7.5);
-      return projectToRouteCenter(point[0], point[1]).isSharpTurn ? clamp(baseTrim + 2.5, 6.5, 9.5) : baseTrim;
+      let minArmAngle = Math.PI;
+      for (let i = 0; i < info.dirs.length; i++) {
+        for (let j = i + 1; j < info.dirs.length; j++) {
+          const dot = clamp(info.dirs[i][0] * info.dirs[j][0] + info.dirs[i][1] * info.dirs[j][1], -1, 1);
+          const ang = Math.acos(dot);
+          if (ang > 0.15 && ang < (150 * Math.PI) / 180 && ang < minArmAngle) {
+            minArmAngle = ang;
+          }
+        }
+      }
+      let baseTrim = clamp(info.maxLanes * 2.2, 4.0, 7.5);
+      if (minArmAngle < (82 * Math.PI) / 180) {
+        const skewScale = clamp(1 / Math.tan(Math.max(minArmAngle, 0.72) / 2), 1, 1.85);
+        baseTrim = clamp(baseTrim * skewScale, baseTrim, 12.5);
+      }
+      return projectToRouteCenter(point[0], point[1]).isSharpTurn ? clamp(baseTrim + 2.5, 6.5, 13.5) : baseTrim;
     }
     if (info.dirs.length === 2) {
       const dot = clamp(-(info.dirs[0][0] * info.dirs[1][0] + info.dirs[0][1] * info.dirs[1][1]), -1, 1);
@@ -2020,8 +2072,8 @@ function buildTrafficGraph() {
     const trimmedSegmentPoints = subdivideNearRoute(
       trimPolyline2d(
         effPoints,
-        clipped.clippedStart ? 0 : nodeTrimAmount(effFromKey, effPoints[0]),
-        clipped.clippedEnd ? 0 : nodeTrimAmount(effToKey, effPoints.at(-1)),
+        seg.isExtraLink ? 3.5 : (clipped.clippedStart ? 0 : nodeTrimAmount(effFromKey, effPoints[0])),
+        seg.isExtraLink ? 2.5 : (clipped.clippedEnd ? 0 : nodeTrimAmount(effToKey, effPoints.at(-1))),
       ),
     );
     const midEffPt = trimmedSegmentPoints[Math.floor(trimmedSegmentPoints.length / 2)];
@@ -2280,45 +2332,69 @@ function buildTrafficGraph() {
       ) ?? null;
 
       let laneAllowed = true;
-      let targetLane;
+      const targetCandidates = [];
       if (matchedEx) {
         if (turnDirection === "right") {
           laneAllowed = (matchedEx.allowedLanesFromRight ?? [0]).includes(incoming.lane);
-          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+          targetCandidates.push({ lane: Math.min(incoming.lane, outgoing.laneCount - 1), laneChange: false });
         } else if (turnDirection === "left") {
           laneAllowed = (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft);
-          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+          targetCandidates.push({ lane: Math.max(0, (outgoing.laneCount - 1) - fromLeft), laneChange: false });
         } else {
-          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+          targetCandidates.push({ lane: Math.min(incoming.lane, outgoing.laneCount - 1), laneChange: false });
         }
       } else if (incoming.turnTokens?.length) {
         const tokens = incoming.turnTokens;
         if (isLeft) {
           laneAllowed = tokens.some((tk) => tk === "left" || tk === "slight_left" || tk === "sharp_left");
-          targetLane = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+          targetCandidates.push({ lane: Math.max(0, (outgoing.laneCount - 1) - fromLeft), laneChange: false });
         } else if (isRight) {
           laneAllowed = tokens.some((tk) => tk === "right" || tk === "slight_right" || tk === "sharp_right");
-          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+          targetCandidates.push({ lane: Math.min(incoming.lane, outgoing.laneCount - 1), laneChange: false });
         } else {
           laneAllowed = tokens.some((tk) => tk === "through" || tk === "none" || tk === "");
-          targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+          targetCandidates.push({ lane: Math.min(incoming.lane, outgoing.laneCount - 1), laneChange: false });
         }
       } else if (isLeft) {
         laneAllowed = incoming.lane === incoming.laneCount - 1;
-        targetLane = outgoing.laneCount - 1;
+        targetCandidates.push({ lane: outgoing.laneCount - 1, laneChange: false });
       } else if (isRight) {
         laneAllowed = incoming.lane === 0;
-        targetLane = 0;
+        targetCandidates.push({ lane: 0, laneChange: false });
+        if (laneAllowed && incoming.laneCount === 1 && outgoing.laneCount >= 2) {
+          targetCandidates.push({ lane: outgoing.laneCount - 1, laneChange: true });
+        }
       } else {
-        targetLane = Math.min(incoming.lane, outgoing.laneCount - 1);
+        targetCandidates.push({ lane: Math.min(incoming.lane, outgoing.laneCount - 1), laneChange: false });
+        if (outgoing.laneCount > incoming.laneCount && incoming.lane === incoming.laneCount - 1) {
+          for (let l = incoming.lane + 1; l < outgoing.laneCount; l++) {
+            targetCandidates.push({ lane: l, laneChange: true });
+          }
+        } else if (incoming.laneCount >= 2 && outgoing.laneCount >= 2) {
+          if (incoming.lane + 1 < outgoing.laneCount) {
+            targetCandidates.push({ lane: incoming.lane + 1, laneChange: true });
+          }
+          if (incoming.lane - 1 >= 0 && incoming.lane - 1 < outgoing.laneCount) {
+            targetCandidates.push({ lane: incoming.lane - 1, laneChange: true });
+          }
+        }
       }
-      if (!laneAllowed || outgoing.lane !== targetLane) continue;
+      const matchedTarget = laneAllowed ? targetCandidates.find((c) => c.lane === outgoing.lane) : null;
+      if (!matchedTarget) continue;
+      const isLaneChange = matchedTarget.laneChange;
       const a = incoming.points.at(-1), b = outgoing.points[0];
       const inVector = [Math.sin(inHeading), Math.cos(inHeading)];
       const outVector = [Math.sin(outHeading), Math.cos(outHeading)];
       const chord = Math.hypot(b[0] - a[0], b[2] - a[2]);
       if (isTurn && chord < 0.5) continue;
       const zeroLength = !isTurn && chord < 1e-3;
+      if (isLaneChange && !isTurn && incoming.laneCount >= 2 && outgoing.laneCount >= 2) {
+        if (zeroLength) continue;
+        const dxLc = b[0] - a[0], dzLc = b[2] - a[2];
+        if (dxLc * inVector[0] + dzLc * inVector[1] < 5.5 || dxLc * outVector[0] + dzLc * outVector[1] < 5.5) {
+          continue;
+        }
+      }
       const dx = b[0] - a[0], dz = b[2] - a[2];
       if (!zeroLength && !isTurn) {
         if (dx * inVector[0] + dz * inVector[1] <= 0 || dx * outVector[0] + dz * outVector[1] <= 0) {
@@ -2344,10 +2420,16 @@ function buildTrafficGraph() {
           const tA = (dx * outVector[1] - dz * outVector[0]) / det;
           const tB = (inVector[0] * dz - inVector[1] * dx) / det;
           if (tA > 0.3 && tB > 0.3 && tA < chord * 1.6 && tB < chord * 1.6) {
-            candidatesHandles.push([
-              clamp(tA * 0.5523, 0.4, chord * 0.75),
-              clamp(tB * 0.5523, 0.4, chord * 0.75),
-            ]);
+            candidatesHandles.push(
+              [
+                clamp(tA * 0.5523, 0.4, chord * 0.75),
+                clamp(tB * 0.5523, 0.4, chord * 0.75),
+              ],
+              [
+                clamp(tA * 0.62, 0.35, chord * 0.8),
+                clamp(tB * 0.62, 0.35, chord * 0.8),
+              ],
+            );
           }
         }
         const dotIn = dx * inVector[0] + dz * inVector[1];
@@ -2359,6 +2441,7 @@ function buildTrafficGraph() {
           [clamp(chord * 0.45, 0.4, 4.5), clamp(chord * 0.2, 0.3, 2.5)],
           [clamp(chord * 0.2, 0.3, 2.5), clamp(chord * 0.45, 0.4, 4.5)],
           [clamp(chord * 0.18, 0.3, 2.0), clamp(chord * 0.18, 0.3, 2.0)],
+          [clamp(chord * 0.14, 0.25, 1.8), clamp(chord * 0.14, 0.25, 1.8)],
         );
         for (const [hA, hB] of candidatesHandles) {
           const cand = makeBezier(hA, hB);
@@ -2368,9 +2451,33 @@ function buildTrafficGraph() {
           }
         }
       } else {
+        const allowSCurve = isLaneChange || incoming.laneCount !== outgoing.laneCount;
         const straightHandle = Math.min(chord * 0.35, 4.0);
         const cand = makeBezier(straightHandle, straightHandle);
-        if (graphConnectorGeometryValid(cand, inVector, outVector, false)) points = cand;
+        if (graphConnectorGeometryValid(cand, inVector, outVector, false, allowSCurve)) {
+          points = cand;
+        } else if (allowSCurve || Math.abs(delta) > Math.PI / 12) {
+          const det = inVector[0] * outVector[1] - inVector[1] * outVector[0];
+          const fallbacks = [];
+          if (Math.abs(det) > 1e-4) {
+            const tA = (dx * outVector[1] - dz * outVector[0]) / det;
+            const tB = (inVector[0] * dz - inVector[1] * dx) / det;
+            if (tA > 0.2 && tB > 0.2 && tA < chord * 1.6 && tB < chord * 1.6) {
+              fallbacks.push([clamp(tA * 0.5523, 0.35, chord * 0.8), clamp(tB * 0.5523, 0.35, chord * 0.8)]);
+            }
+          }
+          fallbacks.push(
+            [clamp(chord * 0.28, 0.3, 3.0), clamp(chord * 0.28, 0.3, 3.0)],
+            [clamp(chord * 0.45, 0.35, 3.5), clamp(chord * 0.45, 0.35, 3.5)],
+          );
+          for (const [hA, hB] of fallbacks) {
+            const alt = makeBezier(hA, hB);
+            if (graphConnectorGeometryValid(alt, inVector, outVector, false, allowSCurve)) {
+              points = alt;
+              break;
+            }
+          }
+        }
       }
       if (!points) continue;
       connectors.push({
@@ -2381,6 +2488,7 @@ function buildTrafficGraph() {
         right: isRight,
         turn: isTurn,
         turnDirection: isRight ? "right" : isLeft ? "left" : "straight",
+        ...(isLaneChange ? { laneChange: true } : {}),
         zeroLength,
         points,
       });

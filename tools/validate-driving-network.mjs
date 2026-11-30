@@ -224,7 +224,29 @@ for (const connector of network.trafficGraph.connectors) {
     && ex.turnDirection === expectedDirection,
   ) ?? null;
   let expectedLane;
-  if (expectedDirection === "left") {
+  if (connector.laneChange === true) {
+    const validWidening =
+      expectedDirection === "straight"
+      && outgoing.laneCount > incoming.laneCount
+      && incoming.lane === incoming.laneCount - 1
+      && outgoing.lane > incoming.lane;
+    const validAdjacent =
+      expectedDirection === "straight"
+      && incoming.laneCount >= 2
+      && outgoing.laneCount >= 2
+      && Math.abs(outgoing.lane - incoming.lane) === 1
+      && !connector.zeroLength;
+    const validSingleRightToLeftmost =
+      expectedDirection === "right"
+      && incoming.laneCount === 1
+      && outgoing.laneCount >= 2
+      && outgoing.lane === outgoing.laneCount - 1;
+    assert(
+      validWidening || validAdjacent || validSingleRightToLeftmost,
+      `Invalid lane-change connector: ${connector.id}`,
+    );
+    expectedLane = outgoing.lane;
+  } else if (expectedDirection === "left") {
     const allowed = matchedEx ? (matchedEx.allowedLanesFromLeft ?? [0]).includes(fromLeft) : incoming.lane === incoming.laneCount - 1;
     assert(allowed, `Left turn from non-leftmost lane violates Road Traffic Act: ${connector.id} (lane=${incoming.lane}/${incoming.laneCount})`);
     expectedLane = matchedEx ? Math.max(0, (outgoing.laneCount - 1) - fromLeft) : outgoing.laneCount - 1;
