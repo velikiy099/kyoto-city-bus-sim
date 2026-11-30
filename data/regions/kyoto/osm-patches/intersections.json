@@ -1,5 +1,8 @@
 {
   "note": "京都市共通の交差点・右左折・カーブ補正カタログ。",
+  "GRAPH_NODE_TRIM_METERS": {
+    "osm:305554753": 8
+  },
   "INTERSECTION_OVERRIDES": [
     {
       "name": "四条通",

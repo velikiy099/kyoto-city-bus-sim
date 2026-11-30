@@ -91,7 +91,14 @@ function normalizeWaypoint(wp) {
     z: Number(wp?.z),
     dx: Number(wp?.dx ?? 0),
     dz: Number(wp?.dz ?? 0),
+    roadName: wp?.roadName,
+    wayId: wp?.wayId == null ? null : Number(wp.wayId),
   };
+}
+
+function matchesWaypointRoad(edge, waypoint) {
+  return (waypoint.roadName == null || edge.name === waypoint.roadName)
+    && (waypoint.wayId == null || Number(edge.wayId) === waypoint.wayId);
 }
 
 /** `"HH:MM"` または `"HH:MM:SS"` 形式の日時文字列を0時基準の秒へ変換する。 */
@@ -114,14 +121,13 @@ export function parseClockSec(value) {
 /** ウェイポイント座標・進行方向に適合するグラフエッジ候補をスコア順で返す。 */
 function findCandidateEdges(
   runtime,
-  wx,
-  wz,
-  dirX = 0,
-  dirZ = 0,
-  corridorRoadNames = null,
+  waypoint,
+  corridorRoadNames,
+  allowTerminalEdge,
   maxRadiusM = 45,
   limit = 8,
 ) {
+  const { x: wx, z: wz, dx: dirX, dz: dirZ } = waypoint;
   const dirLen = Math.hypot(dirX, dirZ);
   const ndx = dirLen > 1e-6 ? dirX / dirLen : 0;
   const ndz = dirLen > 1e-6 ? dirZ / dirLen : 0;
@@ -129,7 +135,8 @@ function findCandidateEdges(
   const candidates = [];
 
   for (const edge of runtime.edgeById?.values() ?? []) {
-    if (!runtime.continuingEdgeIds?.has(edge.id)) continue;
+    if (!matchesWaypointRoad(edge, waypoint)) continue;
+    if (!edge.busOnly && !allowTerminalEdge && !runtime.continuingEdgeIds?.has(edge.id)) continue;
     const path = runtime.paths?.get(edge.id);
     const pts = path?.points ?? edge.points;
     if (!pts || pts.length < 2) continue;
@@ -185,12 +192,16 @@ function findCandidateEdges(
 function compileServiceSequence(runtime, waypoints, corridorRoadNames = null) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) return null;
 
-  const candidateLists = waypoints.map((wp) => {
-    const norm = normalizeWaypoint(wp);
-    const tight = findCandidateEdges(runtime, norm.x, norm.z, norm.dx, norm.dz, corridorRoadNames, 45);
+  const normalizedWaypoints = waypoints.map(normalizeWaypoint);
+  const terminal = normalizedWaypoints.at(-1);
+  const hasTerminalRoad = terminal.roadName != null || terminal.wayId != null;
+  const hasTerminalDirection = terminal.dx !== 0 || terminal.dz !== 0;
+  const candidateLists = normalizedWaypoints.map((norm, index) => {
+    const allowTerminalEdge = index === waypoints.length - 1 && hasTerminalRoad;
+    const tight = findCandidateEdges(runtime, norm, corridorRoadNames, allowTerminalEdge);
     return tight.length > 0
       ? tight
-      : findCandidateEdges(runtime, norm.x, norm.z, norm.dx, norm.dz, corridorRoadNames, 110);
+      : findCandidateEdges(runtime, norm, corridorRoadNames, allowTerminalEdge, 110);
   });
   if (candidateLists.some((list) => list.length === 0)) return null;
 
@@ -233,10 +244,17 @@ function compileServiceSequence(runtime, waypoints, corridorRoadNames = null) {
 
     for (const connector of connectors) {
       const nextId = connector.to;
-      if (!runtime.continuingEdgeIds?.has(nextId)) continue;
       const toEdge = runtime.edgeById?.get(nextId);
       const toPath = runtime.paths?.get(nextId);
       if (!toEdge || !toPath) continue;
+      const nextCand = candMaps[cur.wpIndex + 1].get(nextId);
+      if (!toEdge.busOnly && !runtime.continuingEdgeIds?.has(nextId)) {
+        // A clipped road can end in several one-way segments outside the through-traffic core.
+        if (cur.wpIndex + 1 !== targetLayer || !hasTerminalRoad || !matchesWaypointRoad(toEdge, terminal)) continue;
+        const first = toPath.points[0], last = toPath.points.at(-1);
+        const forward = (last[0] - first[0]) * terminal.dx + (last[2] - first[2]) * terminal.dz;
+        if (hasTerminalDirection ? !(forward > 0) : !nextCand) continue;
+      }
 
       let stepCost = (toPath.length || 10) * roadCostMultiplier(toEdge, corridorRoadNames);
       const fromLeft = Math.max(0, (toEdge.laneCount ?? 1) - 1 - (toEdge.lane ?? 0));
@@ -253,7 +271,6 @@ function compileServiceSequence(runtime, waypoints, corridorRoadNames = null) {
         stepCost += UTURN_PENALTY_M;
       }
 
-      const nextCand = candMaps[cur.wpIndex + 1].get(nextId);
       const nextWpIndex = nextCand ? cur.wpIndex + 1 : cur.wpIndex;
       const nextCost = cur.cost + stepCost + (nextCand ? nextCand.score : 0);
       const nextKey = `${nextWpIndex}:${nextId}`;
@@ -342,10 +359,14 @@ function compileServiceStops(def, edgeSlots, totalLength, scheduledSpeedMs, stop
   const excludedNames = Array.isArray(def.excludedStops) ? new Set(def.excludedStops) : null;
   const dwellSec = Number(def.dwellSec) > 0 ? Number(def.dwellSec) : 8;
   const bestByName = new Map();
+  const platformOverrides = new Set(stopCatalog
+    .filter((stop) => stop?.services?.includes(def.id))
+    .map((stop) => stop.name));
 
   for (const stop of stopCatalog) {
     if (!stop?.name) continue;
     if (Array.isArray(stop.services) && !stop.services.includes(def.id)) continue;
+    if (!stop.services && platformOverrides.has(stop.name)) continue;
     if (allowedNames && !allowedNames.has(stop.name)) continue;
     if (excludedNames?.has(stop.name)) continue;
     const sx = Number(stop.x ?? stop.platform?.[0]);
@@ -370,7 +391,8 @@ function compileServiceStops(def, edgeSlots, totalLength, scheduledSpeedMs, stop
         if (dist > 32) continue;
         const localDist = cum[i] + Math.sqrt(lenSq) * t;
         const cumDist = slot.cumStart + localDist;
-        if (cumDist < 20 || cumDist > totalLength - 20) continue;
+        if (cumDist < 20 && stop.name !== def.originStop) continue;
+        if (cumDist > totalLength - 20 && stop.name !== def.terminalStop) continue;
         if (!best || dist < best.dist) {
           best = {
             name: stop.name,
@@ -664,7 +686,7 @@ export function compileBusRoutes(runtime, busRouteDefs) {
     const durationSec = timeDistanceProfile.durationSec;
     const trips = expandSchedule(def.schedule, durationSec, def.id);
     const sequence = edgeSlots.map((slot) => slot.edgeId);
-    const exitTail = buildArterialExitTail(runtime, sequence);
+    const exitTail = def.terminalStop ? [] : buildArterialExitTail(runtime, sequence);
 
     services.push({
       id: def.id,
