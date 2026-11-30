@@ -300,23 +300,24 @@ function expandSchedule(schedule, durationSec, serviceId) {
 }
 
 function sampleAlongSequence(runtime, service, distM) {
-  const slots = service.edgeSlots;
-  if (!slots.length) return null;
+  const segments = service.segments ?? service.edgeSlots;
+  if (!segments?.length) return null;
   const clamped = Math.max(0, Math.min(service.totalLength, distM));
-  let slot = slots[slots.length - 1];
-  for (let i = 0; i < slots.length; i++) {
-    if (clamped <= slots[i].cumEnd || i === slots.length - 1) {
-      slot = slots[i];
+  let seg = segments[segments.length - 1];
+  for (let i = 0; i < segments.length; i++) {
+    if (clamped <= segments[i].cumEnd || i === segments.length - 1) {
+      seg = segments[i];
       break;
     }
   }
-  const localDist = Math.max(0, Math.min(slot.path.length, clamped - slot.cumStart));
-  const pose = runtime.sample(slot.path, localDist);
+  const localDist = Math.max(0, Math.min(seg.path.length, clamped - seg.cumStart));
+  const pose = runtime.sample(seg.path, localDist);
   if (!pose) return null;
+  const sequenceIndex = seg.edgeIndex ?? seg.index ?? 0;
   return {
-    startPath: slot.path,
+    startPath: seg.path,
     startDistance: localDist,
-    sequenceIndex: slot.index,
+    sequenceIndex,
     x: pose.x,
     z: pose.z,
     heading: pose.heading,
@@ -332,14 +333,21 @@ function isPlayerOwnTrip(service, trip, playerService) {
 
 function compileServiceStops(def, edgeSlots, totalLength, scheduledSpeedMs, stopCatalog) {
   if (!Array.isArray(stopCatalog) || !stopCatalog.length || !edgeSlots.length) return [];
-  const allowedNames = Array.isArray(def.stopNames) ? new Set(def.stopNames) : null;
-  const offsetsMin = def.stopOffsetsMin ?? null;
+  const offsetsMin = def.stopOffsetsMin && typeof def.stopOffsetsMin === "object" ? def.stopOffsetsMin : null;
+  const allowedNames = Array.isArray(def.stopNames)
+    ? new Set(def.stopNames)
+    : offsetsMin
+      ? new Set(Object.keys(offsetsMin))
+      : null;
+  const excludedNames = Array.isArray(def.excludedStops) ? new Set(def.excludedStops) : null;
   const dwellSec = Number(def.dwellSec) > 0 ? Number(def.dwellSec) : 8;
-  const matched = [];
+  const bestByName = new Map();
 
   for (const stop of stopCatalog) {
     if (!stop?.name) continue;
+    if (Array.isArray(stop.services) && !stop.services.includes(def.id)) continue;
     if (allowedNames && !allowedNames.has(stop.name)) continue;
+    if (excludedNames?.has(stop.name)) continue;
     const sx = Number(stop.x ?? stop.platform?.[0]);
     const sz = Number(stop.z ?? stop.platform?.[1]);
     if (!Number.isFinite(sx) || !Number.isFinite(sz)) continue;
@@ -376,11 +384,19 @@ function compileServiceStops(def, edgeSlots, totalLength, scheduledSpeedMs, stop
       }
     }
     if (!best) continue;
-    const offsetMin = offsetsMin && offsetsMin[stop.name] != null ? Number(offsetsMin[stop.name]) : NaN;
-    const offsetSec = Number.isFinite(offsetMin)
+    const prev = bestByName.get(best.name);
+    if (!prev || best.dist < prev.dist) {
+      bestByName.set(best.name, best);
+    }
+  }
+
+  const matched = [...bestByName.values()].map((best) => {
+    const offsetMin = offsetsMin && offsetsMin[best.name] != null ? Number(offsetsMin[best.name]) : NaN;
+    const hasExplicitOffset = Number.isFinite(offsetMin);
+    const offsetSec = hasExplicitOffset
       ? Math.round(offsetMin * 60)
       : Math.round(best.cumDist / scheduledSpeedMs);
-    matched.push({
+    return {
       name: best.name,
       edgeId: best.edgeId,
       edgeIndex: best.edgeIndex,
@@ -388,16 +404,92 @@ function compileServiceStops(def, edgeSlots, totalLength, scheduledSpeedMs, stop
       cumDist: best.cumDist,
       offsetSec,
       dwellSec,
-    });
-  }
+      hasExplicitOffset,
+    };
+  });
 
   matched.sort((a, b) => a.cumDist - b.cumDist);
   const deduped = [];
   for (const s of matched) {
-    if (deduped.length && Math.abs(s.cumDist - deduped.at(-1).cumDist) < 55) continue;
+    if (deduped.length && Math.abs(s.cumDist - deduped.at(-1).cumDist) < 55) {
+      if (!deduped.at(-1).hasExplicitOffset && s.hasExplicitOffset) {
+        deduped[deduped.length - 1] = s;
+      }
+      continue;
+    }
     deduped.push(s);
   }
-  return deduped;
+  return deduped.map(({ hasExplicitOffset, ...stop }) => stop);
+}
+
+function buildTimeDistanceProfile(def, stops, totalLength, scheduledSpeedMs) {
+  const knots = [{ t: 0, d: 0 }];
+  const offsetsMin = def.stopOffsetsMin && typeof def.stopOffsetsMin === "object"
+    ? def.stopOffsetsMin
+    : null;
+  if (offsetsMin) {
+    for (const stop of stops) {
+      const rawMin = offsetsMin[stop.name];
+      const offMin = rawMin != null ? Number(rawMin) : NaN;
+      if (!Number.isFinite(offMin)) continue;
+      const departT = Math.round(offMin * 60);
+      const prev = knots.at(-1);
+      if (stop.cumDist <= prev.d + 0.1 || departT <= prev.t + 0.1) continue;
+      const dwell = Number(stop.dwellSec) > 0 ? Number(stop.dwellSec) : 0;
+      const arriveT = Math.min(departT, Math.max(prev.t + 0.5, departT - dwell));
+      knots.push({ t: arriveT, d: stop.cumDist });
+      if (departT > arriveT) {
+        knots.push({ t: departT, d: stop.cumDist });
+      }
+    }
+    const offValues = Object.values(offsetsMin).map(Number).filter(Number.isFinite);
+    const maxOffsetSec = offValues.length ? Math.round(Math.max(...offValues) * 60) : NaN;
+    const prev = knots.at(-1);
+    const endT = Number.isFinite(maxOffsetSec) && maxOffsetSec > prev.t
+      ? maxOffsetSec
+      : prev.t + Math.max(0, totalLength - prev.d) / scheduledSpeedMs;
+    knots.push({ t: endT, d: totalLength });
+  } else {
+    for (const stop of stops) {
+      const prev = knots.at(-1);
+      if (stop.cumDist <= prev.d + 0.1) continue;
+      const travelSec = (stop.cumDist - prev.d) / scheduledSpeedMs;
+      const arriveT = prev.t + Math.max(0.5, travelSec);
+      const dwell = Number(stop.dwellSec) > 0 ? Number(stop.dwellSec) : 0;
+      const departT = arriveT + dwell;
+      stop.offsetSec = Math.round(departT);
+      knots.push({ t: arriveT, d: stop.cumDist });
+      if (dwell > 0) {
+        knots.push({ t: departT, d: stop.cumDist });
+      }
+    }
+    const prev = knots.at(-1);
+    const endT = prev.t + Math.max(0, totalLength - prev.d) / scheduledSpeedMs;
+    knots.push({ t: endT, d: totalLength });
+  }
+  return {
+    knots,
+    durationSec: knots.at(-1).t,
+  };
+}
+
+function sampleDistanceAtElapsed(profile, elapsedSec) {
+  const knots = profile?.knots;
+  if (!knots?.length) return 0;
+  if (elapsedSec <= knots[0].t) return knots[0].d;
+  const last = knots.at(-1);
+  if (elapsedSec >= last.t) return last.d;
+  for (let i = 0; i < knots.length - 1; i++) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    if (elapsedSec <= b.t) {
+      const span = b.t - a.t;
+      if (!(span > 1e-6)) return b.d;
+      const frac = Math.max(0, Math.min(1, (elapsedSec - a.t) / span));
+      return a.d + (b.d - a.d) * frac;
+    }
+  }
+  return last.d;
 }
 
 /**
@@ -409,46 +501,115 @@ export function compileBusRoutes(runtime, busRouteDefs) {
   const corridorRoadNames = new Set(busRouteDefs?.CORRIDOR_ROADS ?? []);
   const stopCatalog = busRouteDefs?.STOPS ?? [];
   const services = [];
+  const failedServiceIds = [];
+  const missingScheduledStops = [];
 
   if (!runtime || !rawServices.length) {
     return {
       services,
       totalWeight: 0,
+      failedServiceIds,
+      missingScheduledStops,
       findDueBusSpawns: () => [],
     };
   }
 
   for (const def of rawServices) {
     const compiled = compileServiceSequence(runtime, def.waypoints, corridorRoadNames);
-    if (!compiled || !compiled.sequence.length) continue;
+    if (!compiled || !compiled.sequence.length) {
+      failedServiceIds.push(def.id);
+      console.warn(
+        `[busRoutes] 系統 "${def.id}" の経路コンパイルに失敗しました。`
+        + ` driving-network.json が古い場合は "node tools/world/build-driving-network.mjs" で再生成してください。`,
+      );
+      continue;
+    }
 
     const edgeSlots = [];
+    const segments = [];
     let cum = 0;
     for (let i = 0; i < compiled.sequence.length; i++) {
       const edgeId = compiled.sequence[i];
       const edge = runtime.edgeById?.get(edgeId);
       const path = runtime.paths?.get(edgeId);
       if (!edge || !path) continue;
+      const edgeIndex = edgeSlots.length;
       edgeSlots.push({
-        index: edgeSlots.length,
+        index: edgeIndex,
         edgeId,
         edge,
         path,
         cumStart: cum,
         cumEnd: cum + path.length,
       });
+      segments.push({
+        kind: "edge",
+        edgeIndex,
+        id: edgeId,
+        path,
+        edge,
+        cumStart: cum,
+        cumEnd: cum + path.length,
+      });
       cum += path.length;
+
+      if (i + 1 < compiled.sequence.length) {
+        const nextEdgeId = compiled.sequence[i + 1];
+        const conn = (runtime.connectorsByEdge?.get(edgeId) ?? [])
+          .find((c) => c.to === nextEdgeId);
+        const connPath = conn ? runtime.paths?.get(conn.id) : null;
+        if (conn && connPath && connPath.length > 0) {
+          segments.push({
+            kind: "connector",
+            edgeIndex,
+            nextEdgeIndex: edgeIndex + 1,
+            id: conn.id,
+            path: connPath,
+            connector: conn,
+            cumStart: cum,
+            cumEnd: cum + connPath.length,
+          });
+          cum += connPath.length;
+        }
+      }
     }
-    if (!edgeSlots.length || !(cum > 1)) continue;
+    if (!edgeSlots.length || !(cum > 1)) {
+      failedServiceIds.push(def.id);
+      console.warn(
+        `[busRoutes] 系統 "${def.id}" の走行セグメント構築に失敗しました。`
+        + ` driving-network.json が古い場合は "node tools/world/build-driving-network.mjs" で再生成してください。`,
+      );
+      continue;
+    }
 
     const speedKmh =
       Number(def.schedule?.scheduledSpeedKmh) > 0
         ? Number(def.schedule.scheduledSpeedKmh)
         : DEFAULT_SCHEDULED_SPEED_KMH;
     const scheduledSpeedMs = speedKmh / 3.6;
-    const durationSec = cum / scheduledSpeedMs;
-    const trips = expandSchedule(def.schedule, durationSec, def.id);
     const stops = compileServiceStops(def, edgeSlots, cum, scheduledSpeedMs, stopCatalog);
+    if (def.stopOffsetsMin && typeof def.stopOffsetsMin === "object") {
+      const entries = Object.entries(def.stopOffsetsMin)
+        .map(([name, m]) => [name, Number(m)])
+        .filter(([, m]) => Number.isFinite(m));
+      if (entries.length >= 2) {
+        const minOff = Math.min(...entries.map(([, m]) => m));
+        const maxOff = Math.max(...entries.map(([, m]) => m));
+        const compiledNames = new Set(stops.map((s) => s.name));
+        for (const [name, off] of entries) {
+          if (minOff < off && off < maxOff && !compiledNames.has(name)) {
+            missingScheduledStops.push({ serviceId: def.id, stopName: name });
+            console.warn(
+              `[busRoutes] 系統 "${def.id}" の時刻表にある中間停留所 "${name}" が経路上で解決できませんでした。`,
+            );
+          }
+        }
+      }
+    }
+
+    const timeDistanceProfile = buildTimeDistanceProfile(def, stops, cum, scheduledSpeedMs);
+    const durationSec = timeDistanceProfile.durationSec;
+    const trips = expandSchedule(def.schedule, durationSec, def.id);
 
     services.push({
       id: def.id,
@@ -459,10 +620,13 @@ export function compileBusRoutes(runtime, busRouteDefs) {
       weight: Number(def.weight ?? 1),
       sequence: edgeSlots.map((slot) => slot.edgeId),
       edgeSlots,
+      edgeCumStarts: edgeSlots.map((slot) => slot.cumStart),
+      segments,
       stops,
       totalLength: cum,
       compileCost: compiled.cost,
       scheduledSpeedMs,
+      timeDistanceProfile,
       durationSec,
       trips,
     });
@@ -491,7 +655,7 @@ export function compileBusRoutes(runtime, busRouteDefs) {
         const elapsed = clockSec - trip.departSec;
         if (elapsed < 0 || elapsed > service.durationSec) continue;
 
-        const progressDist = elapsed * service.scheduledSpeedMs;
+        const progressDist = sampleDistanceAtElapsed(service.timeDistanceProfile, elapsed);
         if (service.totalLength - progressDist < 25) continue;
 
         const distM = Math.min(
@@ -507,7 +671,7 @@ export function compileBusRoutes(runtime, busRouteDefs) {
         let nextStopIndex = 0;
         while (
           nextStopIndex < service.stops.length &&
-          service.stops[nextStopIndex].cumDist <= distM + 15
+          service.stops[nextStopIndex].cumDist < distM - 1.0
         ) {
           nextStopIndex++;
         }
@@ -522,6 +686,7 @@ export function compileBusRoutes(runtime, busRouteDefs) {
           startDistance: sampled.startDistance,
           sequence: service.sequence,
           sequenceIndex: sampled.sequenceIndex,
+          edgeCumStarts: service.edgeCumStarts,
           stops: service.stops,
           nextStopIndex,
           x: sampled.x,
@@ -538,6 +703,8 @@ export function compileBusRoutes(runtime, busRouteDefs) {
   return {
     services,
     totalWeight,
+    failedServiceIds,
+    missingScheduledStops,
     findDueBusSpawns,
   };
 }

@@ -25,12 +25,12 @@ export const CFG = {
   },
   // --- NPC交通 ---
   traffic: {
-    maxVehicles: 64, // 同時存在数の上限(一般車・トラック)
-    maxBuses: 14, // 実在系統・時刻表に沿って走行するNPC路線バスの同時存在数上限
+    maxVehicles: 108, // 同時存在数の上限(一般車・トラック)
+    maxBuses: 18, // 実在系統・時刻表に沿って走行するNPC路線バスの同時存在数上限
     lod: {
       physicsRadius: 120, // 自車からこれ以内で物理LODへ昇格 [m]
       simpleRadius: 160, // これ以遠で簡易LODへ降格 [m](ヒステリシス40m)
-      maxPhysicsVehicles: 20, // 物理LODの同時台数上限
+      maxPhysicsVehicles: 26, // 物理LODの同時台数上限
       cullRadius: 700, // これ以遠は走行更新を続けつつ描画しない [m]
     },
     physics: {
@@ -84,21 +84,21 @@ export const CFG = {
       refillMaxDist: 950, // 走行中の途中補充最大距離 [m]
       despawnRadius: 1150, // 自車からこれ以遠に離れた非表示車は消滅 [m]
       recycleMinDist: 850, // 可視台数不足時に非表示車をリサイクルできる最小距離 [m]
-      minVisibleFraction: 0.45, // 可視範囲内に維持する目安台数割合
-      initialFraction: 0.8, // 起動時に maxVehicles×この割合まで初期配置
-      refillRatePerSecond: 3, // 経路終端等で減った交通量を中遠距離帯へ補充 [台/s]
+      minVisibleFraction: 0.58, // 可視範囲内に維持する目安台数割合
+      initialFraction: 0.88, // 起動時に maxVehicles×この割合まで初期配置
+      refillRatePerSecond: 5, // 経路終端等で減った交通量を中遠距離帯へ補充 [台/s]
       truckBlockedHighways: ["service", "residential", "unclassified"], // トラックを発生させない狭路
       // 端点1レーンあたりの流入量 [台/分]
       baseRatePerMinute: {
-        motorway: 6,
-        motorway_link: 3,
-        trunk: 6,
-        primary: 5,
-        secondary: 4,
-        tertiary: 3,
-        unclassified: 1.6,
-        residential: 1.0,
-        service: 0.15,
+        motorway: 8,
+        motorway_link: 4,
+        trunk: 8,
+        primary: 7.5,
+        secondary: 6.5,
+        tertiary: 4.5,
+        unclassified: 2.2,
+        residential: 0.7,
+        service: 0.1,
       },
     },
     // 地域ポリゴン(world x-z 座標)。エッジ中点で判定し、
@@ -114,8 +114,8 @@ export const CFG = {
       secondary: 3,
       tertiary: 2,
       unclassified: 1,
-      residential: 0.7,
-      service: 0.2,
+      residential: 0.45,
+      service: 0.1,
     },
     driver: {
       turnWeightFactor: 0.35, // 旋回コネクタの重み係数(直進=1.0)

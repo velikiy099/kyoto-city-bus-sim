@@ -184,7 +184,7 @@ export function createSpawner(runtime) {
       && recycleFarthest != null;
 
     if ((needsActiveRefill || needsVisibleRefill) && refillRate > 0) {
-      refillAccumulator = Math.min(4, refillAccumulator + refillRate * delta);
+      refillAccumulator = Math.min(6, refillAccumulator + refillRate * delta);
       let refillMin = Number.isFinite(Number(spawnConfig.refillMinDist))
         ? Number(spawnConfig.refillMinDist)
         : Math.max(spawnConfig.minDist, cullRadius * 0.65);
@@ -197,7 +197,7 @@ export function createSpawner(runtime) {
       }
 
       let attempts = 0;
-      while (refillAccumulator >= 1 && attempts++ < 4) {
+      while (refillAccumulator >= 1 && attempts++ < 6) {
         const stillNeedsActive = currentActive < target;
         const stillNeedsVisible = currentVisible != null
           && currentVisible < targetVisible

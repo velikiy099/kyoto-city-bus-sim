@@ -204,9 +204,16 @@ export function createGraphRuntime(trafficGraph) {
   // Include any continuing-core edge that receives zero continuing incoming connectors
   // (e.g. a boundary lane of a multi-lane carriageway whose start node also touches
   // a non-continuing edge or side street), preventing single-lane starvation.
+  const hasRegularContinuingOut = new Set();
+  for (const connector of graph.connectors ?? []) {
+    if (connector.laneChange) continue;
+    if (!continuingEdgeIds.has(connector.from) || !continuingEdgeIds.has(connector.to)) continue;
+    hasRegularContinuingOut.add(connector.from);
+  }
   const continuingInDegree = new Map();
   for (const connector of graph.connectors ?? []) {
     if (!continuingEdgeIds.has(connector.from) || !continuingEdgeIds.has(connector.to)) continue;
+    if (connector.laneChange && hasRegularContinuingOut.has(connector.from)) continue;
     continuingInDegree.set(connector.to, (continuingInDegree.get(connector.to) ?? 0) + 1);
   }
   for (const edgeId of continuingEdgeIds) {
@@ -276,15 +283,22 @@ export function createGraphRuntime(trafficGraph) {
       }
       return true;
     });
-    const straightCandidates = safeOptions.filter((connector) => !isTurnConnector(connector));
+    const viableOptions = safeOptions.length ? safeOptions : options;
+    const straightCandidates = viableOptions.filter((connector) => !isTurnConnector(connector));
     // minStraightAfterTurn is a preference.  If obeying it would terminate
     // the route, take the available non-U-turn turn and keep the vehicle alive.
     const candidates = canTurn || !straightCandidates.length
-      ? safeOptions
+      ? viableOptions
       : straightCandidates;
     if (!candidates.length) return null;
     const regularCandidates = candidates.filter((connector) => !connector.laneChange);
-    const pool = regularCandidates.length ? regularCandidates : candidates;
+    const basePool = regularCandidates.length ? regularCandidates : candidates;
+    let pool = basePool;
+    if (turnContext?.avoidNarrow) {
+      const blocked = CFG.traffic.spawn?.truckBlockedHighways ?? [];
+      const widePool = basePool.filter((connector) => !blocked.includes(edgeById.get(connector.to)?.highway));
+      if (widePool.length) pool = widePool;
+    }
 
     const weights = pool.map((connector) => {
       const toEdge = edgeById.get(connector.to);
@@ -345,6 +359,7 @@ export class RouteCursor {
     // スポーン直後は旋回可能。旋回後は advance() が 0 に戻す。
     this.distanceSinceTurn = CFG.traffic.driver.minStraightAfterTurn;
     this.lastTurnFromHeading = null;
+    this.avoidNarrow = false;
   }
 
   get current() {
@@ -425,7 +440,11 @@ export class RouteCursor {
         }
         if (!connectorPath && !this.strictPlanned) {
           const turnCtx = this.tailTurnContext();
-          const connector = this.runtime.chooseNextConnector(tail, turnCtx.canTurn, turnCtx);
+          const connector = this.runtime.chooseNextConnector(
+            tail,
+            turnCtx.canTurn,
+            this.avoidNarrow ? { ...turnCtx, avoidNarrow: true } : turnCtx,
+          );
           connectorPath = connector && this.runtime.paths.get(connector.id);
         }
         if (!connectorPath) {

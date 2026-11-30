@@ -2495,7 +2495,7 @@ function buildTrafficGraph() {
     }
   }
   for (const edge of edges) delete edge.turnTokens;
-  return { version: 3, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  return { version: 4, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
 }
 
 function buildRoadOverlays(graph, bridgeRanges = []) {
