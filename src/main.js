@@ -165,6 +165,7 @@ const ops = createOps({
   stopsView,
   events: {
     onDoorOpen: () => {
+      announcements.cancelStopping();
       sfx.doorAir();
       sfx.doorBuzzer();
     },
@@ -540,6 +541,7 @@ function returnToTitle() {
   dbg.autoDrive = false;
   setPaused(false);
   // 音声を停止
+  announcements.cancel();
   sfx.stopEngine();
   // 既存のタイトル画面以外のスクリーンとHUDメッセージを消す
   document.querySelectorAll(".screen").forEach((el) => el.remove());

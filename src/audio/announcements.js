@@ -32,6 +32,7 @@ const CHIME_DURATIONS_MS = {
 // Chrome では cancel() の処理が非同期で、直後(同一タスク内)に speak() すると
 // その発話ごと破棄される。cancel 後はこの時間だけ speak を遅延させる。
 const CANCEL_SETTLE_MS = 80;
+const QUEUED_GAP_MS = 220;
 
 const isMaleVoiceName = (voice) =>
   MALE_VOICE_PRIORITY.some((re) => re.test(voice?.name ?? ""));
@@ -56,7 +57,7 @@ export function createAnnouncements(copy = {}) {
   let stepTimer = null;
   let retryTimer = null;
   let lastCancelAt = -Infinity;
-  let queuedSequence = null; // 発話中に来た「割り込まず後で流す」シーケンス(最新1件のみ保持)
+  let queuedSequences = []; // 発話中に来た「割り込まず後で流す」シーケンスのFIFOキュー
 
   function init() {
     if (!("speechSynthesis" in window)) {
@@ -106,14 +107,20 @@ export function createAnnouncements(copy = {}) {
   function runSequenceStep(steps, idx, token, retried = false) {
     if (token !== seqToken) return;
     if (idx >= steps.length) {
+      currentUtterance = null;
+      if (queuedSequences.length > 0) {
+        const next = queuedSequences.shift();
+        activeSequence = true;
+        currentTag = next.tag;
+        stepTimer = setTimeout(() => {
+          stepTimer = null;
+          if (token !== seqToken) return;
+          runSequenceStep(next.steps, 0, token);
+        }, QUEUED_GAP_MS);
+        return;
+      }
       activeSequence = false;
       currentTag = null;
-      currentUtterance = null;
-      if (queuedSequence != null) {
-        const next = queuedSequence;
-        queuedSequence = null;
-        playSequence(next.steps, { tag: next.tag });
-      }
       return;
     }
 
@@ -203,19 +210,24 @@ export function createAnnouncements(copy = {}) {
     try {
       const busy = Boolean(
         activeSequence ||
+          pendingTimer ||
+          stepTimer ||
           currentUtterance ||
           (available && (speechSynthesis.speaking || speechSynthesis.pending)),
       );
-      if (
-        busy &&
-        (queueIfBusy || (queueIfDoorClose && currentTag === "doorClose"))
-      ) {
-        queuedSequence = { steps, tag };
+      if (busy && queueIfBusy) {
+        if (!(tag && queuedSequences.some((item) => item.tag === tag))) {
+          queuedSequences.push({ steps, tag });
+        }
+        return;
+      }
+      if (busy && queueIfDoorClose && currentTag === "doorClose") {
+        queuedSequences = [{ steps, tag }];
         return;
       }
       seqToken++;
       const token = seqToken;
-      queuedSequence = null;
+      queuedSequences = [];
       currentUtterance = null;
       clearTimeout(pendingTimer);
       pendingTimer = null;
@@ -251,8 +263,32 @@ export function createAnnouncements(copy = {}) {
     }
   }
 
+  function cancelStopping() {
+    queuedSequences = queuedSequences.filter((item) => item.tag !== "stopping");
+  }
+
+  function cancel() {
+    seqToken++;
+    queuedSequences = [];
+    currentUtterance = null;
+    activeSequence = false;
+    currentTag = null;
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+    clearTimeout(stepTimer);
+    stepTimer = null;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (available && (speechSynthesis.speaking || speechSynthesis.pending)) {
+      speechSynthesis.cancel();
+      lastCancelAt = performance.now();
+    }
+  }
+
   return {
     init,
+    cancelStopping,
+    cancel,
     announceNext(stopName) {
       const normalized = stopName?.replaceAll("ヶ", "ケ");
       const script =
