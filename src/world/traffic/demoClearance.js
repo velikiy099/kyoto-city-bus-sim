@@ -4,6 +4,9 @@ import { autoSteerTargetS, autoSteeringAngle } from "../../bus/autoSteering.js";
 import { orientedBoxesOverlap } from "./dynamics.js";
 import { advanceNpcHeading, npcYawRate } from "./npcDriver.js";
 
+const nearHorizon = 4;
+const serviceDecel = 1.5;
+
 // Sample the rear axle's route, then place the full body ahead of the axle.
 // Predict with the same steering target, wheelbase and steering lock as the
 // driver, so the swinging front and rear corners are checked during merges.
@@ -90,8 +93,15 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     // for brake response and overshoot, and keep reserving an occupied exit.
     const stop = priorityFor?.(a)?.stopDistance ?? Infinity;
     const forecastDistance = crossing ? Infinity : Math.max(stop + 1, a.v * 0.5 + a.v ** 2 / 4);
-    const horizon = crossing ? Math.max(4, (a.length + CFG.bus.width) / forecastSpeed) : 4;
     const step = Math.min(0.5, 2 / forecastSpeed);
+    let horizon = nearHorizon;
+    if (crossing) {
+      horizon = Math.max(horizon, (a.length + CFG.bus.width) / forecastSpeed);
+    } else if (Math.abs(Math.cos(other.heading - heading)) < 0.7) {
+      // At road speed, a car approaching from the side can enter our lane
+      // beyond four seconds. Allow time to react and brake comfortably.
+      horizon = Math.max(horizon, Math.min(7, speed / serviceDecel + step));
+    }
     const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
     let followingInLane = false;
     if (!crossing && initialForward < -CFG.bus.rearOverhang) {
@@ -124,7 +134,10 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       const travel = speed * t;
       // Emergency braking can bring the bus to rest during the forecast;
       // another vehicle crossing behind that position cannot obstruct it.
-      const maxDecel = CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
+      // For the more distant warning, only consider positions the bus could
+      // occupy under normal braking. Near conflicts also allow a full stop.
+      const maxDecel = t > nearHorizon ? serviceDecel
+        : CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
       const brakingTime = Math.min(t, speed / maxDecel);
       const earliest = speed * brakingTime - 0.5 * maxDecel * brakingTime ** 2 - stride;
       let latest = travel + 0.5 * CFG.bus.maxAccel * t * t + stride;

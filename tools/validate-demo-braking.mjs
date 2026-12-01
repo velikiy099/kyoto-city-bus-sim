@@ -8,10 +8,10 @@ const { autoDriveInput, limitTrafficApproach } = await import("../src/debug.js")
 const path = new RoutePath([[0, 0], [0, 2000]]);
 const dt = 1 / 60;
 
-function drive({ initialSpeed, platform = null, initialGap = null, leadSpeed = () => 0, speedCap = () => Infinity, seconds = 40 }) {
+function drive({ initialSpeed, initialThrottle, platform = null, initialGap = null, leadSpeed = () => 0, speedCap = () => Infinity, seconds = 40 }) {
   const bus = new BusPhysics();
   bus.v = initialSpeed;
-  bus.throttleState = (CFG.bus.rollingDrag + CFG.bus.speedDrag * bus.v) / CFG.bus.maxAccel;
+  bus.throttleState = initialThrottle ?? (CFG.bus.rollingDrag + CFG.bus.speedDrag * bus.v) / CFG.bus.maxAccel;
   let gap = initialGap;
   let peakBrake = 0, peakDeceleration = 0, peakJerk = 0, closest = Infinity;
   for (let i = 0; i < seconds / dt; i++) {
@@ -55,6 +55,15 @@ assert.equal(imminent.peakBrake, 1);
 assert.ok(imminent.closest > 1 && imminent.bus.v === 0);
 const creeping = drive({ initialSpeed: 0.27, initialGap: 0.08 });
 assert.ok(creeping.closest > 0 && creeping.bus.v === 0, "Brake for a close obstruction even at walking speed");
+// At Iwanomotochō the queued NPC's residual speed stayed positive for minutes.
+const residual = 1.57e-16;
+const queued = drive({ initialSpeed: 0.0324, initialGap: 0.12, leadSpeed: () => residual, seconds: 60 });
+assert.equal(queued.bus.z, 0, "Hold the bus at a standstill in bumper-to-bumper traffic");
+const movingAgain = drive({ initialSpeed: 0.0324, initialGap: 0.12,
+  leadSpeed: t => t < 8 ? residual : Math.min(4, t - 8) });
+assert.ok(movingAgain.closest > 0.1 && movingAgain.bus.v > 3.8, "Follow once the queue moves away");
+const cleared = drive({ initialSpeed: 0, initialThrottle: 0.02, seconds: 3 });
+assert.ok(cleared.bus.z > 1, "Pull away when a crossing clears with residual engine throttle");
 const emergencyAhead = drive({ initialSpeed: 8, initialGap: 17,
   leadSpeed: time => Math.max(0, 8 - 5 * Math.max(0, time - 2)) });
 assert.ok(emergencyAhead.closest > 1 && emergencyAhead.bus.v === 0, "Keep clearance when the lead brakes hard");

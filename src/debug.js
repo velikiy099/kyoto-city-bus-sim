@@ -20,7 +20,10 @@ const SERVICE_JERK = 1.4; // m/s³
 // throttle lag and road resistance. Limit the change in normal deceleration.
 function speedPedals(bus, acceleration, dt, urgent = false) {
   const B = CFG.bus;
-  const load = B.rollingDrag + B.speedDrag * bus.v;
+  const pullingAway = Math.abs(bus.v) <= 0.05 && acceleration > 0;
+  // BusPhysics applies rolling resistance only after the bus starts moving.
+  // Compensating for it while stopped would press the accelerator in a queue.
+  const load = bus.v > 0.05 ? B.rollingDrag + B.speedDrag * bus.v : 0;
   if (!urgent) {
     const target = Math.max(-1.5, acceleration);
     acceleration = Math.max(bus.accel - SERVICE_JERK * dt, Math.min(bus.accel + SERVICE_JERK * dt, target));
@@ -29,6 +32,9 @@ function speedPedals(bus, acceleration, dt, urgent = false) {
   const response = Math.min(1, dt / B.throttleTau);
   const residual = (1 - response) * bus.throttleState;
   const throttle = Math.max(0, Math.min(1, (thrust / B.maxAccel - residual) / response));
+  // Below the launch pedal threshold BusPhysics holds the wheels still.
+  // Residual throttle after a short stop can otherwise keep us there forever.
+  if (pullingAway) return { throttle: Math.max(0.11, throttle), brake: 0 };
   const braking = (residual + response * throttle) * B.maxAccel - thrust;
   return { throttle, brake: Math.max(0, Math.min(1, braking / B.maxBrake)) };
 }
@@ -62,7 +68,8 @@ export function limitTrafficApproach(bus, gap, leadSpeed, axes, dt = 1 / 60) {
   const B = CFG.bus;
   // Leave time to respond if the vehicle ahead also has to stop. For a
   // crossing or a vehicle entering our lane, the conflict is stationary.
-  const speed = Math.max(0, leadSpeed ?? 0);
+  // A queued NPC can retain a tiny positive speed under its own controller.
+  const speed = leadSpeed > 0.15 ? leadSpeed : 0;
   const clearance = gap - 4 - 1.5 * Math.min(speed, bus.v);
   limitApproach(bus, clearance, speed, axes, dt, gap - 2);
   const stoppingDistance = 1 + bus.v * B.throttleTau +

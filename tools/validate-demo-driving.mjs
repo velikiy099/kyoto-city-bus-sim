@@ -25,6 +25,11 @@ assert.equal(gap(car(0, 40, 0, 0, 8)), null, "A vehicle on an overpass leaves th
 const approaching = gap(car(-13, 48, Math.PI / 2, 4));
 assert.ok(approaching !== null && approaching >= 10 && approaching < 25,
   "Brake for cross traffic before its nose enters the lane");
+const earlyCrossing = gap(car(-25, 65, Math.PI / 2, 4));
+assert.ok(earlyCrossing > 30 && earlyCrossing < 42,
+  "Give the moving bus service braking distance for a car entering from the side in five seconds");
+assert.equal(gap(car(-25, 28, Math.PI / 2, 4)), null,
+  "A distant crossing behind the normally braking bus should not trigger an early warning");
 assert.equal(gap(car(6, 48, Math.PI / 2, 5)), null, "Release the brake after cross traffic clears");
 assert.equal(gap(car(-3.4, 45, Math.PI, 8)), null, "An oncoming vehicle in its own lane can pass");
 assert.equal(gap(car(0, 10, 0, 14)), null, "A following car must not make the bus brake ahead of it");
