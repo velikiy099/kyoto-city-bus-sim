@@ -1862,7 +1862,15 @@ function buildTrafficGraph() {
     });
     return isStart ? out : out.reverse();
   };
-  const sourceRoads = (osmSource.roads ?? []).filter(graphRoadAllowed);
+  const busOnlyWays = new Set(PATCHES_ROADS.BUS_ONLY_WAY_IDS ?? []);
+  const bayNodes = nodes.filter((node) => node.surfaceId === "osm-terminus-bay");
+  const bayPoints = bayNodes.map(({ x, z }) => [x, z]);
+  const mergedNodes = new Map((PATCHES_ROADS.GRAPH_NODE_MERGES ?? []).map(({ from, into }) => [from, into]));
+  const sourceRoads = (osmSource.roads ?? [])
+    .filter((road) => graphRoadAllowed(road) || busOnlyWays.has(road.id))
+    .map((road) => road.nodeIds?.some((id) => mergedNodes.has(id))
+      ? { ...road, nodeIds: road.nodeIds.map((id) => mergedNodes.get(id) ?? id) }
+      : road);
   const nodesByKey = new Map();
   let edges = [];
   const nodeUse = new Map();
@@ -1898,16 +1906,31 @@ function buildTrafficGraph() {
     if (totalLanes > entry.maxLanes) entry.maxLanes = totalLanes;
   };
   const splitSegments = [];
+  const laneChangeNodes = new Set();
   for (const road of sourceRoads) {
     const tags = road.tags ?? {};
     const sourcePoints = road.points.map(([x, z]) => [Number(x), Number(z)]);
-    const nodeIds = road.nodeIds ?? [];
+    const nodeIds = road.nodeIds ? [...road.nodeIds] : Array(sourcePoints.length).fill(null);
+    // Distances are measured along the OSM way from its first vertex.
+    for (const offset of PATCHES_ROADS.LANE_CHANGE_OFFSETS_M?.[road.id] ?? []) {
+      const distances = graphCum(sourcePoints);
+      if (offset <= 0 || offset >= distances.at(-1)) continue;
+      let index = distances.findIndex((s) => Math.abs(s - offset) < 0.1);
+      if (index < 0) {
+        index = distances.findIndex((s) => s > offset);
+        sourcePoints.splice(index, 0, graphPointAt(sourcePoints, distances, offset));
+        nodeIds.splice(index, 0, null);
+      }
+      laneChangeNodes.add(nodeIds[index] == null
+        ? `point:${graphPointKey(sourcePoints[index])}` : `osm:${nodeIds[index]}`);
+    }
     const splitIndices = [0];
     for (let index = 1; index < sourcePoints.length - 1; index++) {
       const nodeId = nodeIds[index];
       const sharedNode = nodeId != null && (nodeUse.get(String(nodeId)) ?? 0) > 1;
       const sharedPoint = (pointUse.get(graphPointKey(sourcePoints[index])) ?? 0) > 1;
-      if (sharedNode || sharedPoint) splitIndices.push(index);
+      const nodeKey = nodeId == null ? `point:${graphPointKey(sourcePoints[index])}` : `osm:${nodeId}`;
+      if (sharedNode || sharedPoint || laneChangeNodes.has(nodeKey)) splitIndices.push(index);
     }
     splitIndices.push(sourcePoints.length - 1);
     const directions = tags.oneway === "-1" ? [-1] : ["yes", "1", "true"].includes(String(tags.oneway)) ? [1] : [1, -1];
@@ -1922,6 +1945,7 @@ function buildTrafficGraph() {
         : graphLaneCounts(tags, 1, road.id, midPt) + graphLaneCounts(tags, -1, road.id, midPt);
       const startNodeId = nodeIds[start] ?? null;
       const endNodeId = nodeIds[end] ?? null;
+      if (startNodeId != null && startNodeId === endNodeId && end === start + 1) continue;
       const fromKey = startNodeId != null
         ? `osm:${startNodeId}`
         : `point:${graphPointKey(segmentPoints[0])}`;
@@ -1973,6 +1997,11 @@ function buildTrafficGraph() {
     });
   }
   const nodeTrimAmount = (nodeKey, point) => {
+    // 上鳥羽塔ノ森では伏見向日線東行きから旧道へ左折する旋回スペースを確保する。
+    const override = PATCHES_INTERSECTIONS.GRAPH_NODE_TRIM_METERS?.[nodeKey];
+    if (Number.isFinite(override)) return override;
+    // Reserve 20 m of road for the straight and parallel-lane Béziers.
+    if (laneChangeNodes.has(nodeKey)) return 10;
     const info = nodeTopology.get(nodeKey);
     if (!info) return 0;
     if (info.dirs.length >= 3) {
@@ -2064,7 +2093,16 @@ function buildTrafficGraph() {
   };
   for (const seg of splitSegments) {
     const { road, tags, segmentIndex, segmentPoints, startNodeId, endNodeId, fromKey, toKey, directions } = seg;
-    const clipped = clipSegmentToPlateau(segmentPoints);
+    // The terminal bus bay has its own generated driving surface. Snapping its
+    // two OSM service ways to the nearest public carriageway collapses the loop.
+    let bayLane = null;
+    if (busOnlyWays.has(road.id)) {
+      const start = nearestPointIndex(bayPoints, segmentPoints[0]);
+      const end = nearestPointIndex(bayPoints, segmentPoints.at(-1));
+      if (start.distance > SNAP_LIMIT || end.distance > SNAP_LIMIT || start.index >= end.index) continue;
+      bayLane = bayNodes.slice(start.index, end.index + 1).map(({ x, y, z }) => [x, y, z]);
+    }
+    const clipped = bayLane ? { points: segmentPoints } : clipSegmentToPlateau(segmentPoints);
     if (!clipped) continue;
     const effPoints = clipped.points;
     const effFromKey = clipped.clippedStart ? `point:${graphPointKey(effPoints[0])}` : fromKey;
@@ -2087,7 +2125,7 @@ function buildTrafficGraph() {
       for (let lane = 0; lane < laneCount; lane++) {
         let laneResult;
         try {
-          laneResult = graphLanePoints(oriented, graphLaneOffset(tags, direction, lane, laneCount), {
+          laneResult = bayLane ? { samples: bayLane, aligned: true } : graphLanePoints(oriented, graphLaneOffset(tags, direction, lane, laneCount), {
             highway: tags.highway,
             oneway: directions.length === 1,
             lane,
@@ -2121,6 +2159,7 @@ function buildTrafficGraph() {
         const edge = {
           id,
           wayId: road.id,
+          ...(busOnlyWays.has(road.id) ? { busOnly: true } : {}),
           name: tags.name ?? "",
           highway: tags.highway,
           direction,
@@ -2503,7 +2542,7 @@ function buildTrafficGraph() {
     }
   }
   for (const edge of edges) delete edge.turnTokens;
-  return { version: 4, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  return { version: 5, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
 }
 
 function buildRoadOverlays(graph, bridgeRanges = []) {

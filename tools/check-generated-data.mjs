@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
-const REQUIRED_TRAFFIC_GRAPH_VERSION = 4;
+const REQUIRED_TRAFFIC_GRAPH_VERSION = 5;
 const ctx = loadPipelineContext(routeIdFromArgv());
 const requiredFiles = [
   ctx.paths.routeFile,

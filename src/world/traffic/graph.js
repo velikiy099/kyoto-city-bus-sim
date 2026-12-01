@@ -54,7 +54,7 @@ export function createGraphRuntime(trafficGraph) {
   // Greatest fixed point of edges that always have a valid non-U-turn route into
   // another edge in the same set.  Spawning and routing inside this directed core
   // prevents agents from entering visible graph boundaries or U-turn-only stubs.
-  const continuingEdgeIds = new Set(edgeById.keys());
+  const continuingEdgeIds = new Set((graph.edges ?? []).filter((edge) => !edge.busOnly).map((edge) => edge.id));
   let removedContinuingEdge = true;
   while (removedContinuingEdge) {
     removedContinuingEdge = false;

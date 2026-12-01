@@ -82,7 +82,7 @@ assert(mainTrafficPaths.some((item) => item.laterals?.some((lateral) => Math.abs
 assert(network.trafficPaths?.some((item) => item.role === "merge"), "Connecting-road traffic paths were not compiled");
 assert(network.trafficGraph?.edges?.length > 500, "Unified OSM traffic graph was not compiled");
 assert(network.trafficGraph?.connectors?.length > 100, "Traffic graph junction connectors are missing");
-assert(network.trafficGraph.version >= 4, "Traffic graph predates current lane, connector, and stop-routing semantics");
+assert(network.trafficGraph.version >= 5, "Traffic graph predates bus terminal and lane-change connections");
 assert(network.trafficGraph.branchMeters === 250, "Traffic graph branch extent is not 250m");
 const graphEdgeById = new Map(network.trafficGraph.edges.map((edge) => [edge.id, edge]));
 const normalizeAngle = (angle) => {
@@ -684,6 +684,85 @@ if (isKyoto18) {
     compiledBusRoutes.missingScheduledStops.length === 0,
     `Timetabled intermediate stops failed to resolve: ${compiledBusRoutes.missingScheduledStops.map((s) => `${s.serviceId}:${s.stopName}`).join(", ")}`,
   );
+  const servicesById = new Map(compiledBusRoutes.services.map((s) => [s.id, s]));
+  for (const def of busRouteDefs.SERVICES) {
+    const service = servicesById.get(def.id);
+    const cursor = new RouteCursor(busRuntime, service.edgeSlots[0].path, 0, service.exitSequence, 0, true);
+    // Follow the same strict plan as a spawned NPC, including its exit from service.
+    const driven = [];
+    for (let i = 0; i < 2 * service.exitSequence.length; i++) {
+      if (cursor.current.edge) driven.push(cursor.current.id);
+      const remaining = cursor.remainingOnCurrent();
+      cursor.ensureHorizon(remaining + 1);
+      if (cursor.advance(remaining).ended) break;
+    }
+    assert(driven.join() === service.exitSequence.join(), `${def.id}: NPC cannot follow its complete route`);
+    const expected = def.stopNames ?? Object.entries(def.stopOffsetsMin ?? {})
+      .sort((a, b) => a[1] - b[1]).map(([name]) => name);
+    if (expected.length) {
+      assert(service.stops.map((s) => s.name).join() === expected.join(), `${def.id}: incorrect stop order`);
+    }
+    for (const stop of service.stops) {
+      const edge = busRuntime.edgeById.get(stop.edgeId);
+      assert(edge.lane === edge.laneCount - 1, `${def.id}: ${stop.name} is served from an inner lane`);
+    }
+    for (const platform of busRouteDefs.STOPS.filter((stop) => stop.services?.includes(def.id))) {
+      assert(service.stops.some((stop) => stop.name === platform.name), `${def.id}: missed ${platform.name}`);
+    }
+  }
+
+  // Compare the compiled street sequence with the Kyoto City Bus routes within this map.
+  const checkStreets = (ids, streets) => {
+    for (const id of ids) {
+      const service = servicesById.get(id);
+      assert(service, `Missing bus service: ${id}`);
+      const names = service.exitSequence.map((edgeId) => busRuntime.edgeById.get(edgeId).name).filter(Boolean);
+      const streetsDriven = names.filter((name, i) => name !== names[i - 1]);
+      assert(streetsDriven.join() === streets.join(), `${id}: unexpected streets ${streetsDriven.join(" → ")}`);
+    }
+  };
+  const omiya = ["千本通", "後院通", "大宮通"];
+  const northSenbon = ["十条通り", "新千本通", "九条通り", "大宮通", "後院通", "千本通", "御池通"];
+  checkStreets(["18-south"], ["御池通", ...omiya, "九条通り", "新千本通", "十条通り", "千本通", "伏見向日線"]);
+  checkStreets(["18-north-tonomori"], ["伏見向日線"]);
+  checkStreets(["18-north"], ["千本通", "中山稲荷線", "新千本通", ...northSenbon]);
+  checkStreets(["toku18-south"], ["御池通", ...omiya, "九条通り", "新千本通", "十条通り", "千本通", "久世橋通"]);
+  checkStreets(["toku18-north"], ["久世橋通", "新千本通", ...northSenbon]);
+  checkStreets(["6-south", "206-south"], [...omiya, "七条通"]);
+  checkStreets(["6-north", "206-north"], ["七条通", ...omiya.slice().reverse()]);
+  checkStreets(["71-south", "207-south"], ["四条通", "大宮通", "九条通り"]);
+  checkStreets(["71-north", "207-north"], ["九条通り", "大宮通", "四条通"]);
+  checkStreets(["46-south", "201-south"], ["千本通", "後院通", "四条通"]);
+  checkStreets(["46-north", "201-north"], ["四条通", "後院通", "千本通"]);
+  checkStreets(["19-kujo-south"], ["九条通り", "京阪国道"]);
+  checkStreets(["19-kujo-north"], ["京阪国道", "九条通り"]);
+  checkStreets(["19-south"], ["十条通り", "千本通", "南インター竹田線", "京阪国道"]);
+  checkStreets(["19-north"], ["京阪国道", "千本通", "中山稲荷線", "新千本通", "十条通り"]);
+  // The westbound approach to the Kyoto-Minami interchange has no street name in the graph.
+  for (const [id, ways] of [
+    ["19-south", [621847405, 621847403, 116803129, 957148640, 276748895]],
+    ["19-north", [276748895, 957148638, 957148643, 621847402]],
+  ]) {
+    const edges = servicesById.get(id).edgeSlots.map((slot) => Number(slot.edge.wayId));
+    let previousIndex = -1;
+    for (const way of ways) {
+      previousIndex = edges.indexOf(way, previousIndex + 1);
+      assert(previousIndex >= 0, `${id}: missed interchange approach ${way}`);
+    }
+  }
+  checkStreets(["202-west", "202-east", "208-west", "208-east"], ["九条通り"]);
+  checkStreets(["208-shichijo-east", "208-shichijo-west"], ["七条通"]);
+
+  // Sample the full southbound NPC path against the independently built player path.
+  for (const seg of servicesById.get("18-south").segments) {
+    const points = seg.path.points;
+    for (const [x, , z] of [points[0], points[Math.floor(points.length / 2)], points.at(-1)]) {
+      assert(routeProjection(x, z).distance < 16, `18-south leaves the player route on ${seg.id}`);
+    }
+  }
+  checkStreets(["42-north"], ["京阪国道", "九条通り", "大宮通", "東寺道"]);
+  checkStreets(["42-south"], ["東寺道", "大宮通", "九条通り", "京阪国道"]);
+  checkStreets(["42-jujo-east", "42-jujo-west"], ["十条通り"]);
 }
 
 console.log(JSON.stringify({
