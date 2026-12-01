@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CFG } from "../src/config.js";
 import { RoutePath } from "../src/route/path.js";
 import { demoTrafficGap } from "../src/world/traffic/demoClearance.js";
 
@@ -32,6 +33,25 @@ assert.equal(gap(car(-25, 28, Math.PI / 2, 4)), null,
   "A distant crossing behind the normally braking bus should not trigger an early warning");
 assert.equal(gap(car(6, 48, Math.PI / 2, 5)), null, "Release the brake after cross traffic clears");
 assert.equal(gap(car(-3.4, 45, Math.PI, 8)), null, "An oncoming vehicle in its own lane can pass");
+// At Koeda-bashi an oncoming car slows for a left turn out of its lane.
+// Its rear swings towards the bus as the driver gains steering lock.
+function oncomingLeftTurn(separation) {
+  const vehicle = car(separation, 82, Math.PI, 10);
+  const spec = CFG.traffic.physics.car;
+  Object.assign(vehicle, { wheelbase: spec.wheelbase, maxSteerRad: spec.maxSteerDeg * Math.PI / 180,
+    steerSpeedFactor: spec.steerSpeedFactor });
+  vehicle.cursor.poseAt = distance => {
+    const radius = 3.5, approach = 24;
+    const angle = Math.min(Math.PI / 2, Math.max(0, distance - approach) / radius);
+    const afterTurn = Math.max(0, distance - approach - radius * Math.PI / 2);
+    return { x: separation + radius * (1 - Math.cos(angle)) + afterTurn, y: 0,
+      z: 82 - Math.min(distance, approach) - radius * Math.sin(angle), heading: Math.PI - angle };
+  };
+  return demoTrafficGap([vehicle], path, () => 0, 20, 0, 80, { ...bus, v: 8.7 });
+}
+const turnGap = oncomingLeftTurn(2.6);
+assert.ok(turnGap > 25 && turnGap < 35, "Allow service braking before the oncoming car starts steering");
+assert.equal(oncomingLeftTurn(3.8), null, "A car turning out of a wider lane leaves the bus room to pass");
 const truck = { ...car(3.4, 62, Math.PI + 0.045, 5), width: 2.15, length: 6.6 };
 const passingGap = accel => demoTrafficGap([truck], path, () => 0, 20, 0, 80, { ...bus, v: 10, accel });
 assert.equal(passingGap(-1), null, "The bus clears a narrowing before the oncoming truck arrives");

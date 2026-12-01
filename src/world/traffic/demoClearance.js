@@ -2,7 +2,7 @@ import { CFG } from "../../config.js";
 import { BusPhysics } from "../../bus/busPhysics.js";
 import { autoSteerTargetS, autoSteeringAngle } from "../../bus/autoSteering.js";
 import { orientedBoxesOverlap } from "./dynamics.js";
-import { advanceNpcHeading, npcYawRate } from "./npcDriver.js";
+import { advanceNpcHeading, npcYawRate, wrapAngle } from "./npcDriver.js";
 import { narrowBendPriority } from "./narrowBends.js";
 
 const nearHorizon = 4;
@@ -126,16 +126,32 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     const yawStep = a.wheelbase ? npcYawRate(a, forecastSpeed) * step : Math.PI;
     const start = a.cursor.pose();
     if (!start) continue;
+    let previousHeading = start.heading;
+    let previousDistance = 0;
     const passingFromBehind = approachingFromBehind && !followingInLane && !blockedAt;
     const gapBeforeForecast = best, speedBeforeForecast = leadSpeed;
     for (let t = step; t <= horizon; t += step) {
-      const pose = a.cursor.poseAt(Math.min(forecastDistance, forecastSpeed * t));
+      const distance = Math.min(forecastDistance, forecastSpeed * t);
+      const pose = a.cursor.poseAt(distance);
       if (!pose) break;
       const blend = Math.exp(-8 * t);
       other.x = pose.x + (position.x - start.x) * blend;
       other.z = pose.z + (position.z - start.z) * blend;
       other.y = pose.y + (position.y - start.y) + a.height / 2;
-      other.heading = advanceNpcHeading(other.heading, pose.heading, yawStep);
+      let yaw = yawStep;
+      if (passingOpposite && a.wheelbase) {
+        // A driver slows down for a sharp bend. At that lower speed the rear
+        // corner swings farther per metre, even on a turn away from the bus.
+        const ds = distance - previousDistance;
+        const turn = Math.abs(wrapAngle(pose.heading - previousHeading));
+        if (ds > 0 && turn > 0.001) {
+          const cornerSpeed = Math.max(2.2, Math.sqrt(CFG.traffic.driver.maxLatAccel * ds / turn));
+          if (cornerSpeed < forecastSpeed) yaw = npcYawRate(a, cornerSpeed) * ds / cornerSpeed;
+        }
+      }
+      other.heading = advanceNpcHeading(other.heading, pose.heading, yaw);
+      previousHeading = pose.heading;
+      previousDistance = distance;
       if (passingFromBehind && orientedBoxesOverlap(stoppedBus, other)) {
         const along = (other.x - stoppedBus.x) * Math.sin(heading) + (other.z - stoppedBus.z) * Math.cos(heading);
         if (along < 0) {
