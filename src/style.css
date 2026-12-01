@@ -333,6 +333,30 @@ body {
 .screen button:hover {
   background: #249660;
 }
+.screen button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.title-load-status {
+  margin-top: 12px;
+  color: #d8e3ef;
+}
+.screen #game-over-question {
+  margin: 16px 0 0;
+  line-height: 1.7;
+}
+.game-over-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 12px;
+}
+.game-over-actions #quit-btn {
+  background: #294359;
+}
+.game-over-actions #quit-btn:hover {
+  background: #38566e;
+}
 .screen .src {
   margin-top: 14px;
   font-size: 11px;

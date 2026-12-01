@@ -29,15 +29,19 @@ if (typeof window !== "undefined") {
 }
 
 /** 駐機中のバス(前方=+z)。走行させないので update() は呼ばない */
-function makeParkedBus() {
+function makeParkedBus(collisions) {
   const holder = new THREE.Group();
+  holder.name = "parked-bus";
   const fill = () => {
     const node = busLib.clone(true);
     node.position.set(0, 0, -1.765); // bus.glb は原点=後軸中心(Z=-3.48..+7.01, 中点+1.765)なので車体中心を holder 原点へ
     holder.add(node);
   };
   if (busLib) fill();
-  else pendingBus.push(fill);
+  else pendingBus.push(() => {
+    fill();
+    collisions?.addStaticObject(holder);
+  });
   return holder;
 }
 
@@ -99,7 +103,7 @@ function addInstancedTemplate(parent, templateRoot, transforms) {
  * 寺院ランドマーク(境内・五重塔・金堂・三門)。
  * 地域共通ワールド座標と境界定義から配置し、経路コリドー外では生成しない。
  */
-function buildToji(scene, path, defs) {
+function buildToji(scene, path, defs, collisions) {
   const pos = defs?.TOJI_POS;
   const refs = defs?.TOJI_REFS;
   if (!pos || !refs?.bounds) return [];
@@ -122,6 +126,7 @@ function buildToji(scene, path, defs) {
 
   // 境内(砂利色)
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0xcabfa5));
+  ground.userData.driveSurface = true;
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = 0.08;
   g.add(ground);
@@ -201,6 +206,7 @@ function buildToji(scene, path, defs) {
     addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallBay"), bayTransforms);
     addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallBayButtress"), buttressTransforms);
     addInstancedTemplate(g, wallsLib.getObjectByName("TojiWallEnd"), endTransforms);
+    collisions?.addStaticObject(g);
   });
 
   scene.add(g);
@@ -306,7 +312,7 @@ export function resolveTerminusStopOverride(path, stop, defs) {
   return null;
 }
 
-function buildTerminusLot(scene, path, lotDef) {
+function buildTerminusLot(scene, path, lotDef, collisions) {
   const lot = terminusLotAnchor(lotDef);
   if (!lot) return null;
   if (!isNearRouteCorridor(path, lot.x, lot.z, lotDef.corridorRadiusM ?? 250)) return null;
@@ -318,39 +324,36 @@ function buildTerminusLot(scene, path, lotDef) {
     new THREE.PlaneGeometry(lotW, lotD),
     mat(0x55585a),
   );
+  pavement.userData.driveSurface = true;
   pavement.rotation.x = -Math.PI / 2;
   pavement.position.y = 0.035;
   g.add(pavement);
 
-  // 南東の角にバス駐車区画を2つ(いずれも北向き=バスの前面が-Z)。
+  // 転回軌跡の内側に北向きの駐車区画を配置する。入口側は車体の振り出しに使う。
   const BAY_W = 3.6;
   const BAY_L = 11.5;
-  const MARGIN = 1;
-  const bayRightX = lotW / 2 - MARGIN;
-  const bayMidX = bayRightX - BAY_W;
-  const bayLeftX = bayMidX - BAY_W;
-  const bayFrontZ = lotD / 2 - MARGIN - BAY_L;
-  const bayBackZ = lotD / 2 - MARGIN;
-  const bay2X = (bayMidX + bayRightX) / 2;
-  const bayZ = (bayFrontZ + bayBackZ) / 2;
+  const bayX = -1.5;
+  const bayZ = -lotD / 2 + 2.4 + BAY_L / 2;
 
   const lineMat = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
-  for (const x of [bayLeftX, bayMidX, bayRightX]) {
+  for (const x of [bayX - BAY_W / 2, bayX + BAY_W / 2]) {
     const line = new THREE.Mesh(new THREE.PlaneGeometry(0.15, BAY_L), lineMat);
+    line.userData.driveSurface = true;
     line.rotation.x = -Math.PI / 2;
     line.position.set(x, 0.048, bayZ);
     g.add(line);
   }
   const backLine = new THREE.Mesh(
-    new THREE.PlaneGeometry(bayRightX - bayLeftX, 0.15),
+    new THREE.PlaneGeometry(BAY_W, 0.15),
     lineMat,
   );
+  backLine.userData.driveSurface = true;
   backLine.rotation.x = -Math.PI / 2;
-  backLine.position.set((bayLeftX + bayRightX) / 2, 0.048, bayBackZ);
+  backLine.position.set(bayX, 0.048, bayZ + BAY_L / 2);
   g.add(backLine);
 
-  const bus = makeParkedBus();
-  bus.position.set(bay2X, 0, bayZ);
+  const bus = makeParkedBus(collisions);
+  bus.position.set(bayX, 0, bayZ);
   bus.rotation.y = Math.PI;
   g.add(bus);
 
@@ -362,12 +365,15 @@ function buildTerminusLot(scene, path, lotDef) {
   shed.position.set(-lotW / 2 + 1.6, 1.25, lotD / 2 - 2.4);
   g.add(shed);
 
-  // 敷地境界のフェンス(南・東・西の3辺)
+  // 東側の入口と西側の開口には、操舵中に車体が振り出す余地を確保する。
   const fenceMat = mat(0xb4b8b4);
+  const entrySetback = 3.5;
+  const westFront = 3.0, westBack = 7.0;
   for (const [w, d, x, z] of [
     [lotW, 0.3, 0, lotD / 2],
-    [0.3, lotD, lotW / 2, 0],
-    [0.3, lotD, -lotW / 2, 0],
+    [0.3, lotD - entrySetback, lotW / 2, entrySetback / 2],
+    [0.3, westFront, -lotW / 2, -(lotD - westFront) / 2],
+    [0.3, westBack, -lotW / 2, (lotD - westBack) / 2],
   ]) {
     const fence = new THREE.Mesh(new THREE.BoxGeometry(w, 1.4, d), fenceMat);
     fence.position.set(x, 0.7, z);
@@ -381,7 +387,7 @@ function buildTerminusLot(scene, path, lotDef) {
 /**
  * バス操車場(事務所・駐車区画・駐機バス・フェンス)を構築する。
  */
-function buildMibuDepot(scene, path, def) {
+function buildMibuDepot(scene, path, def, collisions) {
   if (!def?.worldPos) return null;
   const { x, z, ry = 0 } = def.worldPos;
   if (!isNearRouteCorridor(path, x, z, def.corridorRadiusM ?? 350)) return null;
@@ -396,6 +402,7 @@ function buildMibuDepot(scene, path, def) {
     new THREE.PlaneGeometry(lotW, lotD),
     mat(0x55585a),
   );
+  pavement.userData.driveSurface = true;
   pavement.rotation.x = -Math.PI / 2;
   pavement.position.y = 0.035;
   g.add(pavement);
@@ -458,11 +465,13 @@ function buildMibuDepot(scene, path, def) {
     grp.rotation.y = bry;
     for (const side of [-1, 1]) {
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 11.5), lineMat);
+      stripe.userData.driveSurface = true;
       stripe.rotation.x = -Math.PI / 2;
       stripe.position.set(side * 1.9, 0.045, 0);
       grp.add(stripe);
     }
     const backLine = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.14), lineMat);
+    backLine.userData.driveSurface = true;
     backLine.rotation.x = -Math.PI / 2;
     backLine.position.set(0, 0.045, -5.75);
     grp.add(backLine);
@@ -474,7 +483,7 @@ function buildMibuDepot(scene, path, def) {
     const bx = seXs[i];
     addBayGroup(bx, 12.25, Math.PI);
     if (i >= 1) {
-      const bus = makeParkedBus();
+      const bus = makeParkedBus(collisions);
       bus.position.set(bx, 0, 12.25);
       bus.rotation.y = Math.PI;
       g.add(bus);
@@ -484,6 +493,7 @@ function buildMibuDepot(scene, path, def) {
   const yellowMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
   for (let k = 0; k < 5; k++) {
     const bar = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 0.25), yellowMat);
+    bar.userData.driveSurface = true;
     bar.rotation.x = -Math.PI / 2;
     bar.rotation.z = Math.PI / 6;
     bar.position.set(15.5, 0.044, 11.0 + k * 1.45);
@@ -492,7 +502,7 @@ function buildMibuDepot(scene, path, def) {
 
   for (const bx of [-3.8, -7.6, -11.4]) {
     addBayGroup(bx, -12.25, 0);
-    const bus = makeParkedBus();
+    const bus = makeParkedBus(collisions);
     bus.position.set(bx, 0, -12.25);
     bus.rotation.y = 0;
     g.add(bus);
@@ -521,15 +531,15 @@ export function buildLandmarks(scene, path, options = {}) {
   const defs = options?.defs ?? {};
   const exclusions = [];
   if (defs.TOJI_POS && defs.TOJI_REFS) {
-    exclusions.push(...buildToji(scene, path, defs));
+    exclusions.push(...buildToji(scene, path, defs, options.collisions));
   }
   const tower = buildKyotoTower(scene, path, defs.KYOTO_TOWER);
   if (tower) exclusions.push(tower);
   for (const lotDef of defs.TERMINUS_LOTS ?? []) {
-    const lotExcl = buildTerminusLot(scene, path, lotDef);
+    const lotExcl = buildTerminusLot(scene, path, lotDef, options.collisions);
     if (lotExcl) exclusions.push(lotExcl);
   }
-  const depot = buildMibuDepot(scene, path, defs.MIBU_DEPOT);
+  const depot = buildMibuDepot(scene, path, defs.MIBU_DEPOT, options.collisions);
   if (depot) exclusions.push(depot);
   return exclusions;
 }

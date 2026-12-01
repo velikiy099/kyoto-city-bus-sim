@@ -17,7 +17,7 @@ import {
 import { setupDebug, dbg, autoDriveInput, recordFrame } from "./debug.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
-import { showTitle, showResult } from "./ui/screens.js";
+import { showTitle, showResult, showGameOver } from "./ui/screens.js";
 import { buildStops } from "./game/stops.js";
 import { createPassengers } from "./game/passengers.js";
 import { createScoring } from "./game/scoring.js";
@@ -27,6 +27,7 @@ import { buildLandmarks, collectLandmarkAsphaltPolygons, resolveTerminusStopOver
 import { buildNature } from "./world/nature.js";
 import { buildRailways } from "./world/railways.js";
 import { buildTraffic } from "./world/traffic/index.js";
+import { createCollisionWorld } from "./world/collisions.js";
 import { buildWorldScenery } from "./world/declarative/buildWorldScenery.js";
 import { createAsphaltSurfaceIndex } from "./world/declarative/asphaltSurfaceIndex.js";
 import * as sfx from "./audio/sfx.js";
@@ -74,12 +75,25 @@ scene.add(sun);
 
 const baseTerrain = buildContinuousTerrain(path, world.bridges, world.rivers);
 scene.add(baseTerrain);
+const collisions = createCollisionWorld();
 let railwaysView = null;
 let asphaltIndex = createAsphaltSurfaceIndex({
   drivingNetwork: world.drivingNetwork,
   extraPolygons: collectLandmarkAsphaltPolygons(world.surfacePath ?? path, world.definitions?.landmarks),
 });
-void buildWorldScenery(scene, path, world, {
+// Include the asynchronously fetched PLATEAU layers in the same loading batch as
+// the GLB fixtures. A stop saved during play must already have all its obstacles.
+const loader = THREE.DefaultLoadingManager;
+const worldUrl = world.worldManifestUrl;
+loader.itemStart(worldUrl);
+const modelsReady = new Promise((resolve) => {
+  loader.onLoad = () => {
+    loader.onLoad = undefined;
+    resolve();
+  };
+});
+const worldReady = buildWorldScenery(scene, path, world, {
+  collisions,
   buildRailways,
   buildLandmarks,
   buildNature,
@@ -92,7 +106,7 @@ void buildWorldScenery(scene, path, world, {
 }).then((res) => {
   railwaysView = res?.railways ?? null;
   if (res?.asphaltIndex) asphaltIndex = res.asphaltIndex;
-});
+}).finally(() => loader.itemEnd(worldUrl)).then(() => modelsReady);
 
 // ---------------------------------------------------------------- bus / game objects
 const bus = new BusPhysics();
@@ -130,13 +144,16 @@ const state = {
 
 const pax = createPassengers(route.stops.length);
 const stopsView = buildStops(scene, path, route.stops, {
+  collisions,
   elevationAt: world.elevationAt,
   operatorName: semantics.operatorName ?? region.defaultOperatorName,
   resolveStopOverride: (stop) =>
     resolveTerminusStopOverride(path, stop, world.definitions.landmarks),
 });
 const scoring = createScoring(state);
+let redLightCrossings = 0;
 const traffic = buildTraffic(scene, path, {
+  collisions,
   world,
   stops: route.stops,
   trafficPaths: world.trafficPaths,
@@ -146,15 +163,12 @@ const traffic = buildTraffic(scene, path, {
     routeId: route.id,
     departureTimeSec: firstDepartTime,
   },
-  onCollision() {
-    scoring.add(CFG.score.collision, "他車と接触!");
-    (state.collisionLog ??= []).push(Math.round(state.s)); // 発生位置(デバッグ用)
-  },
   onRedLight() {
-    scoring.add(CFG.score.redLight, "信号無視!");
+    redLightCrossings++;
   },
 });
 let completeTimer = null;
+let checkpoint = null;
 const ops = createOps({
   bus,
   route,
@@ -176,6 +190,7 @@ const ops = createOps({
     },
     onFare: () => sfx.coin(),
     onBoard: () => sfx.middleDoorSensorBuzzer(1.5),
+    onStopServed: saveCheckpoint,
     onBuzzer: () => {
       sfx.buzzer();
       announcements.announceStopping();
@@ -240,6 +255,87 @@ function placeBusAtS(s) {
   bus.gear = 1;
   bus.rpm = 600;
   state.s = s;
+}
+
+function saveCheckpoint(stopIndex) {
+  checkpoint = {
+    stopIndex,
+    x: bus.x, z: bus.z, heading: bus.heading,
+    s: state.s, lateral: state.lateral,
+    offRoute: state.offRoute, onAsphalt: state.onAsphalt,
+    clock: state.clock, fareTotal: state.fareTotal,
+    service: ops.captureCheckpoint(),
+    passengers: pax.captureCheckpoint(),
+    scoring: scoring.captureCheckpoint(),
+  };
+}
+
+function stopBus() {
+  bus.v = 0;
+  bus.delta = 0;
+  bus.throttleState = 0;
+  bus.accel = 0;
+  bus.latAccel = 0;
+  bus.throttleLocked = false;
+  bus.reverseArmed = false;
+  bus.reverseHold = 0;
+  bus.brakeWasDown = false;
+  bus.brakeLamp = false;
+  bus.reversing = false;
+  bus.gear = 1;
+  bus.rpm = 600;
+}
+
+function clearDriveControls() {
+  input.clear();
+  pendingDoorToggle = false;
+  acc = 0;
+  state.turnSignal = 0;
+  state.hazard = false;
+  state.blinkTimer = 0;
+  state.blinkOn = false;
+}
+
+function endRunOnCollision() {
+  if (state.phase !== "RUNNING" || state.completed) return;
+  state.phase = "GAME_OVER";
+  (state.collisionLog ??= []).push(Math.round(state.s));
+  stopBus();
+  clearDriveControls();
+  clearHudMessages();
+  announcements.cancel();
+  sfx.stopEngine();
+  sfx.stopServiceSounds();
+  sfx.collisionImpact();
+  showGameOver({
+    stopName: route.stops[checkpoint.stopIndex].name,
+    onContinue: continueFromStop,
+    onQuit: returnToTitle,
+  });
+}
+
+function continueFromStop() {
+  if (state.phase !== "GAME_OVER") return;
+  const saved = checkpoint;
+  stopBus();
+  bus.x = saved.x;
+  bus.z = saved.z;
+  bus.heading = saved.heading;
+  state.s = saved.s;
+  state.lateral = saved.lateral;
+  state.offRoute = saved.offRoute;
+  state.onAsphalt = saved.onAsphalt;
+  state.clock = saved.clock;
+  state.fareTotal = saved.fareTotal;
+  pax.restoreCheckpoint(saved.passengers);
+  scoring.restoreCheckpoint(saved.scoring);
+  ops.restoreCheckpoint(saved.service);
+  traffic.reset();
+  clearDriveControls();
+  camInit = false;
+  hudTimer = 0;
+  last = performance.now();
+  state.phase = "RUNNING";
 }
 
 // ---------------------------------------------------------------- camera
@@ -453,10 +549,23 @@ function tick(dt, ePressed) {
 
   if (!state.onAsphalt && bus.v > 15 / 3.6) bus.v = 15 / 3.6;
 
+  const busCy = busSurfaceElevationAt(busCx, busCz, state.s) + CFG.bus.height / 2;
+  redLightCrossings = 0;
+  const hitVehicle = traffic.update(
+    dt, state.s, [busCx, busCz, busCy], bus.v, bus.heading, state.lateral, state.clock + dt,
+  );
+  stopsView.updateWalkers(dt);
+  railwaysView?.update?.(dt);
+  if (hitVehicle || collisions.intersects({
+    x: busCx, y: busCy, z: busCz, heading: bus.heading,
+    halfWidth: busHalfWidth, halfLength: CFG.bus.length / 2, height: CFG.bus.height,
+  })) {
+    endRunOnCollision();
+    return;
+  }
+
   state.clock += dt;
-  ops.update(dt, ePressed);
-  if (state.completed) return;
-  // 衝突判定・中央線判定は後軸でなく車体中心基準
+  for (let i = 0; i < redLightCrossings; i++) scoring.add(CFG.score.redLight, "信号無視!");
   const hasCenterline = route.hasCenterlineAt(state.s);
   const centerLateral = hasCenterline
     ? route.centerlineLateralAt(busCx, busCz, state.s)
@@ -465,21 +574,7 @@ function tick(dt, ePressed) {
     hasCenterline,
     centerLateral,
   });
-  traffic.update(
-    dt,
-    state.s,
-    [
-      busCx,
-      busCz,
-      busSurfaceElevationAt(busCx, busCz, state.s) + 1.6,
-    ],
-    bus.v,
-    bus.heading,
-    state.lateral,
-    state.clock,
-  );
-  stopsView.updateWalkers(dt);
-  railwaysView?.update?.(dt);
+  ops.update(dt, ePressed);
 }
 
 // ---------------------------------------------------------------- pause overlay
@@ -501,6 +596,7 @@ function setPaused(on) {
 
 function openTitleScreen() {
   showTitle({
+    ready: worldReady,
     route,
     semantics,
     schedule,
@@ -524,6 +620,7 @@ function openTitleScreen() {
       announcements.announceStart();
       state.phase = "RUNNING";
       state.clock = firstDepartTime - 45;
+      saveCheckpoint(0);
     },
   });
 }
@@ -539,26 +636,19 @@ function returnToTitle() {
   state.paused = false;
   state.demoMode = false;
   dbg.autoDrive = false;
+  checkpoint = null;
+  clearDriveControls();
   setPaused(false);
   // 音声を停止
   announcements.cancel();
   sfx.stopEngine();
+  sfx.stopServiceSounds();
   // 既存のタイトル画面以外のスクリーンとHUDメッセージを消す
   document.querySelectorAll(".screen").forEach((el) => el.remove());
   clearHudMessages();
   // バスを始発位置・完全停止状態に戻す
   placeBusAtS(Math.max(0.5, route.stops[0].s - DOOR_OFFSET));
-  bus.throttleState = 0;
-  bus.accel = 0;
-  bus.latAccel = 0;
-  bus.throttleLocked = false;
-  bus.reverseArmed = false;
-  bus.reverseHold = 0;
-  bus.brakeWasDown = false;
-  bus.brakeLamp = false;
-  bus.reversing = false;
-  bus.gear = 1;
-  bus.rpm = 600;
+  stopBus();
   camInit = false;
   // 乗客・スコア・停留所・NPC交通・時計を全て初期化
   pax.reset();
@@ -572,14 +662,9 @@ function returnToTitle() {
   state.nextStopIndex = 0;
   state.doorState = "CLOSED";
   state.buzzer = false;
-  state.turnSignal = 0;
-  state.hazard = false;
-  state.blinkTimer = 0;
-  state.blinkOn = false;
   state.promptText = null;
   state.waitingDepart = false;
   state.completed = false;
-  pendingDoorToggle = false;
   state.collisionLog = [];
   state.clock = firstDepartTime - 45;
   ops.resetForNewRun();
@@ -663,10 +748,14 @@ function frame(now) {
       let steps = 0;
       const maxSteps = Math.ceil(6 * dbg.timeScale * timeMultiplier);
       while (acc >= STEP && steps < maxSteps) {
+        acc -= STEP;
         tick(STEP, pendingDoorToggle);
         pendingDoorToggle = false;
-        acc -= STEP;
         steps++;
+        if (state.phase !== "RUNNING" || state.completed) {
+          acc = 0;
+          break;
+        }
       }
       if (steps === maxSteps) acc = 0;
     }
@@ -755,7 +844,7 @@ setupDebug({
   scene,
   camera,
   tick: (dt, e) => {
-    if (state.phase === "RUNNING") tick(dt, e);
+    if (state.phase === "RUNNING" && !state.completed && !state.paused) tick(dt, e);
   },
   getState: () => ({
     routeId: route.id,

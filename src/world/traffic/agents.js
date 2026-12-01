@@ -72,7 +72,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   let serial = 0;
   let simulationTime = 0;
   let lastClockSec = null;
-  let collisionCooldown = 0;
   let busRefillAccumulator = 0;
   let initialSeeded = false;
   let lastBusPoint = null;
@@ -146,9 +145,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       inner,
       kind: "bus",
       isRouteBus: true,
-      length: 10.49,
-      width: 2.49,
-      height: 2.99,
+      length: CFG.bus.length,
+      width: CFG.bus.width,
+      height: CFG.bus.height,
       vMax: 10.0,
       physics: "bus",
       wheelbase: busParams?.wheelbase ?? 4.8,
@@ -468,11 +467,11 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   const busPose = (busS, busPos, busV, busHeading, busLat) => ({
     x: busPos[0],
     z: busPos[1],
-    y: busPos[2] ?? elevationAt(busS) + 1.35,
+    y: busPos[2] ?? elevationAt(busS) + CFG.bus.height / 2,
     heading: busHeading,
     halfLength: CFG.bus.length * 0.5,
-    halfWidth: 1.19,
-    height: 3,
+    halfWidth: CFG.bus.width / 2,
+    height: CFG.bus.height,
     speed: busV,
     s: busS,
     lat: busLat,
@@ -483,8 +482,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     z: agent.outer.position.z,
     y: agent.outer.position.y + agent.height / 2,
     heading: agent.outer.rotation.y,
-    halfLength: agent.length * 0.41,
-    halfWidth: agent.width * 0.43,
+    halfLength: agent.length / 2,
+    halfWidth: agent.width / 2,
     height: agent.height,
   });
 
@@ -713,7 +712,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     junctionBusy.clear();
     spawnedTripIds.clear();
     lastClockSec = null;
-    collisionCooldown = 0;
     busRefillAccumulator = 0;
     initialSeeded = false;
     lastBusPoint = null;
@@ -833,7 +831,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
               { pt: [bus.x + fwd[0] * (4.8 + bus.speed * 2.0), bus.z + fwd[1] * (4.8 + bus.speed * 2.0)], predictive: true },
             );
           }
-          const oppClearance = 1.19 + agent.width * 0.5 + 0.35;
+          const oppClearance = bus.halfWidth + agent.width * 0.5 + 0.35;
           for (const { pt: [bx, bz], predictive } of busPts) {
             const busProj = agent.cursor.projectPoint(bx, bz, 55);
             if (!busProj) continue;
@@ -1319,10 +1317,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         }
         if (!hasHorizon) blockedTails++;
 
-        if (collisionCooldown <= 0 && orientedBoxesOverlap(agentPose(agent), bus)) {
-          collisionCooldown = 4;
-          events.onCollision?.();
-        }
       }
       stats.blockedTails = blockedTails;
       stats.active = countActive();
@@ -1334,7 +1328,10 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         (count, agent) => count + (agent.active && agent.outer.visible ? 1 : 0),
         0,
       );
-      collisionCooldown = Math.max(0, collisionCooldown - dt);
+      // Check every active vehicle after its final pose, including stopped and
+      // repositioned vehicles whose update above ended early.
+      return agents.some((agent) =>
+        agent.active && orientedBoxesOverlap(agentPose(agent), bus));
     },
 
     /**

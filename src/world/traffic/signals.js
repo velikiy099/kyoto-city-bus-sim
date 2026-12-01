@@ -271,6 +271,8 @@ export function buildSignals(group, path, options = {}) {
     });
   }
 
+  options.collisions?.addStaticObject(group);
+
   const nodeSignalMap = new Map();
   const attachNodes = (runtime) => {
     nodeSignalMap.clear();
@@ -318,7 +320,7 @@ export function buildSignals(group, path, options = {}) {
     return state !== "green";
   };
 
-  let lastBusS = 0;
+  let lastBusS = null;
   const update = (dt, busS = 0, busV = 0, onRedLight) => {
     for (const sig of signals) {
       sig.phase = (sig.phase + dt) % CYCLE;
@@ -333,7 +335,7 @@ export function buildSignals(group, path, options = {}) {
         for (const head of sig.crossHeads) paintHead(head, crossState);
       }
       const lineS = sig.stopLineS ?? signalStopLineS(sig.s);
-      if (state === "red" && lastBusS < lineS && busS >= lineS && busV > 1.5) {
+      if (state === "red" && lastBusS != null && lastBusS < lineS && busS >= lineS && busV > 1.5) {
         onRedLight?.();
       }
     }
@@ -364,6 +366,7 @@ export function buildSignals(group, path, options = {}) {
     signals,
     paintHead,
     update,
+    reset() { lastBusS = null; },
     isNpcStopPhase: (nodeId, simulationTime) => isNpcStopPhase(nodeId, simulationTime, timing),
     attachNodes,
     shouldNpcStop,

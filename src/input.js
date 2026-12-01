@@ -36,6 +36,11 @@ export const input = {
   endFrame() {
     pressedEdge.clear();
   },
+  clear() {
+    keys.clear();
+    pressedEdge.clear();
+    override = null;
+  },
   /** debug: 入力を上書き(null で解除) */
   setOverride(o) {
     override = o;

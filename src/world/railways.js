@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { terrainHeightAtWorld } from "./declarative/continuousTerrain.js";
 import { makeCar, makeTruck } from "./traffic/vehicleModels.js";
 import { isNearRouteCorridor } from "../route/corridor.js";
+import { CFG } from "../config.js";
 
 const DEFAULT_RAILWAY_DEFS = {
   CONVENTIONAL_UNDERPASS: { trackCountDefault: 6, trackSpacingM: 3.2, approachDefaultM: 52, deckHalfDefaultM: 7.2 },
@@ -57,7 +58,7 @@ const OVERPASS_PARAPET_WIDTH = 0.3;
 const OVERPASS_PARAPET_SEGMENT = 4;
 
 /** 跨線橋の橋面端に、約1m高コンクリート欄干だけを置く。 */
-function addOverpassParapets(scene, path, fromS, toS, deckHalf, elevationAt, gradeAt) {
+function addOverpassParapets(scene, path, fromS, toS, deckHalf, elevationAt, gradeAt, drivePath) {
   const material = mat(0xbfc4c7);
   for (const side of [-1, 1]) {
     for (let s = fromS; s < toS; s += OVERPASS_PARAPET_SEGMENT) {
@@ -67,6 +68,16 @@ function addOverpassParapets(scene, path, fromS, toS, deckHalf, elevationAt, gra
       const [tx, tz] = path.getTangent(midS);
       const nx = -tz;
       const nz = tx;
+      // Leave the entrance/exit open where the through lane merges sideways
+      // onto the deck. Include the body overhang when approaching at an angle.
+      if (drivePath) {
+        const [px, pz] = drivePath.getPoint(midS);
+        const [fx, fz] = drivePath.getTangent(midS);
+        const laneOffset = side * ((px - x) * nx + (pz - z) * nz);
+        const across = side * (fx * nx + fz * nz);
+        const swing = Math.max(across * (CFG.bus.length - CFG.bus.rearOverhang), -across * CFG.bus.rearOverhang);
+        if (laneOffset + swing + CFG.bus.width / 2 + 0.5 > deckHalf) continue;
+      }
       const offset = side * (deckHalf + OVERPASS_PARAPET_WIDTH / 2);
       const parapet = new THREE.Mesh(
         new THREE.BoxGeometry(
@@ -131,7 +142,7 @@ function buildConventionalUnderpass(scene, path, spec, ctx) {
   const aIn = spec.approachIn ?? defs.approachDefaultM;
   const aOut = spec.approachOut ?? defs.approachDefaultM;
   const deckHalf = spec.deckHalf ?? defs.deckHalfDefaultM;
-  addOverpassParapets(scene, path, sFrom - aIn, sTo + aOut, deckHalf, ctx.elevationAt, ctx.gradeAt);
+  addOverpassParapets(scene, path, sFrom - aIn, sTo + aOut, deckHalf, ctx.elevationAt, ctx.gradeAt, ctx.drivePath);
 }
 
 function buildShinkansenViaduct(scene, path, spec, ctx) {
@@ -197,6 +208,7 @@ function buildExpresswayViaduct(scene, path, spec, ctx) {
     mat(0x4a4f55),
   );
   surf.position.y = deckTop;
+  surf.userData.driveSurface = true;
   g.add(surf);
 
   const lanesEachWay = spec.lanesEachWay ?? 3;
@@ -212,6 +224,7 @@ function buildExpresswayViaduct(scene, path, spec, ctx) {
         deckTop + 0.08,
         0,
       );
+      line.userData.driveSurface = true;
       g.add(line);
     }
   }
@@ -333,7 +346,7 @@ function resample2d(points, maxStep = 6) {
   return out;
 }
 
-function addRibbonMesh(scene, rows, material, name) {
+function addRibbonMesh(scene, rows, material, name, driveSurface = false) {
   if (rows.length < 2) return null;
   const positions = [];
   const indices = [];
@@ -348,6 +361,7 @@ function addRibbonMesh(scene, rows, material, name) {
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, material);
   mesh.name = name;
+  mesh.userData.driveSurface = driveSurface;
   scene.add(mesh);
   return mesh;
 }
@@ -382,7 +396,7 @@ function buildOsmExpressway(scene, spec, routePath, halfWidthAt) {
       [f.x - f.nx * (halfWidth - 0.4), f.gy + soffitOffset, f.z - f.nz * (halfWidth - 0.4)],
       [f.x + f.nx * (halfWidth - 0.4), f.gy + soffitOffset, f.z + f.nz * (halfWidth - 0.4)],
     ]);
-    addRibbonMesh(scene, topRows, mat(0x454a50, { side: THREE.DoubleSide }), `osm-expressway:${spec.id}:top`);
+    addRibbonMesh(scene, topRows, mat(0x454a50, { side: THREE.DoubleSide }), `osm-expressway:${spec.id}:top`, true);
     addRibbonMesh(scene, botRows, mat(0xb5b9b6, { side: THREE.DoubleSide }), `osm-expressway:${spec.id}:soffit`);
 
     const concreteMat = mat(0xc2c6c2, { side: THREE.DoubleSide });
@@ -468,6 +482,7 @@ function buildOsmExpressway(scene, spec, routePath, halfWidthAt) {
           ((a.z + b.z) / 2) + a.nz * laneOff,
         );
         dash.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+        dash.userData.driveSurface = true;
         scene.add(dash);
       }
     }
@@ -484,11 +499,12 @@ function buildOsmExpressway(scene, spec, routePath, halfWidthAt) {
     ]),
     mat(0x55595c, { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 }),
     `osm-expressway:${spec.id}`,
+    true,
   );
   return null;
 }
 
-function createExpresswayTraffic(scene, trackPolylines) {
+function createExpresswayTraffic(scene, trackPolylines, collisions, vehicles) {
   const tracks = [];
   for (const pts of trackPolylines) {
     const cum = [0];
@@ -511,6 +527,10 @@ function createExpresswayTraffic(scene, trackPolylines) {
       const mesh = isTruck ? makeTruck(color) : makeCar(color);
       mesh.name = `expressway-npc:${ti}:${k}`;
       scene.add(mesh);
+      const vehicle = vehicles?.find(v => v.kind === (isTruck ? "truck" : "car"));
+      if (vehicle) collisions?.addMovingBox(mesh, {
+        halfLength: vehicle.length / 2, halfWidth: vehicle.width / 2, height: vehicle.height,
+      });
       runners.push({
         track: tr,
         mesh,
@@ -521,7 +541,7 @@ function createExpresswayTraffic(scene, trackPolylines) {
     }
   }
 
-  return (dt) => {
+  const update = (dt) => {
     for (const r of runners) {
       r.s = (r.s + r.speed * dt) % r.track.total;
       const { pts, cum } = r.track;
@@ -541,6 +561,8 @@ function createExpresswayTraffic(scene, trackPolylines) {
       r.mesh.userData.updateWheels?.(r.speed, dt, 0);
     }
   };
+  update(0);
+  return update;
 }
 
 function resampleProfile(points, maxStep = 6) {
@@ -773,6 +795,7 @@ function buildElevatedRailwayViaduct(scene, spec, routePath, halfWidthAt, defaul
 
 export function buildRailways(scene, path, structures = [], osmExpressways = [], options = {}) {
   const world = options?.world ?? {};
+  const firstStatic = scene.children.length;
   const defs = {
     CONVENTIONAL_UNDERPASS: { ...DEFAULT_RAILWAY_DEFS.CONVENTIONAL_UNDERPASS, ...(options?.defs?.CONVENTIONAL_UNDERPASS ?? {}) },
     SHINKANSEN_VIADUCT: { ...DEFAULT_RAILWAY_DEFS.SHINKANSEN_VIADUCT, ...(options?.defs?.SHINKANSEN_VIADUCT ?? {}) },
@@ -781,6 +804,7 @@ export function buildRailways(scene, path, structures = [], osmExpressways = [],
   };
   const ctx = {
     defs,
+    drivePath: options.drivePath,
     elevationAt: world.elevationAt ?? (() => 0),
     gradeAt: world.gradeAt ?? (() => 0),
     halfWidthAt: world.halfWidthAt ?? (() => 4),
@@ -805,6 +829,7 @@ export function buildRailways(scene, path, structures = [], osmExpressways = [],
       elevatedRailCount++;
     }
   }
-  const update = createExpresswayTraffic(scene, elevatedTracks);
+  for (const child of scene.children.slice(firstStatic)) options.collisions?.addStaticObject(child);
+  const update = createExpresswayTraffic(scene, elevatedTracks, options.collisions, world.definitions?.npcVehicles?.VEHICLES);
   return { count: structures.length + osmExpressways.length + elevatedRailCount, update };
 }

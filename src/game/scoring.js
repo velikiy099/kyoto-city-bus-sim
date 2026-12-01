@@ -78,6 +78,28 @@ export function createScoring(state) {
     breakdown,
     resultSummary,
     reset,
+    captureCheckpoint() {
+      return {
+        breakdown: Array.from(breakdown, ([label, entry]) => [label, { ...entry }]),
+        harshBrakeCooldown,
+        harshBrakeHeld,
+        harshTurnCooldown,
+        overspeedActive,
+        centerlineActive,
+      };
+    },
+    restoreCheckpoint(snapshot) {
+      breakdown.clear();
+      for (const [label, entry] of snapshot.breakdown) {
+        breakdown.set(label, { ...entry });
+      }
+      harshBrakeCooldown = snapshot.harshBrakeCooldown;
+      harshBrakeHeld = snapshot.harshBrakeHeld;
+      harshTurnCooldown = snapshot.harshTurnCooldown;
+      overspeedActive = snapshot.overspeedActive;
+      centerlineActive = snapshot.centerlineActive;
+      syncScore();
+    },
     /**
      * 毎ステップの継続判定(走行中のみ呼ぶ)
      * centerline: { hasCenterline: boolean, centerLateral: number }

@@ -38,7 +38,14 @@ export class BusPhysics {
 
   step(dt, { throttle = 0, brake = 0, steer = 0 }) {
     const B = CFG.bus;
-    if (this.throttleLocked) throttle = 0;
+    const brakePedal = brake;
+    if (this.throttleLocked) {
+      // 乗降中は車両を停車させる。閉扉後の後退にはブレーキの押し直しが必要。
+      this.v = 0;
+      this.throttleState = 0;
+      throttle = 0;
+      brake = 0;
+    }
 
     // --- 操舵: 目標舵角へレート制限付き追従 ---
     const target = -steer * this.maxSteer; // 入力 steer: 左=-1 → 舵角正(左旋回)
@@ -98,14 +105,14 @@ export class BusPhysics {
     const [fx, fz] = this.forward;
     this.x += fx * this.v * dt;
     this.z += fz * this.v * dt;
-    this.brakeWasDown = brake > 0.1;
+    this.brakeWasDown = brakePedal > 0.1;
 
     const revActive =
       this.v < -0.05 ||
       (this.reverseArmed && this.reverseHold > 0.35 && brake > 0.1);
     this.reversing = revActive;
     this.brakeLamp =
-      this.v < -0.05 ? throttle > 0.05 : brake > 0.05 && !revActive;
+      this.v < -0.05 ? throttle > 0.05 : brakePedal > 0.05 && !revActive;
 
     // --- エンジン回転数・5速トランスミッション模擬 (PDG-AA273KAN) ---
     const absKmh = Math.abs(this.v) * 3.6;
