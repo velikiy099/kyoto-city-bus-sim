@@ -502,7 +502,10 @@ function autoTrafficLane(stop, stopS, lookaheadS) {
 
   // An occupied turn lane can strand the nose of the bus in an adjacent
   // queue. The normal route also follows the turn all the way to the exit.
-  if (Math.abs(autoLaneGuideLateralAt(nextS)) > 0.5) {
+  const turnLane = autoLaneGuideLateralAt(nextS);
+  // A bus already in the turn lane must complete the turn. Cutting back
+  // across an adjacent queue here can swing its nose into the bridge railing.
+  if (Math.abs(turnLane) > 0.5 && Math.abs(lateral) < Math.abs(lateral - turnLane)) {
     const throughGap = gapAhead(holdDistance + 8, () => 0);
     if (throughGap == null || throughGap > holdDistance) {
       // Rejoining the turn lane mid-corner can swing the bus across the exit.
