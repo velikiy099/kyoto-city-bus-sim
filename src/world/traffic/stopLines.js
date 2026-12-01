@@ -1,0 +1,181 @@
+import { SIGNAL_STOP_LINE_OFFSET } from "./dynamics.js";
+
+// The quad runs across the carriageway from the first to the second corner.
+// Opposing route markings are written in the route's frame, facing backwards.
+function stripeFrame(line) {
+  if (line.quad?.length !== 4) return null;
+  const [a, b, c, d] = line.quad;
+  const dx = ((b[0] - a[0]) + (c[0] - d[0])) / 2;
+  const dz = ((b[2] - a[2]) + (c[2] - d[2])) / 2;
+  const width = Math.hypot(dx, dz);
+  if (width < 0.1) return null;
+  const sign = line.kind === "route-opposing" ? -1 : 1;
+  return {
+    line, x: (a[0] + c[0]) / 2, y: (a[1] + c[1]) / 2, z: (a[2] + c[2]) / 2,
+    tx: sign * dz / width, tz: -sign * dx / width, halfWidth: width / 2,
+  };
+}
+
+function nearestBy(items, coordinate, distanceTo) {
+  let nearest = null;
+  let minimum = Infinity;
+  for (const item of items) {
+    const distance = distanceTo(coordinate, item);
+    if (distance < minimum) {
+      nearest = item;
+      minimum = distance;
+    }
+  }
+  return nearest;
+}
+
+const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+function signalPositions(network, path) {
+  return (network.signals ?? []).map(signal => {
+    const [x, z] = path.getPoint(signal.s);
+    return { s: signal.s, x, z };
+  });
+}
+
+// A divided junction can have several graph nodes, each with its own bar.
+// Keep the route bar across its lanes, including on previously compiled maps.
+export function resolveRoadStopLines(network, path) {
+  const lines = network.overlays?.roads?.stopLines;
+  if (!lines?.length) return lines;
+  const signals = signalPositions(network, path);
+  const stripes = lines.map(stripeFrame).filter(Boolean);
+  const routeStripes = stripes.filter(stripe => stripe.line.kind !== "graph");
+  for (const stripe of routeStripes) {
+    stripe.signal = nearestBy(signals, stripe.line.routeS, (s, signal) => Math.abs(s - signal.s));
+  }
+  const duplicates = new Set();
+  for (const graph of stripes.filter(stripe => stripe.line.kind === "graph")) {
+    const signal = nearestBy(signals, graph, horizontalDistance);
+    for (const route of routeStripes) {
+      if (!signal || route.signal !== signal) continue;
+      const dx = graph.x - route.x, dz = graph.z - route.z;
+      const along = dx * route.tx + dz * route.tz;
+      const across = Math.abs(dx * route.tz - dz * route.tx);
+      if (Math.abs(along) > 34 || Math.abs(graph.y - route.y) > 2
+          || route.tx * graph.tx + route.tz * graph.tz < 0.9) continue;
+      // Require most of the narrower stripe to occupy the same carriageway.
+      if (across > Math.max(route.halfWidth, graph.halfWidth) - 0.2 * Math.min(route.halfWidth, graph.halfWidth)) continue;
+      // The opposite route bar can lie inside a divided intersection. Traffic
+      // approaching from that side must stop at the outer graph bar instead.
+      duplicates.add(route.line.kind === "route-opposing" && along < -8 ? route.line : graph.line);
+    }
+  }
+  return lines.filter(line => !duplicates.has(line));
+}
+
+function crossingDistance(item, stripe) {
+  for (let i = 1; i < item.points.length; i++) {
+    const a = item.points[i - 1], b = item.points[i];
+    const dx = b[0] - a[0], dz = b[2] - a[2];
+    const along = dx * stripe.tx + dz * stripe.tz;
+    const length = item.cumulative[i] - item.cumulative[i - 1];
+    if (along <= 0 || along < 0.7 * length) continue;
+    const fraction = ((stripe.x - a[0]) * stripe.tx + (stripe.z - a[2]) * stripe.tz) / along;
+    if (fraction < 0 || fraction > 1) continue;
+    const x = a[0] + fraction * dx - stripe.x, z = a[2] + fraction * dz - stripe.z;
+    if (Math.abs(x * stripe.tz - z * stripe.tx) > stripe.halfWidth + 0.05) continue;
+    if (Math.abs(a[1] + fraction * (b[1] - a[1]) - stripe.y) > 2) continue;
+    return item.cumulative[i - 1] + fraction * length;
+  }
+  return null;
+}
+
+export function bindTrafficStopLines(runtime, network, path) {
+  const lines = network?.overlays?.roads?.stopLines;
+  const signalNodes = [...runtime.nodeById.values()].filter(node => node.signal && node.point);
+  for (const item of runtime.paths.values()) delete item.signalStops;
+  const approaches = [...runtime.paths.values()].filter(item => item.edge && runtime.nodeById.get(item.edge.to)?.signal);
+  function fallbackStop(item) {
+    return { distance: item.length - SIGNAL_STOP_LINE_OFFSET, node: item.edge.to, heading: runtime.edgeEndHeading.get(item.id) };
+  }
+  if (!lines?.length) {
+    for (const item of approaches) {
+      if (item.length >= SIGNAL_STOP_LINE_OFFSET + 3) item.signalStops = [fallbackStop(item)];
+    }
+    return;
+  }
+  const signals = signalPositions(network, path);
+  const nodeSignals = new Map();
+  for (const node of signalNodes) {
+    const signal = nearestBy(signals, node, (n, s) => Math.hypot(n.point[0] - s.x, n.point[1] - s.z));
+    if (signal && Math.hypot(node.point[0] - signal.x, node.point[1] - signal.z) <= 25) nodeSignals.set(node.id, signal);
+  }
+  const stripes = lines.map(stripeFrame).filter(Boolean);
+  for (const stripe of stripes) {
+    if (stripe.line.kind === "graph") {
+      // Compiled graph bars cross their incoming lanes just before the end.
+      let best = Infinity;
+      for (const item of approaches) {
+        const end = item.points.at(-1);
+        if (Math.hypot(end[0] - stripe.x, end[2] - stripe.z) > stripe.halfWidth + 4) continue;
+        const distance = crossingDistance(item, stripe);
+        if (distance == null) continue;
+        const fromEnd = item.length - distance;
+        if (fromEnd < best) { stripe.node = item.edge.to; best = fromEnd; }
+      }
+    } else {
+      const signal = nearestBy(signals, stripe.line.routeS, (s, signal) => Math.abs(s - signal.s));
+      if (!signal) continue;
+      const node = nearestBy(signalNodes, signal, (s, n) => Math.hypot(s.x - n.point[0], s.z - n.point[1]));
+      if (node && Math.hypot(signal.x - node.point[0], signal.z - node.point[1]) <= 25) stripe.node = node.id;
+    }
+  }
+  for (const item of runtime.paths.values()) {
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (const [x, , z] of item.points) {
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    }
+    for (const stripe of stripes) {
+      const radius = stripe.halfWidth + 0.05;
+      if (!stripe.node || minX > stripe.x + radius || maxX < stripe.x - radius
+          || minZ > stripe.z + radius || maxZ < stripe.z - radius) continue;
+      const distance = crossingDistance(item, stripe);
+      if (distance == null) continue;
+      (item.signalStops ??= []).push({ distance, node: stripe.node, heading: Math.atan2(stripe.tx, stripe.tz) });
+    }
+  }
+  // Some service roads and older signal nodes have no painted approach.
+  // Preserve their old setback. A bar on the junction connector already
+  // controls its approach, even after the vehicle has left the incoming edge.
+  for (const item of approaches) {
+    if (item.length < SIGNAL_STOP_LINE_OFFSET + 3) continue;
+    const ownSignal = nodeSignals.get(item.edge.to);
+    const appliesToJunction = stop => stop.node === item.edge.to || (ownSignal && nodeSignals.get(stop.node) === ownSignal);
+    if (item.signalStops?.some(appliesToJunction)) continue;
+    const connectors = (runtime.connectorsByEdge.get(item.id) ?? []).map(c => runtime.paths.get(c.id)).filter(Boolean);
+    const unmarked = connectors.filter(c => !c.signalStops?.some(appliesToJunction));
+    const fallback = fallbackStop(item);
+    if (unmarked.length === connectors.length) {
+      (item.signalStops ??= []).push(fallback);
+    } else {
+      for (const connector of unmarked) {
+        (connector.signalStops ??= []).push({ ...fallback, distance: -SIGNAL_STOP_LINE_OFFSET });
+      }
+    }
+  }
+  for (const item of runtime.paths.values()) item.signalStops?.sort((a, b) => a.distance - b.distance);
+}
+
+// Arc distance from this vehicle's front bumper to an actual painted bar.
+// A passed stripe never becomes a stop target again halfway across a junction.
+export function npcRedStopGap(cursor, vehicleLength, signalsApi, simulationTime, horizon = 55) {
+  let start = -cursor.distance - vehicleLength / 2;
+  for (const { item } of cursor.entries) {
+    for (const stop of item.signalStops ?? []) {
+      const gap = start + stop.distance;
+      if (gap < 0 || gap > horizon) continue;
+      if (signalsApi.shouldNpcStop(stop.node, stop.heading, simulationTime)) return gap;
+    }
+    if (item.connector?.turn) break;
+    start += item.length;
+    if (start > horizon) break;
+  }
+  return Infinity;
+}

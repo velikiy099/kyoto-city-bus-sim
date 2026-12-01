@@ -3,9 +3,7 @@ import { CFG } from "../../config.js";
 // ===== 共通走行ダイナミクス =====
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
-// 信号の基準点は交差点中心。NPCはそこから9m手前を停止線とし、
-// 車体前端が停止線の3.2m手前に来るように停止する。自車のsは後軸中心なので、
-// 同じ前端位置になるよう、バスでは後軸から前端までの長さも差し引く。
+// 停止線のない旧地図のみ交差点手前9mを使う。停止目標は車体の前端基準。
 export const SIGNAL_STOP_LINE_OFFSET = 9;
 export const SIGNAL_STOP_GAP = 3.2;
 export const BUS_FRONT_OFFSET = CFG.bus.length - CFG.bus.rearOverhang;

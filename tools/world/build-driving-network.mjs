@@ -9,6 +9,8 @@ import path from "node:path";
 import { valueAfter, writeJson } from "./lib.mjs";
 import { loadPipelineContext, routeIdFromArgv } from "../lib/pipeline-context.mjs";
 import { filterExtraCrosswalksForRoute } from "../lib/corridor-filter.mjs";
+import { RoutePath } from "../../src/route/path.js";
+import { resolveRoadStopLines } from "../../src/world/traffic/stopLines.js";
 import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
@@ -4183,5 +4185,6 @@ const network = {
 
 // The bus path and both lateral corners must be covered by selected PLATEAU
 // traffic surfaces.  This is intentionally a build failure, never a runtime fallback.
+roadOverlays.stopLines = resolveRoadStopLines(network, new RoutePath(network.path));
 writeJson(outputFile, network, { compact: true });
 console.log(JSON.stringify({ status: "driving-network-ok", output: outputFile, nodes: nodes.length, stops: stops.length, surfaces: network.selectedSurfaceIds.length, surfacePatches: surfacePatches.length }, null, 2));

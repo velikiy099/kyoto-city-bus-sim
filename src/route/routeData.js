@@ -1,3 +1,4 @@
+import { resolveRoadStopLines } from "../world/traffic/stopLines.js";
 import { RoutePath } from "./path.js";
 
 const FALLBACK_SECTION = { from: 0, to: Infinity, lanes: 2, lanesF: 1, lanesB: 1, wL: 4, wR: 4, center: "line" };
@@ -11,6 +12,8 @@ let activeRuntime = null;
  */
 export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}, laneGuideDefinitions) {
   const path = new RoutePath(drivingNetwork.path ?? []);
+  const roads = drivingNetwork.overlays?.roads;
+  if (roads?.stopLines?.length) roads.stopLines = resolveRoadStopLines(drivingNetwork, path);
   const surfacePath = new RoutePath(
     drivingNetwork.surfacePath ?? drivingNetwork.path ?? [],
     2,

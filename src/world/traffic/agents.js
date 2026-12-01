@@ -6,7 +6,6 @@ import {
   clamp,
   idmAcceleration,
   orientedBoxesOverlap,
-  SIGNAL_STOP_LINE_OFFSET,
   SIGNAL_STOP_GAP,
 } from "./dynamics.js";
 import { demoTrafficGap } from "./demoClearance.js";
@@ -14,6 +13,7 @@ import { RouteCursor } from "./graph.js";
 import { NpcPhysics } from "./npcPhysics.js";
 import { advanceNpcHeading, curveSpeedLimit, npcYawRate, pedalsForAccel, playerBusObstacle, steerInput, wrapAngle } from "./npcDriver.js";
 import { createSpawner } from "./spawner.js";
+import { bindTrafficStopLines, npcRedStopGap } from "./stopLines.js";
 
 const DEFAULT_NPC_VEHICLES = [
   { kind: "car", color: "#d8dde2", length: 4.5, width: 1.82, height: 1.8, vMax: 11, physics: "car" },
@@ -25,6 +25,7 @@ const DEFAULT_NPC_VEHICLES = [
  */
 export function createTrafficAgents(scene, path, runtime, events = {}, signalsApi, spawner) {
   const world = events?.world ?? {};
+  bindTrafficStopLines(runtime, world.drivingNetwork, path);
   const elevationAt = world.elevationAt ?? (() => 0);
   const laneCenterAt = world.laneCenterAt ?? (() => 0);
   const vehicleSpecs =
@@ -260,19 +261,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     let speed = Number.isFinite(initialSpeed)
       ? Math.min(roadSpeed * 0.85, Math.max(2, initialSpeed))
       : roadSpeed * 0.75;
-    const toNode = startPath.edge ? runtime.nodeById.get(startPath.edge.to) : null;
-    const remaining = Math.max(0, startPath.length - startDistance);
-    const approachHeading = runtime.edgeEndHeading.get(startPath.edge?.id) ?? pose.heading;
-    if (
-      toNode?.signal
-      && signalsApi.shouldNpcStop(toNode.id, approachHeading, simulationTime)
-      && remaining < 30
-    ) {
-      const stopDist = Math.max(
-        0,
-        remaining - agent.length * 0.5 - SIGNAL_STOP_LINE_OFFSET - SIGNAL_STOP_GAP,
-      );
-      speed = Math.min(speed, Math.sqrt(2 * 1.5 * stopDist));
+    const signalGap = npcRedStopGap(cursor, agent.length, signalsApi, simulationTime, 30);
+    if (Number.isFinite(signalGap)) {
+      speed = Math.min(speed, Math.sqrt(2 * 1.5 * Math.max(0, signalGap - SIGNAL_STOP_GAP)));
     }
 
     agent.cursor = cursor;
@@ -817,34 +808,12 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           }
         }
 
-        // 赤信号は先読み経路(最大55m先)まで確認し、停止線通過済みなら交差点内で急停止しない。
-        // 分離帯内の短い接続辺(停止線未満の長さ)や右左折コネクタの先の直交信号では停止しない。
-        let distAccum = 0;
-        for (let ei = 0; ei < agent.cursor.entries.length && distAccum < 55; ei++) {
-          const entryItem = agent.cursor.entries[ei].item;
-          if (entryItem.connector?.turn) break;
-          const itemRem = ei === 0 ? agent.cursor.remainingOnCurrent() : entryItem.length;
-          const distToEnd = distAccum + itemRem;
-          if (entryItem.edge && entryItem.edge.length >= SIGNAL_STOP_LINE_OFFSET + 3 && distToEnd < 55) {
-            const sigNode = runtime.nodeById.get(entryItem.edge.to);
-            if (sigNode?.signal) {
-              const approachHeading = runtime.edgeEndHeading.get(entryItem.edge.id) ?? 0;
-              if (signalsApi.shouldNpcStop(sigNode.id, approachHeading, simulationTime)) {
-                const rawStopGap = distToEnd - agent.length * 0.5 - SIGNAL_STOP_LINE_OFFSET;
-                if (rawStopGap >= -1.0) {
-                  const stopGap = Math.max(0, rawStopGap);
-                  if (stopGap < gap) {
-                    gap = stopGap;
-                    leadSpeed = 0;
-                    leadIsNpc = false;
-                    stoppedForSignalOrBus = true;
-                  }
-                  break;
-                }
-              }
-            }
-          }
-          distAccum = distToEnd;
+        const signalGap = npcRedStopGap(agent.cursor, agent.length, signalsApi, simulationTime);
+        if (signalGap < gap) {
+          gap = signalGap;
+          leadSpeed = 0;
+          leadIsNpc = false;
+          stoppedForSignalOrBus = true;
         }
 
         const node = current.edge ? runtime.nodeById.get(current.edge.to) : null;
