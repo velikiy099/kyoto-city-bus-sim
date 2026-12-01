@@ -1,4 +1,5 @@
 import { resolveRoadStopLines } from "../world/traffic/stopLines.js";
+import { compileAutoLaneGuides } from "./autoLaneGuides.js";
 import { RoutePath } from "./path.js";
 
 const FALLBACK_SECTION = { from: 0, to: Infinity, lanes: 2, lanesF: 1, lanesB: 1, wL: 4, wR: 4, center: "line" };
@@ -42,9 +43,15 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
   }));
   const excludedStops = semantics?.excludedStops ?? [];
   const shelteredStops = new Set(semantics?.shelteredStops ?? []);
-  const compiledGuides = drivingNetwork.autoLaneGuides ?? [];
-  // A local map may still contain a guide that has since been removed from the route.
-  const guideLabels = laneGuideDefinitions?.map(guide => guide.label ?? "guide");
+  // Apply the current guide definitions to the lane geometry even when the
+  // local driving network was generated with an older version of the route.
+  let autoLaneGuides = drivingNetwork.autoLaneGuides ?? [];
+  if (laneGuideDefinitions) {
+    const { nodes, trafficPaths, stops } = drivingNetwork;
+    autoLaneGuides = nodes && trafficPaths && stops
+      ? compileAutoLaneGuides(laneGuideDefinitions, drivingNetwork)
+      : autoLaneGuides.filter(guide => laneGuideDefinitions.some(def => (def.label ?? "guide") === guide.label));
+  }
 
   const route = {
     name: raw?.routeName ?? semantics?.routeTitle ?? "",
@@ -67,7 +74,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     intersections: drivingNetwork.intersections ?? [],
     turnIntersections: drivingNetwork.turnIntersections ?? [],
     signals: drivingNetwork.signals ?? [],
-    autoLaneGuides: guideLabels ? compiledGuides.filter(guide => guideLabels.includes(guide.label)) : compiledGuides,
+    autoLaneGuides,
     osmVegetation,
     railStructures: drivingNetwork.railStructures ?? [],
     elevations: drivingNetwork.structures ?? [],

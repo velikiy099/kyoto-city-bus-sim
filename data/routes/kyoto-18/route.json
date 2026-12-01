@@ -172,8 +172,8 @@
       "fromStop": "千本十条",
       "fromOffsetM": 4,
       "holdFromOffsetM": 26,
-      "holdToOffsetM": 48,
-      "toOffsetM": 58,
+      "holdToOffsetM": 55,
+      "toOffsetM": 68,
       "target": "rightmost"
     },
     {

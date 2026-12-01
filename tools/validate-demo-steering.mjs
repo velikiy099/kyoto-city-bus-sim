@@ -19,10 +19,17 @@ const { paths } = loadPipelineContext("kyoto-18");
 const network = read(paths.drivingNetwork);
 // Simulate upgrading the game while retaining the previously generated local map.
 const staleGuide = { label: "千本御池右折", samples: [[508.397, 2.108], [514.695, 2.376]] };
-const cached = { ...network, autoLaneGuides: [...network.autoLaneGuides, staleGuide] };
+const cachedGuides = network.autoLaneGuides.map(guide =>
+  guide.label === "千本十条右折" ? { ...guide, holdToS: 5820.059, toS: 5830.059 } : guide);
+const cached = { ...network, autoLaneGuides: [...cachedGuides, staleGuide] };
 const definitions = ROUTES["kyoto-18"].autoLaneGuides;
 const runtime = createRouteRuntime(read(paths.routeFile), cached, {}, definitions);
 assert.deepEqual(runtime.route.autoLaneGuides.map(guide => guide.label), definitions.map(guide => guide.label));
+// 千本十条では白線の手前で右折車線を離れると、隣の直進車と互いに道を塞ぐ。
+const jujoLine = network.signals.find(signal => signal.name === "千本十条").stopLineS;
+const jujoGuide = runtime.route.autoLaneGuides.find(guide => guide.label === "千本十条右折");
+assert.ok(jujoGuide.holdToS >= jujoLine);
+assert.ok(jujoGuide.samples.some(([s, lat]) => s >= jujoLine && s < jujoLine + 2 && lat > 2));
 const { path, stops } = runtime.route;
 const collisions = createCollisionWorld();
 const median = network.overlays.roads.medians.find(m => m.id === "median-968042876-968070115-0");
