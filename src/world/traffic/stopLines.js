@@ -90,6 +90,42 @@ function protectSkewApproaches(network, path, signals, stripes) {
   return replacements;
 }
 
+// A generated stop bar near the exit of a bus's left turn can fall inside
+// the pedestrian crossing. A vehicle stopped there occupies the bus's swing.
+// Use the painted crossing on the opposing approach to locate the stop bar.
+function clearTurnExitCrosswalks(network, stripes, replacements) {
+  const crossings = network.overlays?.roads?.crosswalks ?? [];
+  const nodes = (network.trafficGraph?.nodes ?? []).filter(node => node.signal && node.point);
+  for (const turn of network.turnIntersections ?? []) {
+    if (turn.angleDeg >= -45) continue;
+    const crossingsAtExit = crossings.filter(c => c.routeS >= turn.sIn && c.routeS <= turn.sOut + 12);
+    if (!crossingsAtExit.length) continue;
+    const node = nodes.find(n => Math.hypot(turn.x - n.point[0], turn.z - n.point[1]) < 2);
+    if (!node) continue;
+    for (const bar of stripes) {
+      if (bar.line.kind !== "graph" || bar.line.approachEdge || replacements.has(bar.line) ||
+          Math.hypot(bar.x - turn.x, bar.z - turn.z) > 22 ||
+          bar.tx * Math.sin(turn.headingOut) + bar.tz * Math.cos(turn.headingOut) > -0.93) continue;
+      const across = ([x, , z]) => (x - bar.x) * bar.tz - (z - bar.z) * bar.tx;
+      const along = ([x, , z]) => (x - bar.x) * bar.tx + (z - bar.z) * bar.tz;
+      for (const crossing of crossingsAtExit) {
+        const tread = crossing.stripes.filter(quad => {
+          const [a, b] = quad, dx = b[0] - a[0], dz = b[2] - a[2];
+          return Math.abs(a[1] - bar.y) < 2 && Math.abs(dx * bar.tx + dz * bar.tz) > 0.85 * Math.hypot(dx, dz) &&
+            Math.min(...quad.map(across)) < bar.halfWidth && Math.max(...quad.map(across)) > -bar.halfWidth;
+        }).flat();
+        if (!tread.length) continue;
+        const distances = tread.map(along), entrance = Math.min(...distances);
+        if (entrance > 0 || Math.max(...distances) < 0) continue;
+        const setback = 2 - entrance;
+        const quad = bar.line.quad.map(([x, y, z]) => [x - setback * bar.tx, y, z - setback * bar.tz]);
+        replacements.set(bar.line, { ...bar.line, quad, signalNode: node.id });
+        break;
+      }
+    }
+  }
+}
+
 // A divided junction can have several graph nodes, each with its own bar.
 // Keep the route bar across its lanes, including on previously compiled maps.
 export function resolveRoadStopLines(network, path) {
@@ -119,6 +155,7 @@ export function resolveRoadStopLines(network, path) {
     }
   }
   const replacements = protectSkewApproaches(network, path, signals, stripes);
+  clearTurnExitCrosswalks(network, stripes, replacements);
   return lines.filter(line => !duplicates.has(line) || line.approachEdge || replacements.has(line))
     .map(line => replacements.get(line) ?? line);
 }
@@ -166,6 +203,10 @@ export function bindTrafficStopLines(runtime, network, path) {
   const stripes = lines.map(stripeFrame).filter(Boolean);
   for (const stripe of stripes) {
     if (stripe.line.kind === "graph") {
+      if (runtime.nodeById.get(stripe.line.signalNode)?.signal) {
+        stripe.node = stripe.line.signalNode;
+        continue;
+      }
       const approach = runtime.paths.get(stripe.line.approachEdge);
       if (approach?.edge) {
         stripe.node = approach.edge.to;

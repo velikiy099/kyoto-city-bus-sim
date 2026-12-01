@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { Object3D } from "three";
 import { autoSteerTargetS } from "../src/bus/autoSteering.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
 import { CFG } from "../src/config.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { ROUTES } from "../src/route/routeRegistry.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
+import { createGraphRuntime } from "../src/world/traffic/graph.js";
+import { bindTrafficStopLines } from "../src/world/traffic/stopLines.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
 
 // The keyboard listener is the only browser dependency of the demo controller.
@@ -82,5 +85,17 @@ for (const guide of runtime.route.autoLaneGuides) {
 }
 drive(stops[1], 400, 10, stopApproach);
 drive(stops[1], 450, 0, stopApproach);
+// At Kujō-Shinsenbon, even an oncoming bus stopped with its nose on the
+// northbound bar must leave the full body of the turning bus room to pass.
+const graph = createGraphRuntime(network.trafficGraph);
+bindTrafficStopLines(graph, cached, path);
+const northbound = graph.paths.get("way-968070110-0-r-lane-0");
+const pose = graph.sample(northbound, northbound.signalStops[0].distance - length / 2);
+const queuedBus = new Object3D();
+queuedBus.position.set(pose.x, pose.y, pose.z);
+queuedBus.rotation.y = pose.heading;
+collisions.addMovingBox(queuedBus, { height, halfLength: length / 2, halfWidth: width / 2 });
+const kujo = network.turnIntersections.find(turn => turn.crossName === "新千本通");
+drive(stops.find(stop => stop.name === "唐戸町"), kujo.sIn - 45, 8, kujo.sOut + 25);
 drive(terminal, terminal.s - 100, 0);
-console.log("Demo steering cleared the Senbon-Oike median and the terminal shelter.");
+console.log("Demo steering cleared the Senbon-Oike median, Kujō-Shinsenbon queue and terminal shelter.");

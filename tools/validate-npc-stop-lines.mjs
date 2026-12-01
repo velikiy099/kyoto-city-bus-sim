@@ -28,6 +28,7 @@ assert.deepEqual(resolveRoadStopLines(legacy, { getPoint: s => [0, s] }), legacy
 
 const ctx = loadPipelineContext("kyoto-18");
 const network = JSON.parse(fs.readFileSync(resolveRoot(ctx.paths.drivingNetwork), "utf8"));
+const originalLines = network.overlays.roads.stopLines;
 const world = createRouteRuntime({}, network);
 const path = world.route.path;
 const lines = world.drivingNetwork.overlays.roads.stopLines;
@@ -37,6 +38,21 @@ const red = { shouldNpcStop: () => true };
 const green = { shouldNpcStop: () => false };
 
 assert.deepEqual(resolveRoadStopLines(network, path), lines, "loading a newly compiled map must preserve its markings");
+
+// The northbound approach to Kujō-Shinsenbon meets the painted pedestrian
+// crossing at the exit of the bus's left turn. A red queue must stay behind it.
+const northbound = runtime.paths.get("way-968070110-0-r-lane-0");
+const [kujoStop] = northbound.signalStops;
+const kujoPaint = lines.find(line => line.signalNode === northbound.edge.to);
+assert.equal(kujoStop.node, northbound.edge.to);
+const north = runtime.sample(northbound, kujoStop.distance);
+const crossingPaint = network.overlays.roads.crosswalks.find(c => c.id === "crosswalk-sidewalk-466050450-5");
+const ahead = ([x, , z]) => (x - north.x) * Math.sin(kujoStop.heading) + (z - north.z) * Math.cos(kujoStop.heading);
+assert.ok(crossingPaint.stripes.flat().every(vertex => ahead(vertex) > 1), "the entire crossing is ahead of the bar");
+assert.ok(Math.abs(kujoPaint.quad.reduce((sum, point) => sum + ahead(point), 0) / 4) < 0.01);
+for (const id of ["stop-line-graph-9", "stop-line-graph-124", "stop-line-route-23"]) {
+  assert.deepEqual(lines.find(l => l.id === id), originalLines.find(l => l.id === id));
+}
 
 // The side street at Hishizuma crosses Fushimi-Muko before its graph connector.
 // Its stop bar, signal phase and reservation must agree about where vehicles wait.
