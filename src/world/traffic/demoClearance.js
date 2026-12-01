@@ -53,6 +53,7 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     routeS = path.closestS([predicted.x, predicted.z], routeS, 6).s;
   }
 
+  const stoppedBus = { ...samples[0], halfWidth: CFG.bus.width / 2 };
   let best = Infinity;
   let leadSpeed = 0;
   for (const a of nearby) {
@@ -125,6 +126,8 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     const yawStep = a.wheelbase ? npcYawRate(a, forecastSpeed) * step : Math.PI;
     const start = a.cursor.pose();
     if (!start) continue;
+    const passingFromBehind = approachingFromBehind && !followingInLane && !blockedAt;
+    const gapBeforeForecast = best, speedBeforeForecast = leadSpeed;
     for (let t = step; t <= horizon; t += step) {
       const pose = a.cursor.poseAt(Math.min(forecastDistance, forecastSpeed * t));
       if (!pose) break;
@@ -133,6 +136,17 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       other.z = pose.z + (position.z - start.z) * blend;
       other.y = pose.y + (position.y - start.y) + a.height / 2;
       other.heading = advanceNpcHeading(other.heading, pose.heading, yawStep);
+      if (passingFromBehind && orientedBoxesOverlap(stoppedBus, other)) {
+        const along = (other.x - stoppedBus.x) * Math.sin(heading) + (other.z - stoppedBus.z) * Math.cos(heading);
+        if (along < 0) {
+          // Waiting here would put our rear in this driver's chosen path.
+          // It must follow until we clear. Preserve every obstacle already
+          // found, including a slow vehicle in front of the turning bus.
+          best = gapBeforeForecast;
+          leadSpeed = speedBeforeForecast;
+          break;
+        }
+      }
       // A follower in our own lane keeps its gap. Traffic catching up in the
       // neighbouring lane has priority when we intend to merge into it.
       if (followingInLane && Math.cos(other.heading - heading) > 0.75) continue;

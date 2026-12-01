@@ -46,6 +46,24 @@ turningFollower.cursor.poseAt = d => {
 const followerGap = accel => demoTrafficGap([turningFollower], path, () => 0, 50, 0, 65, { ...bus, z: 50, v: 7.7, accel });
 assert.equal(followerGap(0), null, "A car turning out of the same lane behind the bus does not cut it off");
 assert.notEqual(followerGap(-4), null, "Keep the conflict if the bus is already braking hard in the turning path");
+const truckTurningToCurb = { ...car(0, 29, 0, 6), length: 6.6, width: 2.15 };
+truckTurningToCurb.cursor.poseAt = d => {
+  const angle = Math.max(0, d - 17) / 7;
+  return { x: 7 * (1 - Math.cos(angle)), y: 0, z: 29 + Math.min(17, d) + 7 * Math.sin(angle), heading: angle };
+};
+for (const offset of [1.3, 2, 3.5, 4]) {
+  const pullingIn = { ...bus, x: offset, z: 50, v: 6.8 };
+  assert.equal(demoTrafficGap([truckTurningToCurb], path, () => 0, 50, -offset, 65, pullingIn, () => -4), null,
+    "A truck behind must leave room when the bus already occupies its turning path");
+}
+const stoppedAhead = car(2, 68, 0);
+const inBay = { ...bus, x: 2, z: 50, v: 6.8 };
+const bayGap = vehicles => demoTrafficGap(vehicles, path, () => 0, 50, -2, 65, inBay, () => -4);
+assert.notEqual(bayGap([stoppedAhead]), null);
+assert.equal(bayGap([stoppedAhead, truckTurningToCurb]), bayGap([stoppedAhead]), "Keep braking for the queue ahead");
+const overtaker = { ...car(0, 33, 0, 9), length: 6.6, width: 2.15 };
+assert.notEqual(demoTrafficGap([overtaker], path, () => 0, 50, -3.5, 65, { ...bus, x: 3.5, z: 50, v: 5 }, () => 0), null,
+  "A bus returning from the curb must wait when staying put lets the overtaker pass");
 assert.notEqual(gap(car(-3.2, 10, 0, 13), () => 3.2), null,
   "Let the faster car in the destination lane pass before merging");
 // At Senbon-Jujo the bus turns away from a truck approaching from behind
