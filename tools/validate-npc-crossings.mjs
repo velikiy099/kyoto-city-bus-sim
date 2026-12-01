@@ -93,6 +93,17 @@ const kujoBus = {
 const sideGap = playerBusObstacle(kujoCar, kujoBus, kujoCar.v, path);
 assert.ok(sideGap && sideGap.gap > 5 && sideGap.gap <= 10, "The rear car should start yielding before it draws level");
 
+// A second Kujo-Omiya case starts with both vehicles stopped side by side.
+// The car turns away with 10 cm of actual clearance, opening the bus's exit.
+const sideLane = "way-968070113-0-f-lane-0", turningExit = "way-968070112-0-f-lane-0";
+const alongsideCar = startNpc(sideLane, turningExit, 3.21737, 0);
+const waitingHeading = -6.62565572, waitingCenter = [641.733134, -514.963755, -11.46742];
+for (let frame = 0; frame < 8 / dt; frame++) {
+  const hit = traffic.update(dt, 4417.147, waitingCenter, 0, waitingHeading, 2.0591);
+  assert.equal(hit, false, "The departing car must clear the parked bus");
+}
+assert.equal(alongsideCar.cursor.current.id, turningExit, "The car must turn out of the bus's path");
+
 for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
   const car = startNpc(from, to, startDistance, 6);
   for (let frame = 0; frame < 20 / dt; frame++) {

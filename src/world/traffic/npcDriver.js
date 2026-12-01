@@ -111,6 +111,8 @@ export function playerBusObstacle(agent, bus, speed, path) {
   const dx = agent.outer.position.x - bus.x, dz = agent.outer.position.z - bus.z;
   const ahead = dx * fx + dz * fz;
   const alignment = Math.cos(heading - bus.heading);
+  const besideParkedBus = parked && Math.abs(ahead) < bus.halfLength + halfLength && alignment > 0.95;
+  const across = dx * fz - dz * fx;
   const turningBus = [];
   // A car catching the bus obliquely must leave room for the body to swing
   // across its lane, even while the bus's current footprint still clears.
@@ -134,14 +136,26 @@ export function playerBusObstacle(agent, bus, speed, path) {
   const junctionEntry = parked && agent.cursor.current.edge && agent.cursor.entries[1]?.item.connector
     ? agent.cursor.remainingOnCurrent() : Infinity;
   let following = physicsFollowingGap(agent, bus, horizon);
+  let previousTarget = start.heading;
   for (let d = 0; d <= horizon; d += step) {
     const pose = agent.cursor.poseAt(d);
     if (!pose) break;
-    if (d > 0) heading = advanceNpcHeading(heading, pose.heading, yawStep);
+    if (d > 0 && besideParkedBus && agent.wheelbase) {
+      // A car alongside a stopped bus accelerates out of the turn. At a fixed
+      // crawling speed it would rotate farther per metre and swing its tail wider.
+      const predictedSpeed = Math.min(agent.vMax ?? 11, Math.sqrt(Math.max(1, speed * speed) + 2 * (d - step / 2)));
+      const halfYaw = npcYawRate(agent, predictedSpeed) * step / (2 * predictedSpeed);
+      heading = advanceNpcHeading(heading, previousTarget, halfYaw);
+      heading = advanceNpcHeading(heading, pose.heading, halfYaw);
+    } else if (d > 0) {
+      heading = advanceNpcHeading(heading, pose.heading, yawStep);
+    }
+    previousTarget = pose.heading;
     const offsetScale = Math.exp(-8 * d / travelSpeed);
     // The turning rate changes with speed. Allow room for the swinging corner
     // while the body catches up to the road's heading through a sharp bend.
-    const turningMargin = Math.min(0.3, halfLength * Math.abs(Math.sin(heading - pose.heading)) * 0.2);
+    const turningAway = besideParkedBus && across * Math.sin(heading - bus.heading) > 0;
+    const turningMargin = Math.min(turningAway ? 0.05 : 0.3, halfLength * Math.abs(Math.sin(heading - pose.heading)) * 0.2);
     const cornerMargin = parked ? 0.05 * Math.abs(Math.sin(heading - bus.heading)) : 0;
     const box = {
       d, x: pose.x + offsetX * offsetScale, z: pose.z + offsetZ * offsetScale,
