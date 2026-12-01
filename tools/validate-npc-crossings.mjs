@@ -62,6 +62,23 @@ function startNpc(from, to, distance, speed, kind = "car") {
   return car;
 }
 
+// Approaching Senbon-Oike, an overtaking car steers inside the bend before
+// reaching the connector. Its graph centre clears the stationary bus while
+// its steered body clips the bus at cruising speed.
+const nijoApproach = "way-968042876-1-f-lane-1";
+for (const exit of ["way-1214953113-0-f-lane-0", "way-1214953113-0-f-lane-1"]) {
+  const car = startNpc(nijoApproach, exit, 1, 9.75);
+  const busS = 473.7, heading = 2.059;
+  const [x, z] = path.getPoint(busS);
+  const center = B.length / 2 - B.rearOverhang;
+  const stopped = [x + Math.sin(heading) * center, z + Math.cos(heading) * center, 0.54 + B.height / 2];
+  for (let frame = 0; frame < 18 / dt && car.cursor.current.id !== exit; frame++) {
+    assert.equal(traffic.update(dt, busS, stopped, 0, heading, 0), false,
+      "An overtaking car clipped the waiting bus on Oike-dori");
+  }
+  assert.equal(car.cursor.current.id, exit, "The car should slow enough to clear the waiting bus and continue");
+}
+
 for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
   const car = startNpc(from, to, startDistance, 6);
   for (let frame = 0; frame < 20 / dt; frame++) {
@@ -74,6 +91,21 @@ for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
   }
   assert.equal(car.cursor.current.id, to, "NPC must finish merging once clear");
 }
+
+// During a slow approach the bus can stop across the exit of this merge.
+// Keep the junction entrance clear until the bus has driven past.
+const mergingCar = startNpc(from, to, 42, 4.45);
+for (let frame = 0; frame < 25 / dt; frame++) {
+  const wait = frame * dt < 8;
+  const speed = wait ? 0 : 6;
+  const s = 10527.5 + Math.max(0, frame * dt - 8) * speed;
+  const [x, z] = path.getPoint(s), [tx, tz] = path.getTangent(s);
+  const center = B.length / 2 - B.rearOverhang;
+  assert.equal(traffic.update(dt, s, [x + tx * center, z + tz * center, -20 + B.height / 2],
+    speed, Math.atan2(tx, tz), 0), false);
+  if (wait) assert.equal(mergingCar.cursor.current.id, from, "A vehicle must wait outside the blocked merge");
+}
+assert.equal(mergingCar.cursor.current.id, to, "The vehicle should complete the merge once the bus clears");
 
 // At Kamitoba Shogakko-mae the oncoming turn can swing a car's rear corner
 // into the bus. Yield before starting, or complete an already clearing turn.

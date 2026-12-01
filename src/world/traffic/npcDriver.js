@@ -1,5 +1,6 @@
 import { CFG } from "../../config.js";
 import { clamp, orientedBoxesOverlap } from "./dynamics.js";
+import { NpcPhysics } from "./npcPhysics.js";
 
 // Route followers use a steering-limited yaw rate even on graph connectors.
 // Use the same limit when looking ahead from the vehicle's displayed heading.
@@ -61,6 +62,36 @@ function crossingGap(samples, bus, x, z, heading, forecastDistance, limit, speed
   return Math.max(0, enter - predictionStep);
 }
 
+// A physics-driven car steers towards a lookahead point. Its swept body can
+// reach a stopped bus from the next lane even when its graph centreline clears.
+function physicsFollowingGap(agent, bus, horizon) {
+  const phys = agent.phys;
+  if (!phys || Math.cos(phys.heading - bus.heading) < 0.7) return null;
+  const dx = bus.x - phys.x, dz = bus.z - phys.z;
+  if (dx * Math.sin(phys.heading) + dz * Math.cos(phys.heading) < -bus.halfLength ||
+      Math.hypot(dx, dz) > horizon + bus.halfLength + agent.length / 2) return null;
+
+  const predicted = new NpcPhysics(phys.p, phys.x, phys.z, phys.heading);
+  predicted.delta = phys.delta;
+  const speed = Math.max(1, phys.v);
+  const step = 0.4;
+  const box = { x: phys.x, z: phys.z, y: 0, heading: phys.heading,
+    halfLength: agent.length / 2, halfWidth: agent.width / 2 + 0.08, height: agent.height };
+  const end = Math.min(horizon, agent.cursor.remainingOnCurrent());
+  for (let d = 0; d <= end; d += step) {
+    box.x = predicted.x;
+    box.z = predicted.z;
+    box.heading = predicted.heading;
+    box.y = agent.cursor.poseAt(d).y + 0.04 + agent.height / 2;
+    if (orientedBoxesOverlap(bus, box)) {
+      return { gap: Math.max(0, d - step), leadSpeed: Math.max(0, bus.speed * Math.cos(bus.heading - box.heading)) };
+    }
+    predicted.v = speed;
+    predicted.step(step / speed, { steer: steerInput(predicted, agent.cursor, d) });
+  }
+  return null;
+}
+
 export function playerBusObstacle(agent, bus, speed, path) {
   const halfLength = agent.length / 2, halfWidth = agent.width / 2;
   const horizon = Math.min(agent.cursor.remainingDistance(), Math.max(30, 10 + speed * 4));
@@ -76,7 +107,9 @@ export function playerBusObstacle(agent, bus, speed, path) {
   let heading = agent.outer.rotation?.y ?? start.heading;
   const travelSpeed = Math.max(1, speed);
   const yawStep = agent.wheelbase ? npcYawRate(agent, travelSpeed) * step / travelSpeed : Math.PI;
-  let following = null;
+  const junctionEntry = parked && agent.cursor.current.edge && agent.cursor.entries[1]?.item.connector
+    ? agent.cursor.remainingOnCurrent() : Infinity;
+  let following = physicsFollowingGap(agent, bus, horizon);
   for (let d = 0; d <= horizon; d += step) {
     const pose = agent.cursor.poseAt(d);
     if (!pose) break;
@@ -92,9 +125,18 @@ export function playerBusObstacle(agent, bus, speed, path) {
       halfLength, halfWidth: halfWidth + turningMargin + cornerMargin, height: agent.height,
     };
     const alongBus = Math.cos(bus.heading - heading);
-    if (!following && (parked || alongBus > 0.7) && orientedBoxesOverlap(bus, box)) {
-      following = { gap: Math.max(0, d - step), leadSpeed: Math.max(0, bus.speed * alongBus) };
-      if (parked) return following;
+    if ((parked || alongBus > 0.7) && orientedBoxesOverlap(bus, box)) {
+      const gap = Math.max(0, d - step);
+      if (!following || gap < following.gap) following = { gap, leadSpeed: Math.max(0, bus.speed * alongBus) };
+      if (parked) {
+        if (d < junctionEntry || alongBus > 0.7) return following;
+        // A stopped bus obstructs the exit. Wait with the nose before the
+        // junction so the bus can pass, then complete the turn in one go.
+        box.halfWidth = halfWidth;
+        if (orientedBoxesOverlap(bus, box)) {
+          return { gap: Math.min(following.gap, Math.max(0, junctionEntry - halfLength)), leadSpeed: 0 };
+        }
+      }
     }
     if (!parked) {
       box.halfWidth = halfWidth;
@@ -124,10 +166,10 @@ export function playerBusObstacle(agent, bus, speed, path) {
 }
 
 /** pure pursuit操舵。cursor.poseAt(Ld)の点を狙う。返り値-1..1。 */
-export function steerInput(phys, cursor) {
+export function steerInput(phys, cursor, distanceAhead = 0) {
   const D = CFG.traffic.driver;
   const Ld = Math.max(D.lookAheadMin, Math.min(D.lookAheadMax, 4 + phys.v * 1.5));
-  const target = cursor.poseAt(Ld);
+  const target = cursor.poseAt(distanceAhead + Ld);
   if (!target) return 0;
   const dx = target.x - phys.x;
   const dz = target.z - phys.z;
