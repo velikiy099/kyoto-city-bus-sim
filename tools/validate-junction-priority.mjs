@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createJunctionQueue } from "../src/world/traffic/junctionQueue.js";
 import { Scene } from "three";
 import { RoutePath } from "../src/route/path.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
@@ -101,10 +102,19 @@ assert.equal(lit.rules.busTarget(greenBus.s), null, "A green approach does not y
 const turner = lit.car(south, outE);
 lit.rules.update([turner], greenBus, 1);
 assert.equal(lit.waiting(turner), true, "An opposing right turn yields to the through bus at green");
+assert.ok(lit.rules.npc(turner).stopDistance > turner.cursor.remainingOnCurrent() - turner.length / 2,
+  "At green, the turning vehicle can reach its waiting position inside a wide junction");
 const stagingTurn = lit.car(south, outE, 0, 1.95);
 lit.rules.update([stagingTurn], greenBus, 2);
 assert.equal(lit.waiting(stagingTurn), true, "Even after entry, wait before crossing the oncoming lane");
 assert.equal(lit.rules.busTarget(greenBus.s), null, "The through driver need not stop for a staged right turn");
+const crossingCar = lit.car(east, outW, 0, 12);
+crossingCar.cursor.advance(15);
+lit.rules.update([crossingCar], greenBus, 3);
+assert.notEqual(lit.rules.busTarget(greenBus.s), null, "A crossing vehicle occupies the shared section until its tail clears");
+crossingCar.cursor.advance(6.9);
+lit.rules.update([crossingCar], greenBus, 4);
+assert.equal(lit.rules.busTarget(greenBus.s), null, "A vehicle still on its connector can have cleared the bus's path");
 const base = { edge: {}, heading: 0, right: true, signal: true };
 assert.equal(yieldsTo(base, { ...base, heading: Math.PI, right: false }), true);
 assert.equal(yieldsTo(base, { ...base, heading: Math.PI }), false);
@@ -181,6 +191,37 @@ assert.equal(jam.rules.busTarget(deepBus.s), null, "Allow the bus to make room i
 const arriving = jam.car(east, outW, 4, 8);
 jam.rules.update([stuckTruck, arriving], deepBus, 2, new Set([stuckTruck]));
 assert.notEqual(jam.rules.busTarget(deepBus.s), null, "Respect newly approaching priority traffic during recovery");
+
+// A short median like Kujo-Omiya cannot store a follower behind a right
+// turner. Let traffic use the available space on wider medians and resume as
+// soon as the lead vehicle clears the exit.
+function medianGap(length, followerLength, destination, leadSection, sameSignal = true) {
+  const outer = edge("approach", "n", "first", point(0, -30), point(0, -10));
+  const middle = edge("median", "first", "second", point(0, 0), point(0, length));
+  const right = edge("right", "second", "w", point(-8, length + 6), point(-40, length + 6));
+  const straight = edge("straight", "second", "s", point(0, length + 10), point(0, length + 40));
+  const links = [[outer, middle, "straight"], [middle, right, "right"], [middle, straight, "straight"]]
+    .map(([a, b, turn]) => ({ ...connector(a, b, turn), node: a.to }));
+  const rt = createGraphRuntime({ nodes: [{ id: "first", signal: true }, { id: "second", signal: true }],
+    edges: [outer, middle, right, straight], connectors: links });
+  const queueGap = createJunctionQueue(rt, { sameSignal: () => sameSignal }, 3.2);
+  const actor = (size, via) => ({ active: true, length: size,
+    cursor: new RouteCursor(rt, rt.paths.get(outer.id), 0, [outer.id, middle.id, via], 0, true) });
+  const follower = actor(followerLength, "right"), lead = actor(4.5, destination);
+  follower.cursor.ensureHorizon(90);
+  lead.cursor.ensureHorizon(90);
+  const ahead = lead.cursor.entries.slice(0, leadSection).reduce((s, e) => s + e.item.length, 1);
+  lead.cursor.advance(ahead);
+  return queueGap(follower, new Map([[lead.cursor.current.id, [lead]]]));
+}
+for (const section of [1, 2, 3]) {
+  assert.equal(medianGap(6, 4.5, "right", section), 17.75, "Leave space while the leader turns");
+}
+assert.equal(medianGap(6, 4.5, "right", 4), Infinity, "The follower resumes after the turn clears");
+assert.equal(medianGap(6, 4.5, "straight", 2), Infinity, "A through car can proceed with normal headway");
+assert.equal(medianGap(13, 4.5, "right", 2), Infinity, "The median can store a second car");
+assert.ok(Number.isFinite(medianGap(13, 10.5, "right", 2)), "The same median cannot hold a bus");
+assert.equal(medianGap(6, 4.5, "right", 2, false), Infinity, "Distinct signals govern separate intersections");
 
 function simulate(f, actors, seconds, observe) {
   const traffic = createTrafficAgents(new Scene(), path, f.rt, {}, { shouldNpcStop: () => false },

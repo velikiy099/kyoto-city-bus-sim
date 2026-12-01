@@ -1,5 +1,6 @@
 import { CFG } from "../../config.js";
 import { BUS_FRONT_OFFSET } from "./dynamics.js";
+import { playerBusObstacle } from "./npcDriver.js";
 
 const horizon = 55;
 const crawlSpeed = 2.5; // m/s on entry to a priority or clearly wider road
@@ -105,16 +106,41 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     }
     return tracks.get(m.id);
   }
-  function firstConflict(a, b) {
-    if (a.id === b.id || a.edge.id === b.edge.id) return Infinity;
+  function conflictRange(a, b) {
+    if (a.id === b.id || a.edge.id === b.edge.id) return null;
     const key = a.id + "|" + b.id;
     if (!conflictCache.has(key)) {
       const tb = track(b);
-      const first = track(a).find(p => tb.some(q =>
+      const shared = track(a).filter(p => tb.some(q =>
         Math.abs(p.y - q.y) < 3 && (p.x - q.x) ** 2 + (p.z - q.z) ** 2 < 2.5 ** 2));
-      conflictCache.set(key, first?.d ?? Infinity);
+      conflictCache.set(key, shared.length ? { first: shared[0].d, last: shared.at(-1).d } : null);
     }
     return conflictCache.get(key);
+  }
+
+  function stillConflicts(a, b) {
+    if (!conflictRange(a.m, b.m)) return false;
+    if (!b.inside) return true;
+    // A vehicle partway through a long connector no longer occupies all of
+    // it. Keep one track sample as clearance after its rear clears our turn.
+    const rear = -b.distance - (b.actor.length ?? CFG.bus.length);
+    return rear <= conflictRange(b.m, a.m).last + 1.5;
+  }
+
+  // A divided junction can have two graph nodes controlled by one signal.
+  // A car clearing the short median should not wait for a stopped vehicle
+  // whose turn crosses its route only outside the vehicle's current body.
+  function canClearMedian(a, b) {
+    const agent = a.actor, other = b.actor, edge = a.m.edge;
+    const current = agent.cursor?.current;
+    if (!b.inside || b.speed > 0.05 || a.speed > crawlSpeed || !other.outer || !current ||
+        (current.id !== edge.id && current.connector?.node !== edge.from) ||
+        !signals.sameSignal?.(edge.from, a.m.node) ||
+        runtime.paths.get(edge.id).length >= agent.length + 2 * yieldSetback) return false;
+    const { x, y, z } = other.outer.position;
+    const stopped = { x, z, y: y + other.height / 2, heading: other.outer.rotation.y, speed: 0,
+      halfLength: other.length / 2 + 0.12, halfWidth: other.width / 2 + 0.12, height: other.height };
+    return !playerBusObstacle(agent, stopped, a.speed, path);
   }
 
   function npcEntries(agent) {
@@ -176,8 +202,8 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   // It can wait in the junction until its front actually reaches the opposing
   // lane. Once committed, leave the occupied crossing clear for it to exit.
   function rightTurnWait(a, b) {
-    if (!a.inside || !a.m.right || b.m.right || headingDot(a.m.heading, b.m.heading) > -0.7) return Infinity;
-    const distance = firstConflict(a.m, b.m) + a.distance - 0.5;
+    if (!a.m.right || b.m.right || headingDot(a.m.heading, b.m.heading) > -0.7 || !stillConflicts(a, b)) return Infinity;
+    const distance = conflictRange(a.m, b.m).first + a.distance - 0.5;
     return distance >= a.speed ** 2 / 6 - 0.1 ? Math.max(0, distance) : Infinity;
   }
 
@@ -278,7 +304,8 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
           for (const b of group) {
             if (b === a || b.waiting || !arrivesTogether(a, b)) continue;
             if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
-            stopDistance = Math.min(stopDistance, rightTurnWait(a, b));
+            const wait = rightTurnWait(a, b);
+            if (Number.isFinite(wait) && !canClearMedian(a, b)) stopDistance = Math.min(stopDistance, wait);
           }
           if (Number.isFinite(stopDistance)) a.limit = { stopDistance, speed: Infinity };
           continue;
@@ -290,12 +317,17 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         if (atSign && a.speed === 0) visit.served = true;
         let stop = signedStop && !visit.served && a.toSign >= -0.1 ? a.toSign - 0.6 : Infinity;
         for (const b of group) {
-          if (b === a || b.waiting || !arrivesTogether(a, b) || !Number.isFinite(firstConflict(m, b.m))) continue;
+          if (b === a || b.waiting || !arrivesTogether(a, b) || !stillConflicts(a, b)) continue;
           // A red approach has no right of entry. Vehicles already in the
           // junction retain the space to clear irrespective of the light.
           if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
           if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m)) {
-            const line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : a.distance - yieldSetback;
+            if (canClearMedian(a, b)) continue;
+            // At a signal, wait short of the opposing lane itself. Stopping
+            // before a second graph node can block both halves of a wide junction.
+            const staging = m.signal ? rightTurnWait(a, b) : Infinity;
+            let line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : a.distance - yieldSetback;
+            if (Number.isFinite(staging)) line = staging;
             stop = Math.min(stop, line);
             if (!waits.has(a)) waits.set(a, []);
             waits.get(a).push(b);

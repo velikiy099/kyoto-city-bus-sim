@@ -395,6 +395,7 @@ export function buildSignals(group, path, options = {}) {
     },
     isNpcStopPhase: (nodeId, simulationTime) => isNpcStopPhase(nodeId, simulationTime, timing),
     attachNodes,
+    sameSignal: (a, b) => nodeSignalMap.has(a) && nodeSignalMap.get(a).sig === nodeSignalMap.get(b)?.sig,
     shouldNpcStop,
     nextSignal,
     redStopTarget,

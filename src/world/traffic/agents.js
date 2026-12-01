@@ -13,6 +13,7 @@ import { RouteCursor } from "./graph.js";
 import { NpcPhysics } from "./npcPhysics.js";
 import { advanceNpcHeading, curveSpeedLimit, npcYawRate, pedalsForAccel, playerBusObstacle, steerInput, wrapAngle } from "./npcDriver.js";
 import { createSpawner } from "./spawner.js";
+import { createJunctionQueue } from "./junctionQueue.js";
 import { createJunctionPriority } from "./junctionPriority.js";
 import { bindTrafficStopLines, npcRedStopGap } from "./stopLines.js";
 
@@ -74,6 +75,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   let initialSeeded = false;
   let lastBusPoint = null;
   const junctionBusy = new Map();
+  const junctionQueueGap = createJunctionQueue(runtime, signalsApi, CFG.traffic.driver.minGap);
   const junctionPriority = createJunctionPriority(runtime, path, signalsApi, world.elevationAt);
   const stoppedForPlayer = new Set();
 
@@ -795,6 +797,12 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         let leadSpeed = gap?.leadSpeed ?? 0;
         let leadIsNpc = gap != null;
         gap = gap?.gap ?? Infinity;
+        const queueGap = junctionQueueGap(agent, buckets) + CFG.traffic.driver.minGap;
+        if (queueGap < gap) {
+          gap = queueGap;
+          leadSpeed = 0;
+          leadIsNpc = false;
+        }
         let stoppedForSignalOrBus = false;
         const priority = junctionPriority.npc(agent);
         if (Number.isFinite(priority?.stopDistance)) {

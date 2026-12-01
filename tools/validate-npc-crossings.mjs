@@ -6,6 +6,10 @@ import { RoutePath } from "../src/route/path.js";
 import { createTrafficAgents } from "../src/world/traffic/agents.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
 import { playerBusObstacle } from "../src/world/traffic/npcDriver.js";
+import { orientedBoxesOverlap } from "../src/world/traffic/dynamics.js";
+import { buildSignals } from "../src/world/traffic/signals.js";
+import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js";
+import { createJunctionQueue } from "../src/world/traffic/junctionQueue.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
 
 const ctx = loadPipelineContext("kyoto-18");
@@ -192,5 +196,64 @@ for (const speed of [4.24, 7]) {
   }
   assert.equal(truck.cursor.current.id, jonanExit);
   assert.ok(truck.cursor.distance > 26, "The oncoming truck must finish passing");
+}
+// At Iwanomotocho opposing right turns reach the two ends of the same
+// divided junction. Both cars can pass the other's stopped body on the
+// separate outbound lanes. Reserving the whole turns held them indefinitely.
+const medianSignals = buildSignals(new Scene(), path, { signals: network.signals });
+medianSignals.attachNodes(runtime);
+const medianTraffic = createTrafficAgents(new Scene(), path, runtime, { npcVehicleDefs: vehicles }, medianSignals, spawner);
+function placeAtMedian(id, route, distance, heading) {
+  const vehicle = medianTraffic.agents[id];
+  const first = runtime.paths.get(route[0]);
+  vehicle.cursor = new RouteCursor(runtime, first, 0, route, 0, true);
+  vehicle.cursor.ensureHorizon(first.length + 60);
+  vehicle.cursor.advance(first.length + distance);
+  const pose = vehicle.cursor.pose();
+  vehicle.outer.position.set(pose.x, pose.y + 0.04, pose.z);
+  vehicle.outer.rotation.y = vehicle.displayHeading = heading;
+  vehicle.v = 0;
+  vehicle.active = true;
+  return vehicle;
+}
+const southbound = ["way-48458934-3-f-lane-0", "way-63124503-3-f-lane-0", "way-968070098-8-r-lane-0"];
+const northbound = ["way-1061759834-1-f-lane-0", "way-63124503-3-r-lane-0", "way-63124503-2-r-lane-0"];
+const body = a => ({ x: a.outer.position.x, z: a.outer.position.z, y: a.outer.position.y + a.height / 2,
+  heading: a.outer.rotation.y, halfWidth: a.width / 2, halfLength: a.length / 2, height: a.height });
+const priority = createJunctionPriority(runtime, path, medianSignals);
+const approach = placeAtMedian(93, northbound, 6.953, 0.501);
+const other = placeAtMedian(14, southbound, 9.671, -2.837);
+const busAway = { s: 0, x: 1000, z: 1000, speed: 0, heading: 0 };
+other.v = 1;
+priority.update([approach, other], busAway, 0);
+assert.ok(Number.isFinite(priority.npc(approach)?.stopDistance), "Keep yielding to an occupied moving turn");
+const blocked = approach.cursor.poseAt(8);
+other.outer.position.set(blocked.x, blocked.y + 0.04, blocked.z);
+other.v = 0;
+priority.update([approach, other], busAway, 1);
+assert.ok(Number.isFinite(priority.npc(approach)?.stopDistance), "A stopped body in the exit lane still blocks entry");
+// On this road the first connector turns and the second runs straight.
+// A following truck must be able to fit its whole body beyond the crossing.
+const follower = placeAtMedian(52, southbound, 0.538, -1.541);
+const queueGap = createJunctionQueue(runtime, medianSignals, CFG.traffic.driver.minGap);
+const room = () => queueGap(follower, new Map([[other.cursor.current.id, [other]]]));
+assert.equal(room(), 0, "Hold the follower while the first car is still turning beside the median");
+other.cursor.advance(other.cursor.remainingOnCurrent() + runtime.paths.get(southbound[1]).length + 1);
+assert.equal(room(), 0, "A rear bumper still in the short median leaves too little space for the truck");
+other.cursor.advance(12);
+assert.equal(room(), Infinity, "Release the truck when its entire body will clear the first crossing");
+for (const phase of [0, 24, 34]) {
+  medianTraffic.reset();
+  const a = placeAtMedian(14, southbound, 9.671, -2.837);
+  const b = placeAtMedian(93, northbound, 6.953, 0.501);
+  for (const sig of medianSignals.signals) sig.phase = phase;
+  for (let i = 0; i < 45 / dt; i++) {
+    medianSignals.update(dt, 7104, 0);
+    medianTraffic.update(dt, 7104, [21.5, 1415.4, -18], 0, 0, 0);
+    assert.ok(!orientedBoxesOverlap(body(a), body(b)), "Opposing median turns must keep their bodies clear");
+    if (a.cursor.current.id === southbound[2] && b.cursor.current.id === northbound[2]) break;
+  }
+  assert.equal(a.cursor.current.id, southbound[2], "The southbound car must clear both nodes");
+  assert.equal(b.cursor.current.id, northbound[2], "The northbound car must clear both nodes");
 }
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");
