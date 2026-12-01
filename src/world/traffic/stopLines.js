@@ -1,4 +1,5 @@
 import { SIGNAL_STOP_LINE_OFFSET } from "./dynamics.js";
+import { createCrosswalkWait } from "./crosswalkWait.js";
 
 // The quad runs across the carriageway from the first to the second corner.
 // Opposing route markings are written in the route's frame, facing backwards.
@@ -178,9 +179,14 @@ function crossingDistance(item, stripe) {
 }
 
 export function bindTrafficStopLines(runtime, network, path) {
+  runtime.crosswalkWait = createCrosswalkWait(network?.overlays?.roads?.crosswalks);
   const lines = network?.overlays?.roads?.stopLines;
   const signalNodes = [...runtime.nodeById.values()].filter(node => node.signal && node.point);
-  for (const item of runtime.paths.values()) {
+  // A divided turn traverses the same graph nodes on a different curve.
+  // Measure any painted stop line on the curve that will actually cross it.
+  const turnSequences = [...(runtime.dividedTurns?.values() ?? [])].flatMap(variants => [...variants.values()]);
+  const allPaths = [...runtime.paths.values(), ...turnSequences.flat()];
+  for (const item of allPaths) {
     delete item.signalStops;
     delete item.junctionEntryDistance;
   }
@@ -189,8 +195,10 @@ export function bindTrafficStopLines(runtime, network, path) {
     return { distance: item.length - SIGNAL_STOP_LINE_OFFSET, node: item.edge.to, heading: runtime.edgeEndHeading.get(item.id) };
   }
   if (!lines?.length) {
-    for (const item of approaches) {
-      if (item.length >= SIGNAL_STOP_LINE_OFFSET + 3) item.signalStops = [fallbackStop(item)];
+    for (const item of allPaths) {
+      if (item.edge && runtime.nodeById.get(item.edge.to)?.signal && item.length >= SIGNAL_STOP_LINE_OFFSET + 3) {
+        item.signalStops = [fallbackStop(item)];
+      }
     }
     return;
   }
@@ -229,7 +237,7 @@ export function bindTrafficStopLines(runtime, network, path) {
       if (node && Math.hypot(signal.x - node.point[0], signal.z - node.point[1]) <= 25) stripe.node = node.id;
     }
   }
-  for (const item of runtime.paths.values()) {
+  for (const item of allPaths) {
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (const [x, , z] of item.points) {
       minX = Math.min(minX, x); maxX = Math.max(maxX, x);
@@ -264,7 +272,19 @@ export function bindTrafficStopLines(runtime, network, path) {
       }
     }
   }
-  for (const item of runtime.paths.values()) item.signalStops?.sort((a, b) => a.distance - b.distance);
+  for (const pieces of turnSequences) {
+    const approach = runtime.paths.get(pieces[0].connector.from);
+    // Preserve fallback targets on the approach, upstream of the curve.
+    for (const piece of pieces) {
+      for (const stop of runtime.paths.get(piece.id).signalStops ?? []) {
+        if (stop.distance < 0) (piece.signalStops ??= []).push(stop);
+      }
+    }
+    if (runtime.nodeById.get(approach.edge.to)?.signal && !approach.signalStops?.length && !pieces[0].signalStops?.length) {
+      pieces[0].signalStops = [{ ...fallbackStop(approach), distance: -SIGNAL_STOP_LINE_OFFSET }];
+    }
+  }
+  for (const item of allPaths) item.signalStops?.sort((a, b) => a.distance - b.distance);
 }
 
 // Arc distance from this vehicle's front bumper to an actual painted bar.

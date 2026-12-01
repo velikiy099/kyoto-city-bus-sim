@@ -1,4 +1,7 @@
+import { createDividedTurnPriority } from "./dividedTurnPriority.js";
+import { createTurnConflict } from "./turnConflict.js";
 import { CFG } from "../../config.js";
+import { laneCenterPoint } from "../../bus/autoSteering.js";
 import { BUS_FRONT_OFFSET } from "./dynamics.js";
 import { playerBusObstacle } from "./npcDriver.js";
 
@@ -67,6 +70,7 @@ function busRouteMovement(runtime, path, elevationAt, node, movements) {
 }
 
 export function createJunctionPriority(runtime, path, signals, elevationAt) {
+  const turnConflict = createTurnConflict(runtime);
   const movements = new Map(), route = [], conflictCache = new Map();
   for (const node of runtime.nodeById.values()) {
     const incoming = (node.incoming ?? []).map(id => runtime.edgeById.get(id)).filter(Boolean);
@@ -91,6 +95,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     }
   }
   route.sort((a, b) => a.line - b.line);
+  const dividedTurnPriority = createDividedTurnPriority(runtime, signals, turnConflict, route, path);
 
   // Sample both chosen connectors, including the lane ends at a zero-length
   // seam. Parallel left turns that actually clear each other can proceed.
@@ -125,6 +130,10 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   }
 
   function stillConflicts(a, b) {
+    if ((a.m.right || b.m.right) && headingDot(a.m.heading, b.m.heading) < -0.7) {
+      const shared = turnConflict(b.m.connector, b.actor, a.m.connector, a.actor);
+      return shared && (!b.inside || -b.distance - b.actor.length / 2 <= shared.last + 0.65);
+    }
     if (!conflictRange(a.m, b.m)) return false;
     if (!b.inside) return true;
     // A vehicle partway through a long connector no longer occupies all of
@@ -180,7 +189,14 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     return entries;
   }
 
-  const busId = {};
+  let currentBus;
+  function busPoseAt(distance) {
+    const s = currentBus.s + distance + CFG.bus.length / 2 - CFG.bus.rearOverhang;
+    const [x, z] = laneCenterPoint(path, s, currentBus.lat);
+    const [tx, tz] = path.getTangent(s);
+    return { x, z, y: elevationAt?.(s) ?? currentBus.y - CFG.bus.height / 2, heading: Math.atan2(tx, tz) };
+  }
+  const busId = { id: "player", length: CFG.bus.length, width: CFG.bus.width, height: CFG.bus.height, poseAt: busPoseAt };
   let stopVisits = new WeakMap();
   const limits = new Map();
   function busEntries(bus) {
@@ -206,13 +222,27 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     return theirETA < 5 && theirETA <= ourETA + 3;
   }
 
-  // Entering the junction does not give a right-turning vehicle precedence.
-  // It can wait in the junction until its front actually reaches the opposing
-  // lane. Once committed, leave the occupied crossing clear for it to exit.
+  // If opposite right turns share space, admit the committed / nearer driver
+  // first. This is an admission decision only for physically overlapping paths.
+  function otherRightFirst(a, b) {
+    if (!a.m.right || !b.m.right || headingDot(a.m.heading, b.m.heading) >= -0.7) return false;
+    if (a.inside !== b.inside) return b.inside;
+    return b.distance < a.distance - 0.05 || (Math.abs(a.distance - b.distance) <= 0.05 &&
+      (b.actor.id ?? b.m.id) < (a.actor.id ?? a.m.id));
+  }
+
   function rightTurnWait(a, b) {
-    if (!a.m.right || b.m.right || headingDot(a.m.heading, b.m.heading) > -0.7 || !stillConflicts(a, b)) return Infinity;
-    const distance = conflictRange(a.m, b.m).first + a.distance - 0.5;
-    return distance >= a.speed ** 2 / 6 - 0.1 ? Math.max(0, distance) : Infinity;
+    if (!a.m.right || headingDot(a.m.heading, b.m.heading) >= -0.7 ||
+        (b.m.right && !otherRightFirst(a, b)) || !stillConflicts(a, b)) return Infinity;
+    const overlap = turnConflict(a.m.connector, a.actor, b.m.connector, b.actor);
+    // Wait straight, with the front upstream of the turn and the whole body
+    // clear of the opposing lane. A vehicle already turning may only stop
+    // short of the shared space when it still has room to brake.
+    const available = a.distance + a.actor.length / 2 + overlap.first - 0.75;
+    const stage = Math.min(a.distance - 0.75, available);
+    const stop = a.distance >= -0.1 ? Math.max(0, stage) :
+      (available >= a.speed ** 2 / 6 - 0.1 ? Math.max(0, available) : Infinity);
+    return runtime.crosswalkWait?.(a.actor, stop, a.actor.poseAt) ?? stop;
   }
 
   // A stopped group can take turns only where the usual rule is left-side
@@ -295,6 +325,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   }
 
   function update(agents, bus, time, stoppedForBus) {
+    currentBus = bus;
     limits.clear();
     const groups = new Map();
     function add(entries, actor) {
@@ -338,12 +369,12 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
           // A red approach has no right of entry. Vehicles already in the
           // junction retain the space to clear irrespective of the light.
           if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
-          if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m)) {
+          if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m) || otherRightFirst(a, b)) {
             const median = medianStopDistance(a, b);
             if (median === Infinity) continue;
             // At a signal, wait short of the opposing lane itself. Stopping
             // before a second graph node can block both halves of a wide junction.
-            const staging = m.signal ? rightTurnWait(a, b) : Infinity;
+            const staging = rightTurnWait(a, b);
             let line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : (a.entry ?? a.distance) - yieldSetback;
             if (median != null) line = median;
             else if (Number.isFinite(staging)) line = staging;
@@ -371,10 +402,12 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         }
       }
     }
+    dividedTurnPriority(agents, bus, busId, time, limits, BUS_FRONT_OFFSET, busPoseAt);
   }
   return {
     update,
     npc: actor => limits.get(actor),
+    turnConflict,
     pathsConflict(left, right) {
       const a = movements.get(left.id), b = movements.get(right.id);
       return Boolean(a && b && conflictRange(a, b));

@@ -1,5 +1,6 @@
 import { CFG } from "../../config.js";
 import { clamp } from "./dynamics.js";
+import { fitRightTurnPaths } from "./rightTurnPaths.js";
 
 /**
  * コンパイル済み交通グラフのランタイム表現。
@@ -102,20 +103,24 @@ export function createGraphRuntime(trafficGraph) {
       const a = points[i - 1], b = points[i];
       cumulative.push(cumulative.at(-1) + Math.hypot(b[0] - a[0], b[2] - a[2]));
     }
-    paths.set(id, {
+    return {
       id,
       points,
       cumulative,
       length: cumulative.at(-1),
       ...extra,
-    });
+    };
   };
-  for (const edge of graph.edges ?? []) makePath(edge.id, edge.points, { edge });
+  for (const edge of graph.edges ?? []) {
+    const item = makePath(edge.id, edge.points, { edge });
+    if (item) paths.set(item.id, item);
+  }
   for (const connector of graph.connectors ?? []) {
     const points = connector.zeroLength
       ? [connector.points[0], connector.points.at(-1)]
       : tessellateBezier(connector.points);
-    makePath(connector.id, points, { connector });
+    const item = makePath(connector.id, points, { connector });
+    if (item) paths.set(item.id, item);
   }
   const edgeStartHeading = new Map();
   const edgeEndHeading = new Map();
@@ -129,6 +134,8 @@ export function createGraphRuntime(trafficGraph) {
     const b = path.points.at(-1);
     edgeEndHeading.set(edge.id, Math.atan2(b[0] - a[0], b[2] - a[2]));
   }
+  const dividedTurns = fitRightTurnPaths({ paths, connectorsByEdge, edgeStartHeading, edgeEndHeading, nodeById,
+    makePath, bezier: tessellateBezier });
 
   const pointInPolygon = (x, z, polygon) => {
     if (!Array.isArray(polygon) || polygon.length < 3) return false;
@@ -325,6 +332,8 @@ export function createGraphRuntime(trafficGraph) {
     continuingEdgeIds,
     edgeStartHeading,
     edgeEndHeading,
+    dividedTurns,
+    rightTurnPaths: (entryId, exitId) => dividedTurns.get(entryId)?.get(exitId) ?? null,
     uturnWindowMeters,
     isUturnHeadingChange,
     spawnEdges,
@@ -413,7 +422,8 @@ export class RouteCursor {
     const horizon = Math.max(0, meters);
     let blocked = false;
     let guard = 0;
-    while (this.entries.length && this.remainingDistance() < horizon && guard++ < 512) {
+    let choosingTurnExit = false;
+    while (this.entries.length && (this.remainingDistance() < horizon || choosingTurnExit) && guard++ < 512) {
       const tail = this.entries.at(-1).item;
       if (tail.edge) {
         let connectorPath = null;
@@ -452,6 +462,18 @@ export class RouteCursor {
           break;
         }
         this.entries.push({ item: connectorPath });
+        // Choose the far-side exit before reaching the first half of a
+        // divided junction. All three pieces depend on that choice.
+        if (choosingTurnExit) {
+          const entry = this.entries.at(-3).item;
+          const pieces = this.runtime.rightTurnPaths(entry.id, connectorPath.id);
+          if (pieces) {
+            for (let i = 0; i < 3; i++) this.entries.at(i - 3).item = pieces[i];
+            choosingTurnExit = false;
+            continue;
+          }
+        }
+        choosingTurnExit = this.runtime.dividedTurns?.has(connectorPath.id) ?? false;
       } else if (tail.connector) {
         const edgePath = this.runtime.paths.get(tail.connector.to);
         if (!edgePath) {

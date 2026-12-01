@@ -102,8 +102,8 @@ assert.equal(lit.rules.busTarget(greenBus.s), null, "A green approach does not y
 const turner = lit.car(south, outE);
 lit.rules.update([turner], greenBus, 1);
 assert.equal(lit.waiting(turner), true, "An opposing right turn yields to the through bus at green");
-assert.ok(lit.rules.npc(turner).stopDistance > turner.cursor.remainingOnCurrent() - turner.length / 2,
-  "At green, the turning vehicle can reach its waiting position inside a wide junction");
+assert.ok(lit.rules.npc(turner).stopDistance < turner.cursor.remainingOnCurrent() - turner.length / 2,
+  "At green, wait with the nose upstream of the turn while an oncoming bus passes");
 const stagingTurn = lit.car(south, outE, 0, 1.95);
 lit.rules.update([stagingTurn], greenBus, 2);
 assert.equal(lit.waiting(stagingTurn), true, "Even after entry, wait before crossing the oncoming lane");
@@ -217,7 +217,7 @@ function medianGap(length, followerLength, destination, leadSection, sameSignal 
     .map(([a, b, turn]) => ({ ...connector(a, b, turn), node: a.to }));
   const rt = createGraphRuntime({ nodes: [{ id: "first", signal: true }, { id: "second", signal: true }],
     edges: [outer, middle, right, straight], connectors: links });
-  const queueGap = createJunctionQueue(rt, { sameSignal: () => sameSignal }, 3.2);
+  const { queueGap } = createJunctionQueue(rt, { sameSignal: () => sameSignal }, 3.2);
   const actor = (size, via) => ({ active: true, length: size,
     cursor: new RouteCursor(rt, rt.paths.get(outer.id), 0, [outer.id, middle.id, via], 0, true) });
   const follower = actor(followerLength, "right"), lead = actor(4.5, destination);

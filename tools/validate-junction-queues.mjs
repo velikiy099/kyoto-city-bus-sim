@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Scene } from "three";
+import { CFG } from "../src/config.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createTrafficAgents } from "../src/world/traffic/agents.js";
 import { orientedBoxesOverlap } from "../src/world/traffic/dynamics.js";
@@ -25,14 +26,14 @@ signals.attachNodes(rt);
 const traffic = createTrafficAgents(new Scene(), path, rt, { world, npcVehicleDefs: defs }, signals,
   { spawnPoints: [], seedInitial() {}, update() {} });
 const rules = createJunctionPriority(rt, path, signals);
-const queueGap = createJunctionQueue(rt, signals, 3.2, rules.pathsConflict);
+const { queueGap, requiresBodyClearance } = createJunctionQueue(rt, signals, 3.2, rules.pathsConflict);
 const dt = 1 / 60;
 function step() {
   signals.update(dt, busS, 0);
   traffic.update(dt, busS, [center[0] + 65, center[1], 500], 0, 0, 65);
 }
-function place(index, route, distance, speed = 0) {
-  const vehicle = traffic.agents[index], item = rt.paths.get(route[0]);
+function place(index, route, distance, speed = 0, manager = traffic) {
+  const vehicle = manager.agents[index], item = rt.paths.get(route[0]);
   const cursor = new RouteCursor(rt, item, 0, route, 0, true);
   cursor.ensureHorizon(distance + 90);
   cursor.advance(distance);
@@ -50,12 +51,19 @@ const northExit = "way-968070110-0-f-lane-0", southExit = "way-27211288-11-r-lan
 const waiting = place(4, [fromWest, northMedian, northExit], rt.paths.get(fromWest).length - 8);
 const oncoming = place(17, [fromEast, southMedian, southExit], rt.paths.get(fromEast).length + 3);
 function gapAgainst(a, b) { return queueGap(a, new Map([[b.cursor.current.id, [b]]])); }
+assert.equal(gapAgainst(waiting, oncoming), Infinity,
+  "The revised opposing right turns leave room for a car and a truck together");
+// Two full-size buses still share space here. They must use it one at a time,
+// including while the leader's rear is still beside the far turn.
+const busBody = { length: CFG.bus.length, width: CFG.bus.width, height: CFG.bus.height,
+  wheelbase: CFG.bus.wheelbase, maxSteerRad: 42 * Math.PI / 180, steerSpeedFactor: 10 };
+const followingBus = { ...waiting, ...busBody }, opposingBus = { ...oncoming, ...busBody };
 for (let i = 0; i < 3; i++) {
-  queueGap(oncoming, new Map());
-  assert.ok(Number.isFinite(gapAgainst(waiting, oncoming)), "Wait for the opposing right turn to clear the median");
-  oncoming.cursor.advance(oncoming.cursor.remainingOnCurrent() + 0.5);
+  queueGap(opposingBus, new Map());
+  assert.ok(Number.isFinite(gapAgainst(followingBus, opposingBus)), "Hold an overlapping opposing bus turn");
+  opposingBus.cursor.advance(opposingBus.cursor.remainingOnCurrent() + 0.5);
 }
-assert.equal(gapAgainst(waiting, oncoming), Infinity);
+assert.equal(gapAgainst(followingBus, opposingBus), Infinity);
 
 const parallel1 = "way-968070109-2-f-lane-1", exit0 = "way-27029347-0-f-lane-0", exit1 = "way-27029347-0-f-lane-1";
 const through = place(4, [fromWest, exit0], rt.paths.get(fromWest).length - 8);
@@ -68,6 +76,20 @@ const oldBucket = merging.cursor.current.id;
 merging.cursor.advance(merging.cursor.remainingOnCurrent() + 1);
 assert.equal(queueGap(through, new Map([[oldBucket, [merging]], [parallel1, [{ active: false, cursor: null }]]])),
   Infinity, "Vehicles that moved to another path or despawned during this frame must leave the old queue");
+
+// At Koin-Bojo and Omiya-Gojo a straight and a left turn from one lane
+// continue to use ordinary following and signal priorities.
+for (const [from, straight, left] of [
+  ["way-26950287-0-f-lane-0", "way-462459519-0-f-lane-0", "way-462459520-0-f-lane-0"],
+  ["way-33884448-3-f-lane-0", "way-41524268-0-f-lane-0", "way-531155907-0-f-lane-0"],
+]) {
+  const end = rt.paths.get(from).length;
+  const follower = place(4, [from, straight], end - 8);
+  const turner = place(5, [from, left], end + 1);
+  assert.equal(gapAgainst(follower, turner), Infinity, "A single signal must not reserve the entire turn");
+  assert.equal(requiresBodyClearance(follower.cursor), false);
+  assert.equal(requiresBodyClearance(turner.cursor), false);
+}
 
 // A stopped truck turning from the same lane can have its rear across the
 // straight connector. Releasing a projection timeout must not release its body.
@@ -83,9 +105,27 @@ for (let frame = 0; frame < 6 / dt; frame++) {
   assert.equal(orientedBoxesOverlap(box(truck), box(following)), false, "The follower drove into the stopped turn");
 }
 
+// A short queue can come to rest with only its front past the paint. The
+// crossing is still ahead, so the first new green belongs to cross traffic.
+let red = true;
+const phaseTraffic = createTrafficAgents(new Scene(), path, rt, { world, npcVehicleDefs: defs },
+  { shouldNpcStop: () => red, sameSignal: signals.sameSignal }, { spawnPoints: [], seedInitial() {}, update() {} });
+const painted = rt.paths.get(fromEast).signalStops.find(s => s.node === rt.edgeById.get(fromEast).to);
+const queued = place(0, [fromEast, southMedian, southExit], painted.distance - 4.5 / 2 + 0.2, 0, phaseTraffic);
+const before = queued.cursor.distance;
+function runPhase(seconds) {
+  for (let f = 0; f < seconds / dt; f++) phaseTraffic.update(dt, busS, [center[0] + 65, center[1], 500], 0, 0, 65);
+}
+runPhase(4);
+assert.ok(queued.v < 0.01 && Math.abs(queued.cursor.distance - before) < 0.02,
+  "A stopped vehicle must not restart into the crossing on red");
+red = false;
+runPhase(8);
+assert.notEqual(queued.cursor.current.id, fromEast, "The queued vehicle departs when its own green returns");
+
 // Six real approaches receive five vehicles each. These reproducible fleets
 // include crossing straight lanes, opposing right turns, cars and trucks.
-function runFleet(planSeed, phase) {
+function runFleet(planSeed, phase, spawnEvery = 15) {
   traffic.reset();
   for (const signal of signals.signals) signal.phase = phase;
   const random = () => (planSeed = (Math.imul(1664525, planSeed) + 1013904223) >>> 0) / 2 ** 32;
@@ -102,8 +142,8 @@ function runFleet(planSeed, phase) {
   }));
   const fleet = [];
   let finished = 0;
-  for (let f = 0; f < 168 / dt && finished < 30; f++) {
-    if (f % 15 === 0) {
+  for (let f = 0; f < 210 / dt && finished < 30; f++) {
+    if (f % spawnEvery === 0) {
       for (const queue of queues) {
         const route = queue[0];
         if (!route || fleet.some(a => a.active && a.cursor.current.id === route[0] && a.cursor.distance < 16.4)) continue;
@@ -125,8 +165,42 @@ function runFleet(planSeed, phase) {
       }
     }
   }
-  assert.equal(finished, 30, "All approaches must discharge within four signal cycles");
+  assert.equal(finished, 30, "Allow queued vehicles to take the next green; all approaches must clear within five cycles");
 }
 runFleet(214814970, 24);
 runFleet(3302955451, 34);
-console.log("Kujo-Shin-Senbon conflicting paths, timeout clearance and two 30-vehicle fleets passed.");
+// These two platoons pause between the painted stop bar and the actual
+// crossing before the phase changes. They must stay put on red, then clear.
+runFleet(735695361, 30, 30);
+runFleet(564208755, 40, 30);
+// At Kujo-Omiya the first connector crosses one carriageway straight, then
+// the right turn crosses the far one. A low-speed right turn must finish
+// braking while the second oncoming car still has the shared lane.
+const allGreen = { shouldNpcStop: () => false, sameSignal: signals.sameSignal };
+const divided = createTrafficAgents(new Scene(), path, rt, { world, npcVehicleDefs: defs }, allGreen,
+  { spawnPoints: [], seedInitial() {}, update() {} });
+const right = ["way-724814700-3-f-lane-1", "way-968070113-0-f-lane-1", "way-968070112-0-f-lane-1"];
+const straight = ["way-27574563-9-f-lane-0", "way-968070113-0-r-lane-0", "way-724814700-3-r-lane-0"];
+const [x, z] = rt.nodeById.get(rt.edgeById.get(right[0]).to).point;
+const fleet = [
+  place(0, right, rt.paths.get(right[0]).length - 9, 3.5, divided),
+  place(1, straight, rt.paths.get(straight[0]).length - 12, 3.5, divided),
+  place(3, straight, rt.paths.get(straight[0]).length - 24, 3.5, divided),
+];
+const cleared = [];
+for (let t = 0; t < 60 && cleared.length < 3; t += dt) {
+  divided.update(dt, 0, [x + 70, z + 5, 500], 0, 0, 0);
+  for (const car of fleet.filter(c => c.active)) {
+    for (const other of fleet.filter(c => c !== car && c.active)) {
+      assert.equal(orientedBoxesOverlap(box(car), box(other)), false, "Keep the second oncoming car's lane clear");
+    }
+    const exit = car === fleet[0] ? right.at(-1) : straight.at(-1);
+    if (car.cursor.current.id === exit && car.cursor.distance > 4) {
+      cleared.push(car);
+      car.active = false;
+    }
+  }
+}
+assert.deepEqual(cleared.map(car => car.id), [fleet[1].id, fleet[2].id, fleet[0].id],
+  "Both through cars must clear the divided junction before the right turn");
+console.log("Divided-junction turn clearance, crossing priority and four 30-vehicle fleets passed.");

@@ -77,7 +77,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   let lastBusPoint = null;
   const junctionBusy = new Map();
   const junctionPriority = createJunctionPriority(runtime, path, signalsApi, world.elevationAt);
-  const junctionQueueGap = createJunctionQueue(runtime, signalsApi, CFG.traffic.driver.minGap, junctionPriority.pathsConflict);
+  const junctionQueue = createJunctionQueue(runtime, signalsApi, CFG.traffic.driver.minGap, junctionPriority.pathsConflict, junctionPriority.turnConflict);
   const stoppedForPlayer = new Set();
 
   const countActive = () => agents.reduce((count, agent) => count + (agent.active ? 1 : 0), 0);
@@ -798,7 +798,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         let leadSpeed = gap?.leadSpeed ?? 0;
         let leadIsNpc = gap != null;
         gap = gap?.gap ?? Infinity;
-        const queueGap = junctionQueueGap(agent, buckets, simulationTime) + CFG.traffic.driver.minGap;
+        const queueGap = junctionQueue.queueGap(agent, buckets, simulationTime) + CFG.traffic.driver.minGap;
         if (queueGap < gap) {
           gap = queueGap;
           leadSpeed = 0;
@@ -895,14 +895,15 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         }
         // 優先関係とは別に、すでに進路を塞いでいる他車との接触を避ける。
         const ownPose = agent.cursor.pose();
-        if (ownPose) {
+        const bypassingYield = simulationTime < agent.yieldBypassUntil;
+        if (ownPose && (!bypassingYield || junctionQueue.requiresBodyClearance(agent.cursor))) {
           for (const other of agents) {
             if (other === agent || !other.active) continue;
             if (Math.abs(other.outer.position.y - agent.outer.position.y) >= 3.0) continue;
             const ox = other.outer.position.x, oz = other.outer.position.z;
             if (Math.hypot(ox - ownPose.x, oz - ownPose.z) > 28) continue;
 
-            if (simulationTime < agent.yieldBypassUntil) {
+            if (bypassingYield) {
               // A timeout can release two misleading centreline projections.
               // It cannot release space occupied by the other vehicle's body.
               const obstacle = playerBusObstacle(agent, { ...agentPose(other), speed: 0 }, speed, path);

@@ -1,6 +1,8 @@
+import { createTurnConflict } from "./turnConflict.js";
+
 // Keep space for the full vehicle between the two halves of a divided junction.
-export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
-  const medians = new Map(), competingMoves = new Map(), enteredByRightTurn = new WeakMap();
+export function createJunctionQueue(runtime, signals, minGap, pathsConflict, turnConflict = createTurnConflict(runtime)) {
+  const medians = new Map(), competingMoves = new Map(), entryByCursor = new WeakMap();
   const rightTurn = move => move.right || move.turnDirection === "right";
   for (const edge of runtime.edgeById.values()) {
     if (!runtime.nodeById.get(edge.from)?.signal || !runtime.nodeById.get(edge.to)?.signal ||
@@ -9,9 +11,24 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
     medians.set(edge.id, { length: runtime.paths.get(edge.id).length, exits,
       rightExits: new Set(exits.filter(rightTurn).map(c => c.id)) });
   }
+  // Competing parallel green lanes occur where a divided multi-lane road
+  // crosses a side road with only a single lane each way through its median.
+  const hasParallelApproach = node => node.incoming?.some(id => {
+    const e = runtime.edgeById.get(id);
+    return e?.oneway && e.laneCount > 1;
+  });
+  const sharedTurnNodes = new Set();
   for (const [id, median] of medians) {
-    const edge = runtime.edgeById.get(id), far = runtime.nodeById.get(edge.to);
-    median.oncoming = (far.outgoing ?? []).filter(id => runtime.edgeById.get(id)?.to === edge.from);
+    const edge = runtime.edgeById.get(id);
+    const far = runtime.nodeById.get(edge.to);
+    const oncoming = (far.outgoing ?? []).filter(id => medians.has(id) && runtime.edgeById.get(id).to === edge.from);
+    if (!oncoming.length) continue;
+    if (edge.laneCount === 1 && median.length < 2 * minGap &&
+        hasParallelApproach(runtime.nodeById.get(edge.from)) && hasParallelApproach(far)) {
+      sharedTurnNodes.add(edge.from);
+      sharedTurnNodes.add(edge.to);
+    }
+    median.oncoming = oncoming;
     median.oncomingEntries = (far.incoming ?? []).flatMap(id => (runtime.connectorsByEdge.get(id) ?? [])
       .filter(c => median.oncoming.includes(c.to)));
   }
@@ -32,20 +49,32 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
   // Two right turns can leave both vehicles facing diagonally across a short
   // median. A straight-through driver also needs to clear a right turn from
   // the other end until its rear has reached the far side.
-  function oncomingFirst(median, agent, distance, turning, buckets, time) {
-    const conflicts = other => turning || enteredByRightTurn.get(other.cursor) !== false;
+  function oncomingFirst(median, agent, distance, move, buckets, time) {
+    const conflicts = (other, entry) => entry && (rightTurn(move) || rightTurn(entry)) &&
+      turnConflict(move, agent, entry, other);
+    function occupiedMedian(other, id) {
+      const cursor = other.cursor, remembered = entryByCursor.get(cursor);
+      if (remembered?.to === id) return conflicts(other, remembered);
+      // With a fresh cursor already in the median, use the planned approach
+      // when known. Otherwise protect the observed occupied lane until the
+      // tail clears; only a possible conflicting entry can hold the driver.
+      const i = cursor.currentPlannedIndex;
+      const previous = cursor.plannedSequence?.[i] === id ? cursor.plannedSequence[i - 1] : null;
+      return median.oncomingEntries.some(entry => entry.to === id &&
+        (!previous || entry.id === previous || entry.from === previous) && conflicts(other, entry));
+    }
     for (const id of median.oncoming) {
-      if (occupied(buckets, id, conflicts)) return true;
+      if (occupied(buckets, id, other => occupiedMedian(other, id))) return true;
       const exits = runtime.connectorsByEdge.get(id) ?? [];
       if (exits.some(c => occupied(buckets, c.id, other =>
-        conflicts(other) && other.cursor.distance < other.length / 2 + minGap))) return true;
+        other.cursor.distance < other.length / 2 + minGap && occupiedMedian(other, id)))) return true;
     }
-    for (const move of median.oncomingEntries) {
-      if (!turning && !rightTurn(move)) continue;
-      if (occupied(buckets, move.id)) return true;
-      if (signals.shouldNpcStop?.(move.node, runtime.edgeEndHeading.get(move.from), time)) continue;
-      if (occupied(buckets, move.from, other => other.cursor.entries[1]?.item.id === move.id &&
-          arrivesFirst(other, agent, distance, Math.max(8, other.v * 2)))) return true;
+    for (const entry of median.oncomingEntries) {
+      if (!rightTurn(move) && !rightTurn(entry)) continue;
+      if (occupied(buckets, entry.id, other => conflicts(other, entry))) return true;
+      if (signals.shouldNpcStop?.(entry.node, runtime.edgeEndHeading.get(entry.from), time)) continue;
+      if (occupied(buckets, entry.from, other => other.cursor.entries[1]?.item.id === entry.id &&
+          arrivesFirst(other, agent, distance, Math.max(8, other.v * 2)) && conflicts(other, entry))) return true;
     }
     return false;
   }
@@ -62,12 +91,16 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
       const heading = runtime.edgeEndHeading.get(move.from);
       for (const id of node.incoming ?? []) {
         const median = medians.get(id);
-        const parallel = Math.cos(runtime.edgeEndHeading.get(id) - heading) > 0.86;
+        const alignment = Math.cos(runtime.edgeEndHeading.get(id) - heading);
+        const parallel = alignment > 0.86;
         if (!parallel && (!median || medians.has(move.from))) continue;
         for (const other of runtime.connectorsByEdge.get(id) ?? []) {
           if (!sharesSpace(move, other)) continue;
           if (parallel) sameDirection.push(other);
-          if (median && !medians.has(move.from)) fromMedian.push({ median, other });
+          // An opposing right turn can be waiting on the median for this
+          // straight or left movement. It has no claim to the exit lane yet.
+          const yieldingRight = alignment < -0.7 && rightTurn(other) && !rightTurn(move);
+          if (median && !medians.has(move.from) && !yieldingRight) fromMedian.push({ median, other });
         }
       }
     }
@@ -96,18 +129,18 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
     return false;
   }
 
-  return function queueGap(agent, buckets, time = 0) {
+  function queueGap(agent, buckets, time = 0) {
     const cursor = agent.cursor, currentTurn = cursor.current?.connector;
-    if (medians.has(currentTurn?.to)) enteredByRightTurn.set(cursor, Boolean(rightTurn(currentTurn)));
+    if (medians.get(currentTurn?.to)?.oncoming) entryByCursor.set(cursor, currentTurn);
     let distance = -cursor.distance;
     for (const { item } of cursor.entries) {
       if (distance > 40) break;
       const move = item.connector, median = medians.get(move?.to);
       const nose = distance - agent.length / 2;
-      if (move && distance > 0 && crossingOccupied(move, agent, nose, buckets)) return Math.max(0, nose - minGap);
+      if (sharedTurnNodes.has(move?.node) && distance > 0 && crossingOccupied(move, agent, nose, buckets)) return Math.max(0, nose - minGap);
       if (median && median.length < agent.length + 2 * minGap) {
         const turnsOnEntry = rightTurn(move);
-        if (distance > 0 && oncomingFirst(median, agent, nose, turnsOnEntry, buckets, time)) {
+        if (median.oncoming && distance > 0 && oncomingFirst(median, agent, nose, move, buckets, time)) {
           return Math.max(0, nose - minGap);
         }
         const turning = other => other !== agent &&
@@ -122,5 +155,14 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict) {
       distance += item.length;
     }
     return Infinity;
-  };
+  }
+
+  function requiresBodyClearance(cursor) {
+    const { connector, edge } = cursor.current;
+    if (connector) return sharedTurnNodes.has(connector.node);
+    return edge && ((sharedTurnNodes.has(edge.to) && cursor.remainingOnCurrent() < 28) ||
+      (sharedTurnNodes.has(edge.from) && cursor.distance < 12));
+  }
+
+  return { queueGap, requiresBodyClearance };
 }

@@ -89,7 +89,10 @@ for (const exit of ["way-1214953113-0-f-lane-0", "way-1214953113-0-f-lane-1"]) {
 // At Kujo-Omiya a car catches a bus on its rear flank while both turn.
 // Its lane clears the present bus body but reaches its side two seconds later.
 const kujoApproach = "way-724814700-3-f-lane-0", kujoExit = "way-968070113-0-f-lane-0";
-const kujoCar = startNpc(kujoApproach, kujoExit, runtime.paths.get(kujoApproach).length + 13.962, 5.862, "car", ["way-968070112-0-f-lane-0"]);
+// Restore the car already committed to its recorded approach. Starting it
+// before the junction selects the new continuous turn and a different pose.
+const kujoEntry = runtime.connectorsByEdge.get(kujoApproach).find(move => move.to === kujoExit);
+const kujoCar = startNpc(kujoEntry.id, kujoExit, 13.962, 5.862, "car", ["way-968070112-0-f-lane-0"]);
 kujoCar.outer.rotation.y = kujoCar.displayHeading = -0.139859;
 const kujoHeading = -0.63081, axleToCenter = B.length / 2 - B.rearOverhang;
 const kujoBus = {
@@ -208,10 +211,14 @@ medianSignals.attachNodes(runtime);
 const medianTraffic = createTrafficAgents(new Scene(), path, runtime, { npcVehicleDefs: vehicles }, medianSignals, spawner);
 function placeNearJunction(id, route, distance, heading) {
   const vehicle = medianTraffic.agents[id];
-  const first = runtime.paths.get(route[0]);
-  vehicle.cursor = new RouteCursor(runtime, first, 0, route, 0, true);
-  vehicle.cursor.ensureHorizon(first.length + 60);
-  vehicle.cursor.advance(first.length + distance);
+  // A positive distance restores an already committed vehicle on its
+  // recorded connector. A negative distance is still on the approach.
+  const entry = distance >= 0 && runtime.connectorsByEdge.get(route[0]).find(move => move.to === route[1]);
+  const sequence = entry ? [entry.id, ...route.slice(1)] : route;
+  const first = runtime.paths.get(sequence[0]);
+  vehicle.cursor = new RouteCursor(runtime, first, entry ? 0 : first.length + distance, sequence, 0, true);
+  vehicle.cursor.ensureHorizon(60);
+  if (entry) vehicle.cursor.advance(distance);
   const pose = vehicle.cursor.pose();
   vehicle.outer.position.set(pose.x, pose.y + 0.04, pose.z);
   vehicle.outer.rotation.y = vehicle.displayHeading = heading;
@@ -238,7 +245,7 @@ assert.ok(Number.isFinite(priority.npc(approach)?.stopDistance), "A stopped body
 // On this road the first connector turns and the second runs straight.
 // A following truck must be able to fit its whole body beyond the crossing.
 const follower = placeNearJunction(52, southbound, 0.538, -1.541);
-const queueGap = createJunctionQueue(runtime, medianSignals, CFG.traffic.driver.minGap);
+const { queueGap } = createJunctionQueue(runtime, medianSignals, CFG.traffic.driver.minGap);
 const room = () => queueGap(follower, new Map([[other.cursor.current.id, [other]]]));
 assert.equal(room(), 0, "Hold the follower while the first car is still turning beside the median");
 other.cursor.advance(other.cursor.remainingOnCurrent() + runtime.paths.get(southbound[1]).length + 1);
