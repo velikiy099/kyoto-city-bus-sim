@@ -181,8 +181,8 @@
       "fromStop": "小枝橋",
       "fromOffsetM": 365,
       "holdFromOffsetM": 405,
-      "holdToOffsetM": 470,
-      "toOffsetM": 481,
+      "holdToOffsetM": 464,
+      "toOffsetM": 491,
       "target": "rightmost"
     }
   ]

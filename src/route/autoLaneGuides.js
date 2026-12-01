@@ -42,3 +42,33 @@ export function compileAutoLaneGuides(definitions, { stops, nodes, trafficPaths 
   }
   return guides;
 }
+
+export function smoothstep01(value) {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+function guideSampleLateralAt(samples, s) {
+  if (!samples?.length) return 0;
+  if (s <= samples[0][0]) return samples[0][1];
+  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
+  let lo = 0, hi = samples.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid][0] <= s) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo], b = samples[hi];
+  const t = (s - a[0]) / Math.max(1e-6, b[0] - a[0]);
+  return a[1] + (b[1] - a[1]) * t;
+}
+
+export function guideLateralAt(guide, s) {
+  if (s < guide.fromS || s > guide.toS) return 0;
+  const baseLat = guideSampleLateralAt(guide.samples, s);
+  if (s < guide.holdFromS) {
+    return baseLat * smoothstep01((s - guide.fromS) / Math.max(1e-6, guide.holdFromS - guide.fromS));
+  }
+  if (s <= guide.holdToS) return baseLat;
+  return baseLat * (1 - smoothstep01((s - guide.holdToS) / Math.max(1e-6, guide.toS - guide.holdToS)));
+}

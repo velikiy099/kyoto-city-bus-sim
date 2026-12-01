@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import "./style.css";
 import { CFG } from "./config.js";
+import { guideLateralAt, smoothstep01 } from "./route/autoLaneGuides.js";
 import { loadSessionBundle } from "./route/loadSession.js";
 import { listRoutes, resolveRouteId } from "./route/routeRegistry.js";
 import { input } from "./input.js";
@@ -436,11 +437,6 @@ function autoStopTarget() {
   return null;
 }
 
-function smoothstep01(value) {
-  const t = Math.max(0, Math.min(1, value));
-  return t * t * (3 - 2 * t);
-}
-
 function autoDockLateralAt(s, stop) {
   if (!stop?.dockLateral || state.waitingDepart) return 0;
   const target = stop.s - DOOR_OFFSET;
@@ -454,21 +450,6 @@ function autoDockLateralAt(s, stop) {
   return stop.dockLateral * (1 - smoothstep01((s - target) / depart));
 }
 
-function guideSampleLateralAt(samples, s) {
-  if (!samples?.length) return 0;
-  if (s <= samples[0][0]) return samples[0][1];
-  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
-  let lo = 0, hi = samples.length - 1;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid][0] <= s) lo = mid;
-    else hi = mid;
-  }
-  const a = samples[lo], b = samples[hi];
-  const t = (s - a[0]) / Math.max(1e-6, b[0] - a[0]);
-  return a[1] + (b[1] - a[1]) * t;
-}
-
 function laneGuideAt(s) {
   return route.autoLaneGuides?.find(guide => s >= guide.fromS && s <= guide.toS);
 }
@@ -476,12 +457,7 @@ function laneGuideAt(s) {
 function autoLaneGuideLateralAt(s) {
   const guide = laneGuideAt(s);
   if (!guide || guide === deferredLaneGuide) return 0;
-  const baseLat = guideSampleLateralAt(guide.samples, s);
-  if (s < guide.holdFromS) {
-    return baseLat * smoothstep01((s - guide.fromS) / Math.max(1e-6, guide.holdFromS - guide.fromS));
-  }
-  if (s <= guide.holdToS) return baseLat;
-  return baseLat * (1 - smoothstep01((s - guide.holdToS) / Math.max(1e-6, guide.toS - guide.holdToS)));
+  return guideLateralAt(guide, s);
 }
 
 function autoTrafficLane(stop, stopS, lookaheadS) {

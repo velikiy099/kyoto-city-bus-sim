@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Object3D } from "three";
-import { autoSteerTargetS } from "../src/bus/autoSteering.js";
+import { guideLateralAt } from "../src/route/autoLaneGuides.js";
+import { autoSteerTargetS, laneCenterPoint } from "../src/bus/autoSteering.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
 import { CFG } from "../src/config.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
@@ -23,7 +24,8 @@ const network = read(paths.drivingNetwork);
 // Simulate upgrading the game while retaining the previously generated local map.
 const staleGuide = { label: "千本御池右折", samples: [[508.397, 2.108], [514.695, 2.376]] };
 const cachedGuides = network.autoLaneGuides.map(guide =>
-  guide.label === "千本十条右折" ? { ...guide, holdToS: 5820.059, toS: 5830.059 } : guide);
+  guide.label === "小枝橋東詰右折" ? { ...guide, holdToS: 8501.657, toS: 8512.657 }
+    : guide.label === "千本十条右折" ? { ...guide, holdToS: 5820.059, toS: 5830.059 } : guide);
 const cached = { ...network, autoLaneGuides: [...cachedGuides, staleGuide] };
 const definitions = ROUTES["kyoto-18"].autoLaneGuides;
 const runtime = createRouteRuntime(read(paths.routeFile), cached, {}, definitions);
@@ -51,9 +53,10 @@ const canopy = [[-1.7, -0.62], [-0.05, -0.62], [-0.05, 3.38], [-1.7, 3.38]];
 collisions.addPrism(canopy.map(([dx, dz]) => [x + dx, z + dz]), terminal.pose.y + 2.51, terminal.pose.y + 2.72);
 
 const { wheelbase, length, width, height, rearOverhang } = CFG.bus;
-function drive(stop, startS, initialSpeed, throughS) {
+function drive(stop, startS, initialSpeed, throughS, guide, inspect) {
   let s = startS;
-  const [x, z] = path.getPoint(s), [fx, fz] = path.getTangent(s);
+  const [x, z] = laneCenterPoint(path, s, guide ? guideLateralAt(guide, s) : 0);
+  const [fx, fz] = path.getTangent(s);
   const bus = new BusPhysics(x, z, Math.atan2(fx, fz));
   bus.v = initialSpeed;
   const target = stop.s - wheelbase - 1.3;
@@ -61,9 +64,11 @@ function drive(stop, startS, initialSpeed, throughS) {
     const lookahead = autoSteerTargetS(bus, path, s);
     const phase = lookahead <= target ? 1 - (target - lookahead) / 60 : 1 - (lookahead - target) / 30;
     const t = Math.max(0, Math.min(1, phase));
-    const lateral = stop.dockLateral * t * t * (3 - 2 * t);
+    const lateral = guide ? guideLateralAt(guide, lookahead) : stop.dockLateral * t * t * (3 - 2 * t);
     bus.step(1 / 60, autoDriveInput(bus, path, s, target, lateral, Infinity, runtime.speedLimitAt, lookahead));
-    s = path.closestS([bus.x, bus.z], s).s;
+    const projected = path.closestS([bus.x, bus.z], s);
+    s = projected.s;
+    inspect?.(projected);
     const [fx, fz] = bus.forward;
     const centerOffset = length / 2 - rearOverhang;
     assert.equal(collisions.intersects({
@@ -89,13 +94,39 @@ drive(stops[1], 450, 0, stopApproach);
 // northbound bar must leave the full body of the turning bus room to pass.
 const graph = createGraphRuntime(network.trafficGraph);
 bindTrafficStopLines(graph, cached, path);
-const northbound = graph.paths.get("way-968070110-0-r-lane-0");
-const pose = graph.sample(northbound, northbound.signalStops[0].distance - length / 2);
-const queuedBus = new Object3D();
-queuedBus.position.set(pose.x, pose.y, pose.z);
-queuedBus.rotation.y = pose.heading;
-collisions.addMovingBox(queuedBus, { height, halfLength: length / 2, halfWidth: width / 2 });
+function addBusAtStopLine(edgeId) {
+  const edge = graph.paths.get(edgeId);
+  const pose = graph.sample(edge, edge.signalStops[0].distance - length / 2);
+  const queuedBus = new Object3D();
+  queuedBus.position.set(pose.x, pose.y, pose.z);
+  queuedBus.rotation.y = pose.heading;
+  collisions.addMovingBox(queuedBus, { height, halfLength: length / 2, halfWidth: width / 2 });
+}
+addBusAtStopLine("way-968070110-0-r-lane-0");
 const kujo = network.turnIntersections.find(turn => turn.crossName === "新千本通");
 drive(stops.find(stop => stop.name === "唐戸町"), kujo.sIn - 45, 8, kujo.sOut + 25);
+// At Koeda Bridge the steering guide starts in the right-turn lane, 4.5 m
+// from the route line. Bringing it back over just 11 m made the bus steer
+// left before the right turn and swing into the southeast signal pole.
+const signal = network.signals.find(item => item.name === "小枝橋南詰・千本通");
+for (const head of signal.heads) {
+  const [x, z] = head.pole;
+  const radius = 0.09;
+  collisions.addPrism([[x-radius, z-radius], [x+radius, z-radius], [x+radius, z+radius], [x-radius, z+radius]],
+    head.poleY, head.poleY + 6);
+}
+addBusAtStopLine("way-621847400-0-f-lane-0"); // on the exit, facing the turning bus
+addBusAtStopLine("way-957148643-2-f-lane-0"); // opposing approach, both lanes occupied
+addBusAtStopLine("way-957148643-2-f-lane-1");
+const koedaGuide = runtime.route.autoLaneGuides.find(guide => guide.label === "小枝橋東詰右折");
+const turn = network.turnIntersections.find(turn => Math.abs(turn.s - signal.s) < 3);
+const rearAtLine = signal.stopLineS - (length - rearOverhang);
+const exitStop = stops.find(stop => stop.name === "城南宮道");
+function checkKoedaLane({ s, lateral }) {
+  if (Math.abs(s - rearAtLine) < 0.15) assert.ok(lateral > 4.2, "Stay in the right-turn lane at the stop line");
+  if (s > turn.sOut + 1) assert.ok(Math.abs(lateral) < 0.8, "Finish the turn in the outbound lane");
+}
+drive(exitStop, koedaGuide.fromS - 3, 7, turn.sOut + 20, koedaGuide, checkKoedaLane);
+drive(exitStop, rearAtLine, 0, turn.sOut + 20, koedaGuide, checkKoedaLane);
 drive(terminal, terminal.s - 100, 0);
-console.log("Demo steering cleared the Senbon-Oike median, Kujō-Shinsenbon queue and terminal shelter.");
+console.log("Demo steering cleared the Senbon-Oike median, Kujō-Shinsenbon queue, Koeda Bridge signal and opposing queues, and terminal shelter.");
