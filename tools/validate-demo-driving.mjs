@@ -32,9 +32,22 @@ assert.equal(gap(car(-25, 28, Math.PI / 2, 4)), null,
   "A distant crossing behind the normally braking bus should not trigger an early warning");
 assert.equal(gap(car(6, 48, Math.PI / 2, 5)), null, "Release the brake after cross traffic clears");
 assert.equal(gap(car(-3.4, 45, Math.PI, 8)), null, "An oncoming vehicle in its own lane can pass");
+const truck = { ...car(3.4, 62, Math.PI + 0.045, 5), width: 2.15, length: 6.6 };
+const passingGap = accel => demoTrafficGap([truck], path, () => 0, 20, 0, 80, { ...bus, v: 10, accel });
+assert.equal(passingGap(-1), null, "The bus clears a narrowing before the oncoming truck arrives");
+assert.notEqual(passingGap(-3.8), null, "An already braking bus still occupies the narrowing when the truck arrives");
+assert.notEqual(gap(car(0, 55, Math.PI, 7)), null, "Reserve the lane for an oncoming vehicle already occupying it");
 assert.equal(gap(car(0, 10, 0, 14)), null, "A following car must not make the bus brake ahead of it");
 assert.notEqual(gap(car(-3.2, 10, 0, 13), () => 3.2), null,
   "Let the faster car in the destination lane pass before merging");
+// At Senbon-Jujo the bus turns away from a truck approaching from behind
+// in the adjacent through lane. Stopping there would put its tail in the
+// truck's way, while both vehicles have clearance under normal braking.
+const passingTruck = { ...car(-2.6, 26, 0, 8.5), length: 6.6, width: 2.15 };
+const turningBus = { ...bus, z: 50, v: 6.3 };
+const passGap = target => demoTrafficGap([passingTruck], path, () => 0, 50, 0, 60, turningBus, () => target);
+assert.equal(passGap(-2), null, "Keep clearing the through lane during the turn");
+assert.notEqual(passGap(2.6), null, "Yield when instead merging into the overtaking truck's lane");
 // The Shijo-Omiya approach curves between the bus and a car 25 m behind.
 // On the tangent at the bus, even a car in the same lane looks one lane over.
 const bend = new RoutePath(Array.from({ length: 66 }, (_, i) =>

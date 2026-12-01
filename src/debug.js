@@ -12,7 +12,7 @@ export const dbg = {
   fpsSamples: [],
 };
 
-const SERVICE_DECEL = 1; // m/s²
+const SERVICE_DECEL = CFG.bus.demoServiceDecel;
 const RESPONSE_TIME = 0.8; // seconds
 const SERVICE_JERK = 1.4; // m/s³
 

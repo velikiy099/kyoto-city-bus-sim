@@ -88,6 +88,7 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     // in the junction. Parked traffic outside the route reserves no space.
     const crossing = blockedAt && Math.cos(blockedAt.heading - other.heading) < 0.7;
     if (a.v < 0.35 && !crossing) continue;
+    const passingOpposite = !blockedAt && Math.cos(other.heading - heading) < -0.94;
     const forecastSpeed = crossing ? Math.max(1, a.v) : a.v;
     // A yielding driver will stop before entering the junction. Still allow
     // for brake response and overshoot, and keep reserving an occupied exit.
@@ -103,6 +104,8 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       horizon = Math.max(horizon, Math.min(7, speed / serviceDecel + step));
     }
     const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
+    const approachingFromBehind = initialForward < -CFG.bus.rearOverhang - a.length / 2 &&
+      Math.cos(other.heading - heading) > 0.94;
     let followingInLane = false;
     if (!crossing && initialForward < -CFG.bus.rearOverhang) {
       // Measure lane separation along the bend. On the bus's tangent a
@@ -136,8 +139,15 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       // another vehicle crossing behind that position cannot obstruct it.
       // For the more distant warning, only consider positions the bus could
       // occupy under normal braking. Near conflicts also allow a full stop.
-      const maxDecel = t > nearHorizon ? serviceDecel
+      let maxDecel = t > nearHorizon ? serviceDecel
         : CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
+      const alignment = Math.cos(other.heading - heading);
+      if ((approachingFromBehind && alignment > 0.94) || (passingOpposite && alignment < -0.94)) {
+        // A vehicle passing beside us may reach this space after our turn.
+        // Account for service braking and any harder stop already under way.
+        // Braking for an imagined emergency stop could keep us in its path.
+        maxDecel = Math.max(CFG.bus.demoServiceDecel, -(bus?.accel ?? 0));
+      }
       const brakingTime = Math.min(t, speed / maxDecel);
       const earliest = speed * brakingTime - 0.5 * maxDecel * brakingTime ** 2 - stride;
       let latest = travel + 0.5 * CFG.bus.maxAccel * t * t + stride;
