@@ -9,6 +9,7 @@ import { createRouteRuntime } from "../src/route/routeData.js";
 import { ROUTES } from "../src/route/routeRegistry.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
 import { createGraphRuntime } from "../src/world/traffic/graph.js";
+import { buildSignals } from "../src/world/traffic/signals.js";
 import { bindTrafficStopLines } from "../src/world/traffic/stopLines.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
 
@@ -23,9 +24,11 @@ const { paths } = loadPipelineContext("kyoto-18");
 const network = read(paths.drivingNetwork);
 // Simulate upgrading the game while retaining the previously generated local map.
 const staleGuide = { label: "千本御池右折", samples: [[508.397, 2.108], [514.695, 2.376]] };
-const cachedGuides = network.autoLaneGuides.map(guide =>
-  guide.label === "小枝橋東詰右折" ? { ...guide, holdToS: 8501.657, toS: 8512.657 }
-    : guide.label === "千本十条右折" ? { ...guide, holdToS: 5820.059, toS: 5830.059 } : guide);
+const cachedGuides = network.autoLaneGuides.map(guide => {
+  if (guide.label === "千本十条右折") return { ...guide, holdToS: 5820.059, toS: 5830.059 };
+  if (guide.label === "小枝橋東詰右折") return { ...guide, holdToS: 8501.657, toS: 8512.657 };
+  return guide;
+});
 const cached = { ...network, autoLaneGuides: [...cachedGuides, staleGuide] };
 const definitions = ROUTES["kyoto-18"].autoLaneGuides;
 const runtime = createRouteRuntime(read(paths.routeFile), cached, {}, definitions);
@@ -109,12 +112,7 @@ drive(stops.find(stop => stop.name === "唐戸町"), kujo.sIn - 45, 8, kujo.sOut
 // from the route line. Bringing it back over just 11 m made the bus steer
 // left before the right turn and swing into the southeast signal pole.
 const signal = network.signals.find(item => item.name === "小枝橋南詰・千本通");
-for (const head of signal.heads) {
-  const [x, z] = head.pole;
-  const radius = 0.09;
-  collisions.addPrism([[x-radius, z-radius], [x+radius, z-radius], [x+radius, z+radius], [x-radius, z+radius]],
-    head.poleY, head.poleY + 6);
-}
+buildSignals(new Object3D(), path, { world: runtime, signals: [signal], collisions });
 addBusAtStopLine("way-621847400-0-f-lane-0"); // on the exit, facing the turning bus
 addBusAtStopLine("way-957148643-2-f-lane-0"); // opposing approach, both lanes occupied
 addBusAtStopLine("way-957148643-2-f-lane-1");

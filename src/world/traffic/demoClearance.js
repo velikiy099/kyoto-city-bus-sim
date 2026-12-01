@@ -95,7 +95,8 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     // in the junction. Parked traffic outside the route reserves no space.
     const crossing = blockedAt && Math.cos(blockedAt.heading - other.heading) < 0.7;
     if (a.v < 0.35 && !crossing) continue;
-    const passingOpposite = !blockedAt && Math.cos(other.heading - heading) < -0.94;
+    const initialAlignment = Math.cos(other.heading - heading);
+    const passingOpposite = !blockedAt && initialAlignment < -0.94;
     const forecastSpeed = crossing ? Math.max(1, a.v) : a.v;
     // A yielding driver will stop before entering the junction. Still allow
     // for brake response and overshoot, and keep reserving an occupied exit.
@@ -105,9 +106,9 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     let horizon = nearHorizon;
     if (crossing) {
       horizon = Math.max(horizon, (a.length + CFG.bus.width) / forecastSpeed);
-    } else if (Math.abs(Math.cos(other.heading - heading)) < 0.7) {
-      // At road speed, a car approaching from the side can enter our lane
-      // beyond four seconds. Allow time to react and brake comfortably.
+    } else if (initialAlignment < 0.7) {
+      // Oncoming traffic can also turn across the bus, several short graph
+      // segments beyond the approach. Look far enough ahead for service braking.
       horizon = Math.max(horizon, Math.min(7, speed / serviceDecel + step));
     }
     const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
@@ -152,6 +153,8 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       other.heading = advanceNpcHeading(other.heading, pose.heading, yaw);
       previousHeading = pose.heading;
       previousDistance = distance;
+      const alignment = Math.cos(other.heading - heading);
+      if (!crossing && t > nearHorizon && initialAlignment <= -0.7 && Math.abs(alignment) >= 0.7) continue;
       if (passingFromBehind && orientedBoxesOverlap(stoppedBus, other)) {
         const along = (other.x - stoppedBus.x) * Math.sin(heading) + (other.z - stoppedBus.z) * Math.cos(heading);
         if (along < 0) {
@@ -177,7 +180,6 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       // occupy under normal braking. Near conflicts also allow a full stop.
       let maxDecel = t > nearHorizon ? serviceDecel
         : CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
-      const alignment = Math.cos(other.heading - heading);
       if (followingInLane || (approachingFromBehind && alignment > 0.75) || (passingOpposite && alignment < -0.94)) {
         // A follower turning off the road, or a vehicle passing beside us,
         // may only reach this space after the bus has cleared it.

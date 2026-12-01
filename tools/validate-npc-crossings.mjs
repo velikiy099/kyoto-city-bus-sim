@@ -353,4 +353,25 @@ for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "
   assert.equal(first, expectedFirst, "The vehicle reaching the narrow bend first should clear it first");
   assert.ok(s > 8599 && carClear, "Both vehicles should finish passing one another");
 }
+// Outside Hishizuma-jinja-mae the same approach either stays opposite the
+// bus or crosses it on its sixth path segment, more than four seconds ahead.
+function hishizumaGap(exit) {
+  curveTraffic.reset();
+  const sequence = ["way-118264772-1-r-lane-0", "way-118264772-0-r-lane-0", "way-1450436315-0-r-lane-0", exit];
+  const car = curveTraffic.agents.find(a => a.physics === "car");
+  car.cursor = new RouteCursor(runtime, runtime.paths.get(sequence[0]), 0.53, sequence, 0, true);
+  car.cursor.ensureHorizon(60);
+  const pose = car.cursor.pose();
+  car.outer.position.set(pose.x, pose.y, pose.z);
+  car.outer.rotation.y = pose.heading;
+  car.active = true;
+  car.v = 7.9;
+  const s = 10054.4;
+  const bus = new BusPhysics(...curvePath.getPoint(s), Math.atan2(...curvePath.getTangent(s)));
+  bus.v = 9;
+  return curveTraffic.leadGapAhead(s, 0, 80, bus, () => 0);
+}
+const crossingDistance = hishizumaGap("way-1450436312-0-r-lane-0");
+assert.ok(crossingDistance > 20 && crossingDistance < 35, "Anticipate the turn before it requires emergency braking");
+assert.equal(hishizumaGap("way-1450436314-0-r-lane-0"), null, "The same car staying in its own lane can pass");
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");
