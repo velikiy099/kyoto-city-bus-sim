@@ -107,6 +107,30 @@ export function playerBusObstacle(agent, bus, speed, path) {
   let heading = agent.outer.rotation?.y ?? start.heading;
   const travelSpeed = Math.max(1, speed);
   const yawStep = agent.wheelbase ? npcYawRate(agent, travelSpeed) * step / travelSpeed : Math.PI;
+  const fx = Math.sin(bus.heading), fz = Math.cos(bus.heading);
+  const dx = agent.outer.position.x - bus.x, dz = agent.outer.position.z - bus.z;
+  const ahead = dx * fx + dz * fz;
+  const alignment = Math.cos(heading - bus.heading);
+  const turningBus = [];
+  // A car catching the bus obliquely must leave room for the body to swing
+  // across its lane, even while the bus's current footprint still clears.
+  if (!parked && ahead < bus.halfLength && Math.hypot(dx, dz) < 30 &&
+      alignment > 0.7 && alignment < 0.99 && path.curvatureAt) {
+    const [tx, tz] = path.getTangent(bus.s);
+    const curvature = -path.curvatureAt(bus.s, 4);
+    if (fx * tx + fz * tz > 0.9 && Math.abs(curvature) > 0.01) {
+      const center = bus.halfLength - CFG.bus.rearOverhang;
+      for (const t of [1, 2]) {
+        const travel = Math.min(bus.halfLength * 2, t * bus.speed + 0.25 * CFG.bus.maxAccel * t * t);
+        const yaw = curvature * travel;
+        const futureHeading = bus.heading + yaw;
+        turningBus.push({ ...bus, heading: futureHeading, halfWidth: bus.halfWidth + 0.12,
+          x: bus.x + travel * Math.sin(bus.heading + yaw / 2) + center * (Math.sin(futureHeading) - fx),
+          z: bus.z + travel * Math.cos(bus.heading + yaw / 2) + center * (Math.cos(futureHeading) - fz),
+        });
+      }
+    }
+  }
   const junctionEntry = parked && agent.cursor.current.edge && agent.cursor.entries[1]?.item.connector
     ? agent.cursor.remainingOnCurrent() : Infinity;
   let following = physicsFollowingGap(agent, bus, horizon);
@@ -125,7 +149,9 @@ export function playerBusObstacle(agent, bus, speed, path) {
       halfLength, halfWidth: halfWidth + turningMargin + cornerMargin, height: agent.height,
     };
     const alongBus = Math.cos(bus.heading - heading);
-    if ((parked || alongBus > 0.7) && orientedBoxesOverlap(bus, box)) {
+    const meetsTurningBus = alongBus > 0.7 && d < travelSpeed * 3 &&
+      turningBus.some(future => orientedBoxesOverlap(future, box));
+    if ((parked || alongBus > 0.7) && (orientedBoxesOverlap(bus, box) || meetsTurningBus)) {
       const gap = Math.max(0, d - step);
       if (!following || gap < following.gap) following = { gap, leadSpeed: Math.max(0, bus.speed * alongBus) };
       if (parked) {
@@ -144,8 +170,6 @@ export function playerBusObstacle(agent, bus, speed, path) {
     }
   }
   if (!samples.length) return following;
-  const fx = Math.sin(bus.heading), fz = Math.cos(bus.heading);
-  const ahead = (agent.outer.position.x - bus.x) * fx + (agent.outer.position.z - bus.z) * fz;
   const nearDistance = clamp(bus.speed * 2.5, 8, 16);
   let gap = crossingGap(samples, bus, bus.x, bus.z, bus.heading, 0, nearDistance, speed);
   if (ahead > 6 && path.getTangent) {

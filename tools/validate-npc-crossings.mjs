@@ -48,10 +48,10 @@ const spawner = { spawnPoints: [], seedInitial() {}, update() {} };
 const vehicles = JSON.parse(fs.readFileSync(resolveRoot("src/data/definitions/npc-vehicles.json"), "utf8"));
 const traffic = createTrafficAgents(new Scene(), path, runtime, { npcVehicleDefs: vehicles }, signals, spawner);
 const speed = 8.3, dt = 1 / 60;
-function startNpc(from, to, distance, speed, kind = "car") {
+function startNpc(from, to, distance, speed, kind = "car", onward = []) {
   traffic.reset();
   const car = traffic.agents.find(a => a.physics === kind);
-  car.cursor = new RouteCursor(runtime, runtime.paths.get(from), 0, [from, to], 0, true);
+  car.cursor = new RouteCursor(runtime, runtime.paths.get(from), 0, [from, to, ...onward], 0, true);
   car.cursor.ensureHorizon(distance + 40);
   car.cursor.advance(distance);
   const pose = car.cursor.pose();
@@ -78,6 +78,20 @@ for (const exit of ["way-1214953113-0-f-lane-0", "way-1214953113-0-f-lane-1"]) {
   }
   assert.equal(car.cursor.current.id, exit, "The car should slow enough to clear the waiting bus and continue");
 }
+
+// At Kujo-Omiya a car catches a bus on its rear flank while both turn.
+// Its lane clears the present bus body but reaches its side two seconds later.
+const kujoApproach = "way-724814700-3-f-lane-0", kujoExit = "way-968070113-0-f-lane-0";
+const kujoCar = startNpc(kujoApproach, kujoExit, runtime.paths.get(kujoApproach).length + 13.962, 5.862, "car", ["way-968070112-0-f-lane-0"]);
+kujoCar.outer.rotation.y = kujoCar.displayHeading = -0.139859;
+const kujoHeading = -0.63081, axleToCenter = B.length / 2 - B.rearOverhang;
+const kujoBus = {
+  ...waitingBus, x: 642.418 + Math.sin(kujoHeading) * axleToCenter,
+  z: -512.892 + Math.cos(kujoHeading) * axleToCenter, y: -12.946 + B.height / 2,
+  heading: kujoHeading, speed: 0.753, s: 4420.4, lat: 0.03,
+};
+const sideGap = playerBusObstacle(kujoCar, kujoBus, kujoCar.v, path);
+assert.ok(sideGap && sideGap.gap > 5 && sideGap.gap <= 10, "The rear car should start yielding before it draws level");
 
 for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
   const car = startNpc(from, to, startDistance, 6);
