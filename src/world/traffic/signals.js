@@ -1,9 +1,9 @@
 import * as THREE from "three";
+import { CFG } from "../../config.js";
 import {
   BUS_FRONT_OFFSET,
   SIGNAL_STOP_GAP,
   signalStopLineS,
-  busSignalStopTargetS,
 } from "./dynamics.js";
 
 const DEFAULT_SIGNAL_TIMING = {
@@ -15,6 +15,10 @@ const DEFAULT_SIGNAL_TIMING = {
 };
 const mat = (color) => new THREE.MeshLambertMaterial({ color });
 const signalMat = (color) => new THREE.MeshBasicMaterial({ color });
+// Keep the light in view for a gentle stop even from maximum speed. A fixed
+// horizon also keeps it in view as the bus slows down.
+const BUS_SIGNAL_LOOKAHEAD = CFG.bus.maxSpeed * CFG.bus.throttleTau + CFG.bus.maxSpeed ** 2 / (2 * 0.9);
+const YELLOW_BRAKING = 2; // m/s², the strongest routine stop considered on yellow
 
 function makeCylinderBetween(a, b, radius, color) {
   const start = new THREE.Vector3(...a);
@@ -262,7 +266,7 @@ export function buildSignals(group, path, options = {}) {
 
     signals.push({
       s,
-      stopLineS: Number.isFinite(Number(def.stopLineS)) ? Number(def.stopLineS) : null,
+      stopLineS: def.stopLineS != null && Number.isFinite(Number(def.stopLineS)) ? Number(def.stopLineS) : null,
       phase: Math.random() * CYCLE,
       mainHeads,
       crossHeads,
@@ -320,12 +324,16 @@ export function buildSignals(group, path, options = {}) {
     return state !== "green";
   };
 
-  let lastBusS = null;
+  const clearOnYellow = new Map();
+  let lastBusFrontS = null;
   const update = (dt, busS = 0, busV = 0, onRedLight) => {
+    const busFrontS = busS + BUS_FRONT_OFFSET;
     for (const sig of signals) {
-      sig.phase = (sig.phase + dt) % CYCLE;
+      const startPhase = sig.phase;
+      sig.phase = (startPhase + dt) % CYCLE;
       const state = mainStateOf(sig.phase);
       if (state !== sig.state) {
+        clearOnYellow.delete(sig);
         sig.state = state;
         for (const head of sig.mainHeads) paintHead(head, state);
       }
@@ -335,11 +343,12 @@ export function buildSignals(group, path, options = {}) {
         for (const head of sig.crossHeads) paintHead(head, crossState);
       }
       const lineS = sig.stopLineS ?? signalStopLineS(sig.s);
-      if (state === "red" && lastBusS != null && lastBusS < lineS && busS >= lineS && busV > 1.5) {
-        onRedLight?.();
+      if (lastBusFrontS != null && lastBusFrontS <= lineS && busFrontS > lineS && busV > 1.5) {
+        const crossing = (lineS - lastBusFrontS) / (busFrontS - lastBusFrontS);
+        if (mainStateOf((startPhase + crossing * dt) % CYCLE) === "red") onRedLight?.();
       }
     }
-    lastBusS = busS;
+    lastBusFrontS = busFrontS;
   };
 
   const nextSignal = (busS) => {
@@ -351,22 +360,39 @@ export function buildSignals(group, path, options = {}) {
     return best;
   };
 
-  const redStopTarget = (busS, busV) => {
+  const redStopTarget = (busS, busV = 0) => {
+    let nearest = null;
     for (const sig of signals) {
-      const target = sig.stopLineS != null
-        ? sig.stopLineS - (BUS_FRONT_OFFSET + SIGNAL_STOP_GAP)
-        : busSignalStopTargetS(sig.s);
-      const d = target - busS;
-      if (d >= 0 && d < 90 && sig.state !== "green") return busS + d;
+      if (sig.state !== "red" && sig.state !== "yellow") continue;
+      const line = sig.stopLineS ?? signalStopLineS(sig.s);
+      const toLine = line - (busS + BUS_FRONT_OFFSET);
+      const target = line - BUS_FRONT_OFFSET - SIGNAL_STOP_GAP;
+      // The desired stopping point leaves a gap. Keep holding the light if
+      // the bus rolls into that gap, until its nose actually crosses the line.
+      if (toLine < 0 || target - busS > BUS_SIGNAL_LOOKAHEAD) continue;
+      if (sig.state === "yellow") {
+        // Decide once per yellow so that changing distance during braking
+        // cannot turn a stop decision into a last-second acceleration.
+        if (!clearOnYellow.has(sig) || busV <= 0) {
+          const yellowLeft = timing.greenS + timing.yellowS - sig.phase;
+          const brakingDistance = busV * CFG.bus.throttleTau + busV ** 2 / (2 * YELLOW_BRAKING);
+          clearOnYellow.set(sig, busV > 0 && toLine < brakingDistance && toLine < busV * yellowLeft);
+        }
+        if (clearOnYellow.get(sig)) continue;
+      }
+      if (nearest == null || target < nearest) nearest = target;
     }
-    return null;
+    return nearest;
   };
 
   return {
     signals,
     paintHead,
     update,
-    reset() { lastBusS = null; },
+    reset() {
+      lastBusFrontS = null;
+      clearOnYellow.clear();
+    },
     isNpcStopPhase: (nodeId, simulationTime) => isNpcStopPhase(nodeId, simulationTime, timing),
     attachNodes,
     shouldNpcStop,

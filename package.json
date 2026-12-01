@@ -24,7 +24,7 @@
     "validate:world-alignment": "node tools/validate-world-alignment.mjs",
     "validate:structural-road": "node tools/validate-structural-road-runtime.mjs",
     "validate:driving-network": "node tools/validate-driving-network.mjs",
-    "validate:demo-driving": "node tools/validate-demo-driving.mjs && node tools/validate-demo-steering.mjs && node tools/validate-npc-crossings.mjs",
+    "validate:demo-driving": "node tools/validate-demo-driving.mjs && node tools/validate-demo-steering.mjs && node tools/validate-demo-signals.mjs && node tools/validate-npc-crossings.mjs",
     "validate:traffic-continuity": "node tools/validate-traffic-continuity.mjs",
     "validate:scenery-collisions": "node tools/validate-scenery-collisions.mjs",
     "validate:game-checkpoints": "node tools/validate-game-checkpoints.mjs",

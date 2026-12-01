@@ -14,7 +14,7 @@ import {
   terrainHeightAtWorld,
   roadHeightAtWorld,
 } from "./world/declarative/continuousTerrain.js";
-import { setupDebug, dbg, autoDriveInput, recordFrame } from "./debug.js";
+import { setupDebug, dbg, autoDriveInput, limitSignalApproach, recordFrame } from "./debug.js";
 import { autoSteerTargetS } from "./bus/autoSteering.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
@@ -535,8 +535,6 @@ function tick(dt, ePressed) {
     const lookaheadS = autoSteerTargetS(bus, path, state.s);
     const { targetLat, lead, vCap } = autoTrafficLane(autoStop?.stop, target, lookaheadS);
     const redS = traffic.redStopTarget(state.s, bus.v);
-    if (redS != null && (effTarget == null || redS < effTarget))
-      effTarget = redS;
     if (lead != null) {
       const followS = state.s + Math.max(0, lead - 4.0);
       if (effTarget == null || followS < effTarget) effTarget = followS;
@@ -551,6 +549,9 @@ function tick(dt, ePressed) {
       route.speedLimitAt,
       lookaheadS,
     );
+    if (redS != null && (effTarget == null || redS <= effTarget)) {
+      limitSignalApproach(bus, redS - state.s, axes);
+    }
     // Use all available braking when a vehicle enters inside the normal
     // stopping distance. Allow for the time the throttle takes to close.
     const emergencyDistance = 1 + bus.v * CFG.bus.throttleTau + bus.v ** 2 / (2 * CFG.bus.maxBrake * 0.85);

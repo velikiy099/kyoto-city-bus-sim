@@ -12,6 +12,32 @@ export const dbg = {
   fpsSamples: [],
 };
 
+// Cap the pedals for an unobstructed approach to a stop line. The final
+// low-speed part lets the brakes ease off before the bus comes to rest.
+export function limitSignalApproach(bus, distance, axes) {
+  if (distance <= 0.5 && bus.v < 0.4) {
+    axes.throttle = 0;
+    axes.brake = 0;
+    return;
+  }
+
+  const deceleration = 1; // m/s²
+  const responseTime = 0.8; // s
+  // Solve distance = v²/(2a) + t*v for the speed at this point.
+  const offset = deceleration * responseTime;
+  const root = Math.sqrt(offset ** 2 + 2 * deceleration * Math.max(0, distance));
+  const targetSpeed = root - offset;
+  const profileAcceleration = -bus.v * deceleration / root;
+  const acceleration = profileAcceleration + (targetSpeed - bus.v) / responseTime;
+  const B = CFG.bus;
+  const traction = acceleration + B.rollingDrag + B.speedDrag * bus.v;
+  axes.throttle = Math.min(axes.throttle, Math.max(0, traction / B.maxAccel));
+  if (traction < 0) {
+    const brake = (bus.throttleState * B.maxAccel - traction) / B.maxBrake;
+    axes.brake = Math.max(axes.brake, Math.min(1, brake));
+  }
+}
+
 /** 経路追従オートパイロット(pure pursuit + 速度制御)。対向車AIにも流用 */
 export function autoDriveInput(
   bus,
