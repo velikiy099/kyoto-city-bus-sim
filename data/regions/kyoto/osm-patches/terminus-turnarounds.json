@@ -5,14 +5,14 @@
       "id": "kuga-ishiharacho",
       "stopName": "久我石原町",
       "corridorRadiusM": 250,
-      "entryXOffsetM": 23.0,
+      "entryXOffsetM": 20.8,
       "approachZOffsetM": -4.5,
       "entryRadiusM": 7.5,
-      "southTurnZOffsetM": 9.0,
-      "loopRadiusM": 6.9,
+      "southTurnZOffsetM": 10.0,
+      "loopRadiusM": 5.8,
       "stopXOffsetM": 1.7,
       "stopEndZOffsetM": -1.5,
-      "note": "Offsets [dx, dz] relative to route.terminalStop [stopX, stopZ] (-1594.23, 3005.94): sweeps off westbound Route 202 via left turn (r1=7.5 -> dx=+15.5) then clockwise U-turn (r2=6.9 -> dz=+15.9 -> dx=+1.7) ending due north (-Z) beside the bus stop shelter/pole."
+      "note": "府道202号の西行き車線から左折入場し、敷地南東の東端待機車を避けて西側の乗り場に北向きで着くゲーム用転回軌跡。オフセットは route.terminalStop を基準とする。"
     }
   ]
 }

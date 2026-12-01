@@ -20,6 +20,13 @@
       "heading": 3.141592653589793,
       "LOT": { "w": 22.5, "d": 24.7, "note": "OSM landuse=garages の実測範囲" },
       "STOP_INSET": { "x": 1.8, "z": 2.0 },
+      "waitingBays": {
+        "x": -1580.17, "z": 3023.25, "rotationY": 0.0314,
+        "count": 3, "width": 3.5, "length": 11.0, "parkedIndex": 2,
+        "note": "航空写真から読み取った中央枠の概算中心（34.947532, 135.724966）。枠番号は西から東。2025年9月のストリートビューで東端・中央の北向き待機を確認。ゲームの常設車は東端に配置。",
+        "aerial": "https://www.google.com/maps/@34.9476808,135.7248108,127m/data=!3m1!1e3",
+        "streetView": "https://www.google.com/maps/@?api=1&map_action=pano&pano=Fkq4sSUIZt54wrWUERJNtg&heading=180&pitch=-4&fov=85"
+      },
       "corridorRadiusM": 250
     }
   ],
