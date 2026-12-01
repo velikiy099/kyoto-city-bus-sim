@@ -64,6 +64,18 @@ for (const [northTags, eastTags, busShouldYield] of [
   assert.equal(f.waiting(northCar), busShouldYield);
   assert.equal(f.waiting(eastCar), !busShouldYield);
 }
+const early = fixture(), movingBus = early.bus(35, 10);
+const priorityCar = early.car(east, outW, 4, 28);
+early.rules.update([priorityCar], movingBus, 1);
+assert.equal(early.rules.busTarget(movingBus.s), null, "A possible future conflict is not a mandatory stop");
+assert.ok(early.rules.busSpeed() < movingBus.speed, "Slow gently before the accelerating car enters the junction");
+const nearlyThrough = early.bus(4, 10), distantCar = early.car(east, outW, 2, 52);
+early.rules.update([distantCar], nearlyThrough, 2);
+assert.equal(early.rules.busSpeed(), Infinity, "The bus can clear before the distant car arrives");
+early.rules.update([early.car(east, outW, 0, 28)], movingBus, 3);
+assert.equal(early.rules.busSpeed(), Infinity, "A parked car is not an approaching priority vehicle");
+early.rules.update([early.car(south, outN, 4, 28)], movingBus, 4);
+assert.equal(early.rules.busSpeed(), Infinity, "Opposing through lanes remain independent");
 const broad = fixture({ roadWidth: 3.5 }, { roadWidth: 9 });
 const slowBus = broad.bus(0);
 broad.rules.update([], slowBus, 0);
@@ -99,6 +111,8 @@ const side = lit.car(east, outW), greenBus = lit.bus();
 lit.light(-Math.PI / 2);
 lit.rules.update([side], greenBus, 0);
 assert.equal(lit.rules.busTarget(greenBus.s), null, "A green approach does not yield to a red approach or stop sign");
+lit.rules.update([lit.car(east, outW, 4, 28)], lit.bus(35, 10), 0.5);
+assert.equal(lit.rules.busSpeed(), Infinity, "A red approach does not cap a green bus's speed");
 const turner = lit.car(south, outE);
 lit.rules.update([turner], greenBus, 1);
 assert.equal(lit.waiting(turner), true, "An opposing right turn yields to the through bus at green");
@@ -115,6 +129,7 @@ assert.notEqual(lit.rules.busTarget(greenBus.s), null, "A crossing vehicle occup
 crossingCar.cursor.advance(6.9);
 lit.rules.update([crossingCar], greenBus, 4);
 assert.equal(lit.rules.busTarget(greenBus.s), null, "A vehicle still on its connector can have cleared the bus's path");
+assert.equal(lit.rules.busSpeed(), Infinity, "Restore road speed when the crossing car has cleared");
 const base = { edge: {}, heading: 0, right: true, signal: true };
 assert.equal(yieldsTo(base, { ...base, heading: Math.PI, right: false }), true);
 assert.equal(yieldsTo(base, { ...base, heading: Math.PI }), false);

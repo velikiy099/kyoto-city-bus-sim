@@ -222,6 +222,40 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     return theirETA < 5 && theirETA <= ourETA + 3;
   }
 
+  // An approaching priority car may accelerate out of a bend before its
+  // constant-speed arrival enters the mandatory yield window. Pace the
+  // bus while their bodies could share the crossing, without ordering a stop.
+  function crossingApproachSpeed(a, b) {
+    if (a.actor !== busId || b.speed < 1 || a.speed < crawlSpeed ||
+        !yieldsTo(a.m, b.m) || !stillConflicts(a, b)) return Infinity;
+    const ours = conflictRange(a.m, b.m), theirs = conflictRange(b.m, a.m);
+    if (!ours || !theirs) return Infinity;
+    const headway = CFG.traffic.driver.headway;
+    const enter = (a.distance + ours.first) / a.speed;
+    const clear = (a.distance + ours.last + a.actor.length + yieldSetback) / a.speed + headway;
+    if ((b.distance + theirs.last + b.actor.length) / b.speed + headway < enter) return Infinity;
+
+    // Integrate the NPC's free-flow acceleration along its chosen path.
+    // Each bend limits the speed it can carry into the next section.
+    const cursor = b.actor.cursor;
+    const distance = Math.max(0, b.distance + theirs.first);
+    const topSpeed = Math.min(b.actor.vMax ?? Infinity, b.m.edge.speed ?? 8.5);
+    let elapsed = 0, speed = b.speed, pose = cursor.poseAt(0);
+    for (let d = 0; d < distance; d += 3) {
+      const step = Math.min(3, distance - d);
+      const next = cursor.poseAt(d + step);
+      const angle = Math.acos(Math.max(-1, Math.min(1, headingDot(next.heading, pose.heading))));
+      const curveLimit = Math.max(2.2, Math.sqrt(CFG.traffic.driver.maxLatAccel * step / Math.max(0.001, angle)));
+      const endSpeed = Math.min(topSpeed, curveLimit, Math.sqrt(speed * speed + 2 * 1.25 * step));
+      elapsed += 2 * step / (speed + endSpeed);
+      if (elapsed > clear) return Infinity;
+      speed = endSpeed;
+      pose = next;
+    }
+    const available = Math.max(0, a.distance - yieldSetback);
+    return Math.max(crawlSpeed, Math.sqrt(2 * CFG.bus.demoServiceDecel * available) - CFG.bus.demoServiceDecel * headway);
+  }
+
   // If opposite right turns share space, admit the committed / nearer driver
   // first. This is an admission decision only for physically overlapping paths.
   function otherRightFirst(a, b) {
@@ -364,11 +398,17 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         const atSign = signedStop && a.toSign >= -0.1 && a.toSign < 1.6;
         if (atSign && a.speed === 0) visit.served = true;
         let stop = signedStop && !visit.served && a.toSign >= -0.1 ? a.toSign - 0.6 : Infinity;
+        let approachSpeed = m.slow ? Math.sqrt(crawlSpeed ** 2 + 2 * 1.2 * Math.max(0, a.distance)) : Infinity;
         for (const b of group) {
-          if (b === a || b.waiting || !arrivesTogether(a, b) || !stillConflicts(a, b)) continue;
+          if (b === a || b.waiting) continue;
           // A red approach has no right of entry. Vehicles already in the
           // junction retain the space to clear irrespective of the light.
           if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
+          if (!arrivesTogether(a, b)) {
+            approachSpeed = Math.min(approachSpeed, crossingApproachSpeed(a, b));
+            continue;
+          }
+          if (!stillConflicts(a, b)) continue;
           if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m) || otherRightFirst(a, b)) {
             const median = medianStopDistance(a, b);
             if (median === Infinity) continue;
@@ -383,10 +423,10 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
             waits.get(a).push(b);
           }
         }
-        if (Number.isFinite(stop) || m.slow) a.limit = {
+        if (Number.isFinite(stop) || Number.isFinite(approachSpeed)) a.limit = {
           stopDistance: Math.max(0, stop),
           finishStop: atSign && !visit.served && a.speed < 0.2,
-          speed: m.slow ? Math.sqrt(crawlSpeed ** 2 + 2 * 1.2 * Math.max(0, a.distance)) : Infinity,
+          speed: approachSpeed,
         };
       }
       clearBlockedTurn(group, waits, stoppedForBus);

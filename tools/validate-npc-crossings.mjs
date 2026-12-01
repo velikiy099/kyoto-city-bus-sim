@@ -374,4 +374,23 @@ function hishizumaGap(exit) {
 const crossingDistance = hishizumaGap("way-1450436312-0-r-lane-0");
 assert.ok(crossingDistance > 20 && crossingDistance < 35, "Anticipate the turn before it requires emergency braking");
 assert.equal(hishizumaGap("way-1450436314-0-r-lane-0"), null, "The same car staying in its own lane can pass");
+// A car on the left accelerates out of a bend on the approach to the
+// unsignalled junction before Hishizuma-jinja-mae. These two recorded
+// poses bracket the abrupt change from free running to a mandatory yield.
+const hishizumaApproach = ["way-126868175-1-f-lane-0", "way-126868147-0-f-lane-0", "way-1450436313-0-f-lane-0",
+  "way-1450436312-0-f-lane-0", "way-1450436314-0-r-lane-0"];
+const approachBend = runtime.connectorsByEdge.get(hishizumaApproach[0]).find(move => move.to === hishizumaApproach[1]);
+function approachLimits(sequence, distance, speed, s, busSpeed) {
+  const cursor = new RouteCursor(runtime, runtime.paths.get(sequence[0]), distance, sequence, 0, true);
+  cursor.ensureHorizon(80);
+  const car = { id: "priority-car", active: true, cursor, length: 4.5, width: 1.82, v: speed };
+  const [x, z] = path.getPoint(s);
+  priority.update([car], { x, z, heading: Math.atan2(...path.getTangent(s)), s, speed: busSpeed, lat: 0 }, 0);
+  return { speed: priority.busSpeed(), target: priority.busTarget(s) };
+}
+const earlyYield = approachLimits([approachBend.id, ...hishizumaApproach.slice(1)], 6.69, 3.25, 10030.3, 9.81);
+assert.equal(earlyYield.target, null);
+assert.ok(earlyYield.speed > 2.5 && earlyYield.speed < 9, "Ease off while still 28 m from the eventual yield position");
+const imminentYield = approachLimits(hishizumaApproach.slice(1), 5.8, 4.79, 10049.5, 8.12);
+assert.ok(Math.abs(imminentYield.target - 10058.03) < 0.2, "Keep the mandatory stop for an imminent crossing");
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");
