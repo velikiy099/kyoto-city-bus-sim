@@ -1,13 +1,31 @@
+// The timetable's turn distance can precede the physical junction on the
+// compiled lane. End longitudinal stripes at the entrance and resume them
+// along the exit street, so they never follow the bus around its turn.
+function turnMarkingGap(turn, network) {
+  const before = turn.s - (turn.sIn ?? turn.s), after = (turn.sOut ?? turn.s) - turn.s;
+  const nearby = (network.nodes ?? []).filter(n => Math.abs(n.s - turn.s) <= 60);
+  let midway = turn.s, closest = Infinity;
+  for (const n of nearby) {
+    const d = Math.hypot(n.x - turn.x, n.z - turn.z);
+    if (d < closest) { closest = d; midway = n.s; }
+  }
+  let from = midway - before - 3.5, to = midway + after + 3.5;
+  const signal = (network.signals ?? []).filter(sig => Math.abs(sig.s - midway) < Math.max(16, turn.d ?? 0) + 4)
+    .sort((a, b) => Math.abs(a.s - midway) - Math.abs(b.s - midway))[0];
+  if (signal?.stopLineS <= midway && midway - signal.stopLineS < 50) from = Math.min(from, signal.stopLineS);
+  // A skew or divided junction can extend beyond the nominal turn span.
+  const exit = nearby.find(n => n.s >= to && n.s <= to + 15 && Math.cos(n.heading - turn.headingOut) > 0.99);
+  if (exit) to = exit.s;
+  return { from, to };
+}
+
 export function roadMarkingGaps(network, routeData = network) {
   return [
     ...(routeData.intersections ?? network.intersections ?? []).map((item) => ({
       from: item.s - Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
       to: item.s + Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
     })),
-    ...(routeData.turnIntersections ?? network.turnIntersections ?? []).map((item) => ({
-      from: (item.sIn ?? item.s) - 3.5,
-      to: (item.sOut ?? item.s) + 3.5,
-    })),
+    ...(routeData.turnIntersections ?? network.turnIntersections ?? []).map(turn => turnMarkingGap(turn, network)),
     ...((network.overlays?.roads?.crosswalks ?? [])
       .filter((cw) => (cw.routeDistance ?? Infinity) < 10)
       .map((cw) => ({
@@ -15,6 +33,41 @@ export function roadMarkingGaps(network, routeData = network) {
         to: cw.routeS + 3.4,
       }))),
   ];
+}
+
+// Position the stripe outside the outermost running lane. Taper the shoulder
+// width, so a narrow road on the far side of a junction cannot pull the
+// edge line across several lanes of the approach.
+export function roadEdgeMarking(network, lanes, side) {
+  const { nodes, driveBounds } = network;
+  const rows = nodes.map((node, i) => {
+    const nx = -Math.cos(node.heading), nz = Math.sin(node.heading);
+    let outer = 0;
+    for (const lane of lanes) {
+      if (lane.active && !lane.active[i]) continue;
+      const [x, z] = lane.points[i];
+      outer = Math.max(outer, side * ((x - node.x) * nx + (z - node.z) * nz));
+    }
+    const bounds = driveBounds?.[i];
+    const width = (side < 0 ? bounds?.markingLeft ?? bounds?.left : bounds?.markingRight ?? bounds?.right)
+      ?? outer + 1.65;
+    return { outer, margin: Math.min(1.6, width - outer - 0.22), nx, nz };
+  });
+  // At a dropped lane or pavement step there is no continuous stripe
+  // between the two curbs. End each stroke on its own side of that change.
+  const connects = rows.map((row, i) => i > 0 && row.margin > 0.18 && rows[i - 1].margin > 0.18
+    && Math.abs(row.outer - rows[i - 1].outer) <= 0.5 + (nodes[i].s - nodes[i - 1].s) / 3);
+  for (const direction of [1, -1]) {
+    for (let i = direction > 0 ? 1 : rows.length - 2; i >= 0 && i < rows.length; i += direction) {
+      const prev = i - direction;
+      if (!connects[Math.max(prev, i)]) continue;
+      rows[i].margin = Math.min(rows[i].margin, rows[prev].margin + Math.abs(nodes[i].s - nodes[prev].s) / 8);
+    }
+  }
+  const points = rows.map(({ outer, margin, nx, nz }, i) => [
+    nodes[i].x + nx * side * (outer + margin), nodes[i].z + nz * side * (outer + margin),
+  ]);
+  return { points, connects };
 }
 
 // A carriageway edge line and the outline of a terminus bay do not designate
@@ -31,9 +84,13 @@ export function routeBoundaryMarkings(network, sections = network.sections ?? []
     const to = Math.min(network.nodes.at(-1).s, Number(section.to) || network.nodes.at(-1).s);
     if (to - from < 1) continue;
     for (const [direction, count] of [[1, section.lanesF], [-1, section.lanesB]]) {
-      for (let lane = 0; lane < count - 1; lane++) {
-        const first = lanes.get(`${direction}:${lane}`), second = lanes.get(`${direction}:${lane + 1}`);
-        if (first && second) markings.push({ from, to, kind: "lane", direction, lane, first, second });
+      const side = Array.from({ length: count }, (_, lane) => lanes.get(`${direction}:${lane}`)).filter(Boolean);
+      for (let i = 0; i < side.length - 1; i++) {
+        for (let j = i + 1; j < side.length; j++) {
+          const first = side[i], second = side[j];
+          markings.push({ from, to, kind: "lane", direction, lane: first.lane, first, second,
+            others: side.filter(lane => lane !== first && lane !== second) });
+        }
       }
     }
     if (section.lanesB > 0 && section.center !== "none") {
@@ -41,6 +98,15 @@ export function routeBoundaryMarkings(network, sections = network.sections ?? []
     }
   }
   return markings;
+}
+
+// Lane numbers on a one-way road are assigned starting with the bus lane.
+// Use the actual cross-section to decide which lanes share a boundary.
+function betweenLanesAt(lane, first, second, i) {
+  const a = first.points[i], b = second.points[i], p = lane.points[i];
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const projection = (p[0] - a[0]) * dx + (p[1] - a[1]) * dz;
+  return projection > 0 && projection < dx * dx + dz * dz;
 }
 
 // A normal space between dashes still belongs to the marked lane. A break
@@ -53,7 +119,9 @@ export function* routeBoundaryRows(marking, nodes, gaps) {
     const s = Math.min(distance, to);
     while (index < nodes.length - 2 && nodes[index + 1].s <= s) index++;
     const active = lane => !lane.active || (lane.active[index] && lane.active[index + 1]);
-    const marked = active(first) && active(second) && !gaps.some(gap => s >= gap.from && s <= gap.to);
+    const marked = active(first) && active(second) && !marking.others?.some(lane => active(lane)
+      && (betweenLanesAt(lane, first, second, index) || betweenLanesAt(lane, first, second, index + 1)))
+      && !gaps.some(gap => s >= gap.from && s <= gap.to);
     yield { s, marked, paint: marked && (!dashed || (s - from) % 10 <= 5) };
     if (s === to) break;
   }

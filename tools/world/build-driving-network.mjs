@@ -783,10 +783,22 @@ if (overlayEnd > 0) {
 const rawLaneOffsets = physicalLaneRows.map((row) => ({
   forward: [...row.offsets.forward],
   reverse: [...row.offsets.reverse],
+  centerShift: row.centerShift,
 }));
 for (let index = 0; index < physicalLaneRows.length; index++) {
   const row = physicalLaneRows[index];
   if (row.overlay) continue;
+  // Use the same longitudinal taper for the centreline as the driving lanes.
+  // A shift in the surveyed surface at a junction should not send the centre
+  // stripe zigzagging across the traffic lanes.
+  let total = 0, shift = 0;
+  for (let k = Math.max(0, index - 15); k <= Math.min(index + 15, physicalLaneRows.length - 1); k++) {
+    if (physicalLaneRows[k].overlay) continue;
+    const weight = 16 - Math.abs(k - index), source = rawLaneOffsets[k];
+    shift += weight * source.centerShift;
+    total += weight;
+  }
+  row.centerShift = shift / total;
   for (const key of ["forward", "reverse"]) {
     for (let laneIndex = 0; laneIndex < row.offsets[key].length; laneIndex++) {
       if (!row.active[key][laneIndex]) continue;
@@ -1672,6 +1684,24 @@ function graphLanePoints(points, offset, alignContext = null) {
     }
     const y = graphSurfaceYAt(pt2d[0], pt2d[1], tx, tz);
     result.push([+pt2d[0].toFixed(3), +y.toFixed(3), +pt2d[1].toFixed(3)]);
+  }
+  // A snapped sample beside a short OSM segment can point a lane backwards
+  // and immediately forwards again, even though the street continues ahead.
+  // Interpolate the offset from the mapped street between its neighbours.
+  // Keep real corners, junction endpoints and the original road footprint.
+  const along = (p, q, a, b) => (q[0] - p[0]) * (b[0] - a[0]) + (q[2] - p[2]) * (b[1] - a[1]);
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const prev = result[i - 1], point = result[i], next = result[i + 1];
+    if (along(prev, point, a, b) >= 0 && along(point, next, b, c) >= 0) continue;
+    const ab = graphDistance(a, b), bc = graphDistance(b, c);
+    if (ab < 0.01 || bc < 0.01 || (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0.5 * ab * bc) continue;
+    const t = ab / (ab + bc);
+    const x = b[0] + (1 - t) * (prev[0] - a[0]) + t * (next[0] - c[0]);
+    const z = b[1] + (1 - t) * (prev[2] - a[1]) + t * (next[2] - c[1]);
+    if (Math.hypot(x - point[0], z - point[2]) > LANE_WIDTH || !onPlateauRoad(x, z)) continue;
+    const corrected = [+x.toFixed(3), +graphSurfaceYAt(x, z, ...tangents[i]).toFixed(3), +z.toFixed(3)];
+    if (along(prev, corrected, a, b) > 0 && along(corrected, next, b, c) > 0) result[i] = corrected;
   }
   return { samples: result, aligned: alignedUsed > 0 };
 }
@@ -2579,7 +2609,7 @@ function buildTrafficGraph() {
     }
   }
   for (const edge of edges) delete edge.turnTokens;
-  const graph = { version: 6, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  const graph = { version: 7, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
   setApproachControls(graph, osmSource);
   return graph;
 }
@@ -3118,6 +3148,27 @@ const stops = (route.stops ?? []).map((stop, stopIdx, stopArr) => {
 
 const sectionsList = compiledSections();
 const trafficPaths = compiledTrafficPaths();
+// A section's nominal driving envelope can be narrower than the paved
+// shoulder beside a continuous lane. Measure that shoulder on its road
+// polygon so a single narrow slice does not interrupt the painted edge.
+const mainLanesForPaint = trafficPaths.filter(lane => lane.role === "main");
+for (const [i, node] of nodes.entries()) {
+  if (physicalLaneRows[i].overlay) continue;
+  const active = mainLanesForPaint.filter(lane => lane.active[i]);
+  const bounds = driveBounds[i];
+  for (const [side, width, field] of [[-1, bounds.left, "markingLeft"], [1, bounds.right, "markingRight"]]) {
+    const outer = Math.max(0, ...active.map(lane => side * lane.laterals[i]));
+    if (width >= outer + 1.25) continue;
+    const nx = -side * Math.cos(node.heading), nz = side * Math.sin(node.heading);
+    // Follow the same polygon all the way from the lane to the stripe. This
+    // cannot borrow an adjacent shoulder across a median or a road below.
+    const surfaces = candidates(node.x + nx * outer, node.z + nz * outer).filter(surface =>
+      surface.kind !== "sidewalk" && (!node.structure || surface.id === center[i].feature.id));
+    const supported = surfaces.some(surface => [0, 0.25, 0.5, 0.75, 1, 1.25].every(extra =>
+      contains(surface.points, node.x + nx * (outer + extra), node.z + nz * (outer + extra))));
+    if (supported) bounds[field] = +(outer + 1.25).toFixed(3);
+  }
+}
 const routeAlignedEdges = new Set();
 const trafficGraph = buildTrafficGraph();
 const overpassNames = new Set(OVERPASS_CONFIGS.map((ov) => ov.name));
@@ -3389,8 +3440,9 @@ const longitudinalSidewalkIndex = (() => {
   return items;
 })();
 
-const onPlateauRoad = (x, z) => candidates(x, z)
-  .some((feature) => feature.kind !== "sidewalk" && contains(feature.points, x, z));
+function onPlateauRoad(x, z) {
+  return candidates(x, z).some(feature => feature.kind !== "sidewalk" && contains(feature.points, x, z));
+}
 
 const polyBoundsOf = (pts) => {
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;

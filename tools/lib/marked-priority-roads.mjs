@@ -4,7 +4,7 @@ function markingCoverage(network) {
   const gaps = roadMarkingGaps(network);
   const markings = new Map();
   for (const m of routeBoundaryMarkings(network)) {
-    const key = m.kind === "center" ? "center" : `${m.direction}:${m.lane}`;
+    const key = m.kind === "center" ? "center" : `${m.direction}:${m.first.lane}:${m.second.lane}`;
     if (!markings.has(key)) markings.set(key, { direction: m.direction, runs: [], paint: [] });
     const { runs, paint } = markings.get(key);
     let previous = null, wasPaint = false;

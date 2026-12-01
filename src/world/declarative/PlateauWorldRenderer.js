@@ -1,4 +1,4 @@
-import { roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
+import { roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
@@ -375,15 +375,9 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
   const paths = (network?.trafficPaths ?? []).filter((item) => item.role === "main");
   if (!network?.nodes?.length || !paths.length) return [];
   const distances = network.nodes.map((node) => node.s);
-  const busPath = {
-    points: network.path ?? network.nodes.map((n) => [n.x, n.z]),
-    active: distances.map(() => true),
-  };
-  const bounds = network.driveBounds ?? [];
   const markingGaps = roadMarkingGaps(network, routeData);
-  const insideMarkingGap = (s) => markingGaps.some((gap) => s >= gap.from && s <= gap.to);
-  const sample = (item, s) => {
-    if (!item) return null;
+  const edgePaths = [-1, 1].map(side => roadEdgeMarking(network, paths, side));
+  const segmentIndex = s => {
     let lo = 0, hi = distances.length - 1;
     const target = Math.max(0, Math.min(distances.at(-1), s));
     while (lo + 1 < hi) {
@@ -391,26 +385,15 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
       if (distances[mid] <= target) lo = mid;
       else hi = mid;
     }
+    return lo;
+  };
+  const sample = (item, s) => {
+    const target = Math.max(0, Math.min(distances.at(-1), s));
+    const lo = segmentIndex(target), hi = lo + 1;
     if (item.active && (!item.active[lo] || !item.active[hi])) return null;
     const t = (target - distances[lo]) / Math.max(1e-6, distances[hi] - distances[lo]);
     const a = item.points[lo], b = item.points[hi];
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-  };
-  const sampleBounds = (s) => {
-    if (!bounds.length) return { left: 2.0, right: 2.0 };
-    let lo = 0, hi = distances.length - 1;
-    const target = Math.max(0, Math.min(distances.at(-1), s));
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (distances[mid] <= target) lo = mid;
-      else hi = mid;
-    }
-    const t = (target - distances[lo]) / Math.max(1e-6, distances[hi] - distances[lo]);
-    const a = bounds[lo] ?? { left: 2, right: 2 }, b = bounds[hi] ?? a;
-    return {
-      left: a.left + (b.left - a.left) * t,
-      right: a.right + (b.right - a.right) * t,
-    };
   };
   const groups = new Map();
   const pushStripSample = (target, rowActive, x, y, z, nx, nz, halfWidth) => {
@@ -447,38 +430,27 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
       }
     }
   };
-  const addEdgeLine = (from, to, side, maxOffsetAbs) => {
+  const addEdgeLine = (from, to, edge) => {
     if (to - from < 2) return;
     if (!groups.has("edge")) groups.set("edge", { positions: [], indices: [] });
     const target = groups.get("edge");
-    const halfWidth = 0.06;
-    let row = 0;
-    for (let s = from; ; s += 2.0) {
-      const ss = Math.min(s, to);
-      if (insideMarkingGap(ss)) {
-        row = 0;
-        if (ss >= to) break;
+    let connected = false;
+    for (let i = segmentIndex(from); i < distances.length - 1 && distances[i] < to; i++) {
+      const start = Math.max(from, distances[i]), end = Math.min(to, distances[i + 1]);
+      if (!edge.connects[i + 1] || markingGaps.some(gap => gap.from < end && gap.to > start)) {
+        connected = false;
         continue;
       }
-      const p = sample(busPath, ss);
-      const pNext = sample(busPath, Math.min(to, ss + 0.5)) ?? p;
-      const pPrev = sample(busPath, Math.max(from, ss - 0.5)) ?? p;
-      if (p) {
-        const tx = pNext[0] - pPrev[0], tz = pNext[1] - pPrev[1];
-        const length = Math.hypot(tx, tz) || 1;
-        const nx = -tz / length, nz = tx / length;
-        const bnd = sampleBounds(ss);
-        const edgeDist = Math.min(
-          maxOffsetAbs,
-          Math.max(1.25, (side < 0 ? bnd.left : bnd.right) - 0.22),
-        );
-        const x = p[0] + nx * side * edgeDist;
-        const z = p[1] + nz * side * edgeDist;
-        const y = routeHeightAtS(ss) + 0.05;
-        pushStripSample(target, row > 0, x, y, z, nx, nz, halfWidth);
-        row++;
-      }
-      if (ss >= to) break;
+      const a = edge.points[i], b = edge.points[i + 1];
+      const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz) || 1;
+      const add = (s, join) => {
+        const t = (s - distances[i]) / (distances[i + 1] - distances[i]);
+        pushStripSample(target, join, a[0] + dx * t, routeHeightAtS(s) + 0.05, a[1] + dz * t,
+          -dz / length, dx / length, 0.06);
+      };
+      if (!connected) add(start, false);
+      add(end, true);
+      connected = true;
     }
   };
   const meshes = [];
@@ -488,10 +460,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
     const from = Math.max(0, Number(section.from) || 0);
     const to = Math.min(distances.at(-1), Number(section.to) || distances.at(-1));
     if (section.sidewalk !== "none" && !String(section.source ?? "").includes("rotary")) {
-      const wL = Number(section.wL) || 4;
-      const wR = Number(section.wR) || 4;
-      addEdgeLine(from, to, -1, wL);
-      addEdgeLine(from, to, 1, wL + wR);
+      for (const edge of edgePaths) addEdgeLine(from, to, edge);
     }
   }
   const materials = { center: 0xe5a817, lane: 0xf4f4f0, edge: 0xededeb };

@@ -157,6 +157,12 @@ const opposingLanePairs = twoWayEdges
 const wrongSidePairs = opposingLanePairs.filter(({ forward, reverse }) => signedPairSeparation(forward, reverse) < 0.5);
 assert(wrongSidePairs.length === 0, `Opposing graph lanes are not separated to the left by at least 0.5m (${wrongSidePairs.length}: ${wrongSidePairs.slice(0, 3).map(({ forward }) => forward.id).join(", ")})`);
 if (isKyoto18) {
+  // The two straight lanes through Shijo-Omiya used to hook sideways by
+  // 17–19 degrees where a short source segment was snapped to the pavement.
+  for (const id of ["way-296206306-2-f-lane-0", "way-296206306-2-f-lane-1"]) {
+    const edge = graphEdgeById.get(id);
+    assert(edge && edgeMaxHeadingJump(edge) < Math.PI / 90, `Shijo-Omiya lane bends on a straight approach: ${id}`);
+  }
   const omiyaLanePairs = opposingLanePairs.filter(({ forward }) => String(forward.name).includes("大宮"));
   assert(omiyaLanePairs.length > 0, "Omiya-dori graph lane pairs are missing");
   assert(omiyaLanePairs.every(({ forward, reverse }) => signedPairSeparation(forward, reverse) >= 0.5), "Omiya-dori graph traffic is not left-hand traffic");
@@ -631,7 +637,6 @@ const traffic = [
   fs.readFileSync("src/world/traffic/npcPhysics.js", "utf8"),
   fs.readFileSync("src/world/traffic/npcDriver.js", "utf8"),
 ].join("\n");
-const plateauRenderer = fs.readFileSync("src/world/declarative/PlateauWorldRenderer.js", "utf8");
 assert(routeData.includes("driving-network.json"), "Runtime does not load the compiled network");
 assert(!routeData.includes("KOEDA_"), "Bridge-specific runtime coordinates remain");
 assert(routeData.includes("export function laneCenterAt() { return 0; }"), "Runtime still computes the auto-driving lane offset");
@@ -639,7 +644,6 @@ assert(!debug.includes("laneCenterAt"), "Autopilot still imports a runtime lane 
 assert(scenery.includes('throw new Error("PLATEAU building layer is empty; OSM building fallback is intentionally disabled.")'), "Station buildings may fall back to non-PLATEAU geometry");
 assert(!landmarks.includes("buildNijoStation"), "Hand-authored Nijo Station still masks the PLATEAU building");
 assert(!fs.existsSync(["src", "world", "traffic.js"].join("/")) && !traffic.includes("allowSyntheticIntersectionTraffic"), "Legacy synthetic traffic implementation should be removed");
-assert(plateauRenderer.includes("insideMarkingGap"), "Lane markings are still drawn through intersection boxes");
 
 const overlayFilePath = resolveRoot(ctx.paths.osmOverlays);
 const osmOverlay = fs.existsSync(overlayFilePath) ? read(ctx.paths.osmOverlays) : { features: [] };
@@ -777,6 +781,7 @@ if (isKyoto18) {
   checkStreets(["42-north"], ["京阪国道", "九条通り", "大宮通", "東寺道"]);
   checkStreets(["42-south"], ["東寺道", "大宮通", "九条通り", "京阪国道"]);
   checkStreets(["42-jujo-east", "42-jujo-west"], ["十条通り"]);
+  await import("./validate-lane-markings.mjs");
 }
 
 console.log(JSON.stringify({
