@@ -38,6 +38,58 @@ function signalPositions(network, path) {
   });
 }
 
+// At a skewed junction the end of the incoming graph edge can already lie
+// across the bus's lane. Put its bar on the approach side of that lane. Keep
+// the original signal direction because the approach bends before the node.
+function protectSkewApproaches(network, path, signals, stripes) {
+  const graph = network.trafficGraph;
+  const nodes = new Map((graph?.nodes ?? []).filter(n => n.signal && n.point).map(n => [n.id, n]));
+  const bars = stripes.filter(s => s.line.kind === "graph");
+  const existing = new Set(bars.map(s => s.line.approachEdge));
+  const replacements = new Map();
+  for (const edge of graph?.edges ?? []) {
+    const node = nodes.get(edge.to);
+    if (!node || existing.has(edge.id) || edge.points.length < 2) continue;
+    const signal = nearestBy(signals, node.point, (p, s) => Math.hypot(p[0] - s.x, p[1] - s.z));
+    if (!signal || Math.hypot(node.point[0] - signal.x, node.point[1] - signal.z) > 25) continue;
+    const points = edge.points, end = points.at(-1), beforeEnd = points.at(-2);
+    const heading = Math.atan2(end[0] - beforeEnd[0], end[2] - beforeEnd[2]);
+    const near = path.closestS([end[0], end[2]], signal.s, 50);
+    const [tx, tz] = path.getTangent(near.s);
+    if (Math.abs(Math.sin(heading) * tx + Math.cos(heading) * tz) > 0.85 ||
+        Math.abs(near.lateral) < 1.3 || near.dist > 12) continue;
+    const bar = nearestBy(bars, end, (a, b) => Math.hypot(a[0] - b.x, a[2] - b.z));
+    if (!bar || replacements.has(bar.line) || Math.hypot(end[0] - bar.x, end[2] - bar.z) > 3 ||
+        Math.abs(end[1] - bar.y) > 2 || Math.sin(heading) * bar.tx + Math.cos(heading) * bar.tz < 0.98) continue;
+
+    const side = Math.sign(near.lateral);
+    let lateral = Math.abs(near.lateral), walked = 0;
+    for (let i = points.length - 1; i > 0 && walked < 28; i--) {
+      const a = points[i], b = points[i - 1];
+      const dx = a[0] - b[0], dz = a[2] - b[2], length = Math.hypot(dx, dz);
+      if (length < 1e-4) continue;
+      const next = side * path.closestS([b[0], b[2]], signal.s, 50).lateral;
+      // Reserve the width of both vehicles and room for a nose at an angle.
+      if (next <= -3.5) {
+        const t = (lateral + 3.5) / (lateral - next);
+        if (walked + length * t > 28) break;
+        const x = a[0] - dx * t, z = a[2] - dz * t, y = a[1] + (b[1] - a[1]) * t;
+        const ux = dx / length, uz = dz / length;
+        const quad = bar.line.quad.map(([px, py, pz]) => {
+          const along = (px - bar.x) * bar.tx + (pz - bar.z) * bar.tz;
+          const across = (px - bar.x) * bar.tz - (pz - bar.z) * bar.tx;
+          return [x + along * ux + across * uz, y + py - end[1], z + along * uz - across * ux];
+        });
+        replacements.set(bar.line, { ...bar.line, quad, approachEdge: edge.id, signalHeading: heading });
+        break;
+      }
+      lateral = next;
+      walked += length;
+    }
+  }
+  return replacements;
+}
+
 // A divided junction can have several graph nodes, each with its own bar.
 // Keep the route bar across its lanes, including on previously compiled maps.
 export function resolveRoadStopLines(network, path) {
@@ -66,7 +118,9 @@ export function resolveRoadStopLines(network, path) {
       duplicates.add(route.line.kind === "route-opposing" && along < -8 ? route.line : graph.line);
     }
   }
-  return lines.filter(line => !duplicates.has(line));
+  const replacements = protectSkewApproaches(network, path, signals, stripes);
+  return lines.filter(line => !duplicates.has(line) || line.approachEdge || replacements.has(line))
+    .map(line => replacements.get(line) ?? line);
 }
 
 function crossingDistance(item, stripe) {
@@ -89,7 +143,10 @@ function crossingDistance(item, stripe) {
 export function bindTrafficStopLines(runtime, network, path) {
   const lines = network?.overlays?.roads?.stopLines;
   const signalNodes = [...runtime.nodeById.values()].filter(node => node.signal && node.point);
-  for (const item of runtime.paths.values()) delete item.signalStops;
+  for (const item of runtime.paths.values()) {
+    delete item.signalStops;
+    delete item.junctionEntryDistance;
+  }
   const approaches = [...runtime.paths.values()].filter(item => item.edge && runtime.nodeById.get(item.edge.to)?.signal);
   function fallbackStop(item) {
     return { distance: item.length - SIGNAL_STOP_LINE_OFFSET, node: item.edge.to, heading: runtime.edgeEndHeading.get(item.id) };
@@ -109,6 +166,11 @@ export function bindTrafficStopLines(runtime, network, path) {
   const stripes = lines.map(stripeFrame).filter(Boolean);
   for (const stripe of stripes) {
     if (stripe.line.kind === "graph") {
+      const approach = runtime.paths.get(stripe.line.approachEdge);
+      if (approach?.edge) {
+        stripe.node = approach.edge.to;
+        continue;
+      }
       // Compiled graph bars cross their incoming lanes just before the end.
       let best = Infinity;
       for (const item of approaches) {
@@ -138,7 +200,8 @@ export function bindTrafficStopLines(runtime, network, path) {
           || minZ > stripe.z + radius || maxZ < stripe.z - radius) continue;
       const distance = crossingDistance(item, stripe);
       if (distance == null) continue;
-      (item.signalStops ??= []).push({ distance, node: stripe.node, heading: Math.atan2(stripe.tx, stripe.tz) });
+      if (item.id === stripe.line.approachEdge) item.junctionEntryDistance = distance;
+      (item.signalStops ??= []).push({ distance, node: stripe.node, heading: stripe.line.signalHeading ?? Math.atan2(stripe.tx, stripe.tz) });
     }
   }
   // Some service roads and older signal nodes have no painted approach.

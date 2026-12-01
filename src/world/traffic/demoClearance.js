@@ -3,6 +3,7 @@ import { BusPhysics } from "../../bus/busPhysics.js";
 import { autoSteerTargetS, autoSteeringAngle } from "../../bus/autoSteering.js";
 import { orientedBoxesOverlap } from "./dynamics.js";
 import { advanceNpcHeading, npcYawRate } from "./npcDriver.js";
+import { narrowBendPriority } from "./narrowBends.js";
 
 const nearHorizon = 4;
 const serviceDecel = 1.5;
@@ -78,6 +79,11 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       return null;
     };
     const blockedAt = check(0, maxDist, true);
+    const bend = Math.abs(samples[0].y - other.y) < 3 ? narrowBendPriority(path, a, busS, speed, heading, busLat) : null;
+    if (bend && bend.busGap <= maxDist && bend.busGap + stride < best) {
+      best = bend.busGap + stride;
+      leadSpeed = 0;
+    }
 
     // Look along the NPC's chosen route, including curved connectors. A car
     // can start crossing from outside the bus lane during the braking distance.
@@ -92,7 +98,7 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     const forecastSpeed = crossing ? Math.max(1, a.v) : a.v;
     // A yielding driver will stop before entering the junction. Still allow
     // for brake response and overshoot, and keep reserving an occupied exit.
-    const stop = priorityFor?.(a)?.stopDistance ?? Infinity;
+    const stop = Math.min(priorityFor?.(a)?.stopDistance ?? Infinity, bend?.carGap ?? Infinity);
     const forecastDistance = crossing ? Infinity : Math.max(stop + 1, a.v * 0.5 + a.v ** 2 / 4);
     const step = Math.min(0.5, 2 / forecastSpeed);
     let horizon = nearHorizon;

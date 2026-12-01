@@ -14,6 +14,7 @@ import { NpcPhysics } from "./npcPhysics.js";
 import { advanceNpcHeading, curveSpeedLimit, npcYawRate, pedalsForAccel, playerBusObstacle, steerInput, wrapAngle } from "./npcDriver.js";
 import { createSpawner } from "./spawner.js";
 import { createJunctionQueue } from "./junctionQueue.js";
+import { narrowBendPriority } from "./narrowBends.js";
 import { createJunctionPriority } from "./junctionPriority.js";
 import { bindTrafficStopLines, npcRedStopGap } from "./stopLines.js";
 
@@ -822,6 +823,13 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         // 同行車として追従する場合と、曲がりながらバスの進路を横切る場合。
         if (horizontalDistanceToBus(agent, busPoint) < 85
           && Math.abs(agent.outer.position.y - (bus.y - bus.height / 2)) < 3.0) {
+          const bend = narrowBendPriority(path, agent, bus.s, bus.speed, bus.heading, bus.lat);
+          if (bend && bend.carGap + CFG.traffic.driver.minGap < gap) {
+            gap = bend.carGap + CFG.traffic.driver.minGap;
+            leadSpeed = 0;
+            leadIsNpc = false;
+            stoppedForSignalOrBus = true;
+          }
           const obstacle = playerBusObstacle(agent, bus, speed, path);
           if (obstacle && speed < 0.15 && obstacle.leadSpeed < 0.15 && obstacle.gap <= CFG.traffic.driver.minGap + 0.3) {
             stoppedForPlayer.add(agent);

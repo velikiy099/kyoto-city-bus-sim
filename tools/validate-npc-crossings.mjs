@@ -10,6 +10,8 @@ import { orientedBoxesOverlap } from "../src/world/traffic/dynamics.js";
 import { buildSignals } from "../src/world/traffic/signals.js";
 import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js";
 import { createJunctionQueue } from "../src/world/traffic/junctionQueue.js";
+import { createRouteRuntime } from "../src/route/routeData.js";
+import { BusPhysics } from "../src/bus/busPhysics.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
 
 const ctx = loadPipelineContext("kyoto-18");
@@ -242,10 +244,10 @@ other.cursor.advance(other.cursor.remainingOnCurrent() + runtime.paths.get(south
 assert.equal(room(), 0, "A rear bumper still in the short median leaves too little space for the truck");
 other.cursor.advance(12);
 assert.equal(room(), Infinity, "Release the truck when its entire body will clear the first crossing");
-for (const phase of [0, 24, 34]) {
+for (const [phase, trucks] of [[0, false], [24, false], [34, false], [0, true], [24, true]]) {
   medianTraffic.reset();
-  const a = placeAtMedian(14, southbound, 9.671, -2.837);
-  const b = placeAtMedian(93, northbound, 6.953, 0.501);
+  const a = trucks ? placeAtMedian(107, southbound, 8.630, -2.271) : placeAtMedian(14, southbound, 9.671, -2.837);
+  const b = trucks ? placeAtMedian(67, northbound, 6.165, 0.789) : placeAtMedian(93, northbound, 6.953, 0.501);
   for (const sig of medianSignals.signals) sig.phase = phase;
   for (let i = 0; i < 45 / dt; i++) {
     medianSignals.update(dt, 7104, 0);
@@ -255,5 +257,44 @@ for (const phase of [0, 24, 34]) {
   }
   assert.equal(a.cursor.current.id, southbound[2], "The southbound car must clear both nodes");
   assert.equal(b.cursor.current.id, northbound[2], "The northbound car must clear both nodes");
+}
+// At Jonangumichi the two lanes of one 5.9 m road bend sharply. A bus
+// cannot clear the oncoming car once both have entered the tightest part.
+globalThis.window = { addEventListener() {} };
+const { autoDriveInput, limitTrafficApproach } = await import("../src/debug.js");
+delete globalThis.window;
+const world = createRouteRuntime({}, network);
+const curvePath = world.route.path;
+const curveTraffic = createTrafficAgents(new Scene(), curvePath, runtime, { npcVehicleDefs: vehicles, world }, signals, spawner);
+const opposingLane = runtime.paths.get("way-621847400-0-f-lane-0");
+for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "car"]]) {
+  curveTraffic.reset();
+  const car = curveTraffic.agents[43];
+  car.cursor = new RouteCursor(runtime, opposingLane, carStart);
+  const pose = car.cursor.pose();
+  car.outer.position.set(pose.x, pose.y + 0.04, pose.z);
+  car.outer.rotation.y = car.displayHeading = pose.heading;
+  car.v = 4.2;
+  car.active = true;
+  let s = busStart, first = null, carClear = false;
+  const bus = new BusPhysics(...curvePath.getPoint(s), Math.atan2(...curvePath.getTangent(s)));
+  bus.v = 4.2;
+  for (let i = 0; i < 45 / dt && !(s > 8599 && carClear); i++) {
+    const axes = autoDriveInput(bus, curvePath, s);
+    const lead = curveTraffic.leadGapAhead(s, 0, 60, bus, () => 0, true);
+    if (lead) limitTrafficApproach(bus, lead.gap, lead.speed, axes, dt);
+    bus.step(dt, axes);
+    s = curvePath.closestS([bus.x, bus.z], s, 15).s;
+    const [fx, fz] = bus.forward;
+    const center = B.length / 2 - B.rearOverhang;
+    const hit = curveTraffic.update(dt, s, [bus.x + fx * center, bus.z + fz * center,
+      world.elevationAt(s) + B.height / 2], bus.v, bus.heading, 0);
+    assert.equal(hit, false, "Opposing traffic must pass the bend without contact");
+    if (s > 8585) first ??= "bus";
+    if (car.cursor.current === opposingLane && car.cursor.distance > 25) first ??= "car";
+    carClear ||= car.cursor.current === opposingLane && car.cursor.distance > 42;
+  }
+  assert.equal(first, expectedFirst, "The vehicle reaching the narrow bend first should clear it first");
+  assert.ok(s > 8599 && carClear, "Both vehicles should finish passing one another");
 }
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");

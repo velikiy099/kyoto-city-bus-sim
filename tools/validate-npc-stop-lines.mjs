@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
+import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js";
 import { idmAcceleration, SIGNAL_STOP_GAP } from "../src/world/traffic/dynamics.js";
 import { bindTrafficStopLines, npcRedStopGap, resolveRoadStopLines } from "../src/world/traffic/stopLines.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
@@ -36,6 +37,32 @@ const red = { shouldNpcStop: () => true };
 const green = { shouldNpcStop: () => false };
 
 assert.deepEqual(resolveRoadStopLines(network, path), lines, "loading a newly compiled map must preserve its markings");
+
+// The side street at Hishizuma crosses Fushimi-Muko before its graph connector.
+// Its stop bar, signal phase and reservation must agree about where vehicles wait.
+const skew = runtime.paths.get("way-770934613-10-f-lane-0");
+const skewExit = "way-118264772-10-r-lane-0";
+const bar = lines.find(line => line.approachEdge === skew.id);
+const start = runtime.sample(skew, skew.junctionEntryDistance);
+assert.ok(Math.hypot(start.x - (bar.quad[0][0] + bar.quad[2][0]) / 2,
+  start.z - (bar.quad[0][2] + bar.quad[2][2]) / 2) < 0.01);
+assert.ok(path.closestS([start.x, start.z]).lateral < -3.4, "stop before crossing the bus lane");
+assert.equal(skew.signalStops[0].heading, runtime.edgeEndHeading.get(skew.id));
+function skewPriority(busS, carDistance) {
+  const priority = createJunctionPriority(runtime, path, green, world.elevationAt);
+  const cursor = new RouteCursor(runtime, skew, carDistance, [skew.id, skewExit], 0, true);
+  cursor.ensureHorizon(60);
+  const car = { active: true, v: 2, cursor, length: 4.5 };
+  const [x, z] = path.getPoint(busS), [tx, tz] = path.getTangent(busS);
+  priority.update([car], { x, z, s: busS, speed: 4, heading: Math.atan2(tx, tz) }, 0);
+  return { carStop: priority.npc(car)?.stopDistance, busStop: priority.busTarget(busS) };
+}
+const busFirst = skewPriority(10409.6, 0);
+assert.ok(busFirst.carStop >= 0 && busFirst.carStop + 2.25 < skew.junctionEntryDistance);
+assert.equal(busFirst.busStop, null);
+const carFirst = skewPriority(10385, 12);
+assert.equal(carFirst.carStop, undefined);
+assert.ok(carFirst.busStop >= 10385 && carFirst.busStop < 10397);
 for (const id of ["stop-line-graph-78", "stop-line-graph-79", "stop-line-graph-94"]) {
   assert.ok(!lines.some(line => line.id === id), `duplicate route marking ${id}`);
 }

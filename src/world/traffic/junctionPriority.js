@@ -98,7 +98,13 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   function track(m) {
     if (!tracks.has(m.id)) {
       const item = runtime.paths.get(m.id), from = runtime.paths.get(m.edge.id), to = runtime.paths.get(m.connector.to);
-      const points = [{ ...runtime.sample(from, Math.max(0, from.length - 2)), d: -2 }];
+      const points = [];
+      // At a skew crossing part of the inbound edge is already past its
+      // stop bar and occupies the other road before the connector begins.
+      for (let s = from.junctionEntryDistance ?? Infinity; s < from.length - 2; s += 1.5) {
+        points.push({ ...runtime.sample(from, s), d: s - from.length });
+      }
+      points.push({ ...runtime.sample(from, Math.max(0, from.length - 2)), d: -2 });
       for (let d = 0; d < item.length; d += 1.5) points.push({ ...runtime.sample(item, d), d });
       points.push({ ...runtime.sample(to, 0), d: item.length },
         { ...runtime.sample(to, Math.min(2, to.length)), d: item.length + 2 });
@@ -128,19 +134,20 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   }
 
   // A divided junction can have two graph nodes controlled by one signal.
-  // A car clearing the short median should not wait for a stopped vehicle
-  // whose turn crosses its route only outside the vehicle's current body.
-  function canClearMedian(a, b) {
+  // Use the free length of the median to straighten the vehicle. Waiting
+  // at both entrances can leave two trucks facing diagonally across it.
+  function medianStopDistance(a, b) {
     const agent = a.actor, other = b.actor, edge = a.m.edge;
     const current = agent.cursor?.current;
     if (!b.inside || b.speed > 0.05 || a.speed > crawlSpeed || !other.outer || !current ||
         (current.id !== edge.id && current.connector?.node !== edge.from) ||
         !signals.sameSignal?.(edge.from, a.m.node) ||
-        runtime.paths.get(edge.id).length >= agent.length + 2 * yieldSetback) return false;
+        runtime.paths.get(edge.id).length >= agent.length + 2 * yieldSetback) return null;
     const { x, y, z } = other.outer.position;
     const stopped = { x, z, y: y + other.height / 2, heading: other.outer.rotation.y, speed: 0,
       halfLength: other.length / 2 + 0.12, halfWidth: other.width / 2 + 0.12, height: other.height };
-    return !playerBusObstacle(agent, stopped, a.speed, path);
+    const obstacle = playerBusObstacle(agent, stopped, a.speed, path);
+    return obstacle ? Math.max(0, obstacle.gap - 0.8) : Infinity;
   }
 
   function npcEntries(agent) {
@@ -160,8 +167,9 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         const incoming = runtime.paths.get(m.edge.id);
         const setback = incoming.length - (m.edge.junctionStopDistance ?? incoming.length);
         const front = distance - agent.length / 2;
-        const inside = front < -0.1 || item === cursor.current;
-        entries.push({ m, distance: front, toSign: front - setback, inside, speed: agent.v, waiting: agent.dwellingAtStop, actor: agent });
+        const entry = front - (incoming.length - (incoming.junctionEntryDistance ?? incoming.length));
+        const inside = entry < -0.1 || item === cursor.current;
+        entries.push({ m, distance: front, entry, toSign: front - setback, inside, speed: agent.v, waiting: agent.dwellingAtStop, actor: agent });
         if (!inside) break;
       }
       const signInRange = item.edge?.junctionControl === "stop" && Number.isFinite(item.edge.junctionStopDistance)
@@ -305,7 +313,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
             if (b === a || b.waiting || !arrivesTogether(a, b)) continue;
             if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
             const wait = rightTurnWait(a, b);
-            if (Number.isFinite(wait) && !canClearMedian(a, b)) stopDistance = Math.min(stopDistance, wait);
+            if (Number.isFinite(wait)) stopDistance = Math.min(stopDistance, medianStopDistance(a, b) ?? wait);
           }
           if (Number.isFinite(stopDistance)) a.limit = { stopDistance, speed: Infinity };
           continue;
@@ -322,12 +330,14 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
           // junction retain the space to clear irrespective of the light.
           if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
           if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m)) {
-            if (canClearMedian(a, b)) continue;
+            const median = medianStopDistance(a, b);
+            if (median === Infinity) continue;
             // At a signal, wait short of the opposing lane itself. Stopping
             // before a second graph node can block both halves of a wide junction.
             const staging = m.signal ? rightTurnWait(a, b) : Infinity;
-            let line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : a.distance - yieldSetback;
-            if (Number.isFinite(staging)) line = staging;
+            let line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : (a.entry ?? a.distance) - yieldSetback;
+            if (median != null) line = median;
+            else if (Number.isFinite(staging)) line = staging;
             stop = Math.min(stop, line);
             if (!waits.has(a)) waits.set(a, []);
             waits.get(a).push(b);
