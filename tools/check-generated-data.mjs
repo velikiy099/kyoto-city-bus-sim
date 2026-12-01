@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
-const REQUIRED_TRAFFIC_GRAPH_VERSION = 5;
+const REQUIRED_TRAFFIC_GRAPH_VERSION = 6;
 const ctx = loadPipelineContext(routeIdFromArgv());
 const requiredFiles = [
   ctx.paths.routeFile,
@@ -34,9 +35,24 @@ if (missingFiles.length === 0) {
   if (graphVersion >= REQUIRED_TRAFFIC_GRAPH_VERSION) {
     process.exit(0);
   }
+  if (graphVersion === 5) {
+    // These installations already have all the source files needed to add
+    // the approach widths, junction controls and revised terminal geometry.
+    const output = resolveRoot(ctx.paths.drivingNetwork);
+    const temporary = `${output}.${process.pid}.tmp`;
+    console.log("既存の地図から交差点と終点の走行データを更新します。");
+    try {
+      execFileSync(process.execPath, [resolveRoot("tools/world/build-driving-network.mjs"),
+        "--route-id", ctx.routeId, "--output", temporary], { stdio: "inherit" });
+      renameSync(temporary, output);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+    process.exit(0);
+  }
   console.error(
     `生成データが古いバージョンです (${ctx.routeId}: trafficGraph v${graphVersion} < 必須 v${REQUIRED_TRAFFIC_GRAPH_VERSION})。`
-    + "交通グラフ仕様が更新されており、一部NPC路線バスがコンパイルされません。",
+    + "交差点の進入路とNPC交通のデータを更新してください。",
   );
   console.error("\n次のコマンドで走行ネットワークを再生成してください:");
   console.error(`- node tools/world/build-driving-network.mjs --route-id ${ctx.routeId}`);

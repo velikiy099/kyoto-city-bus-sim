@@ -7,7 +7,7 @@ import { advanceNpcHeading, npcYawRate } from "./npcDriver.js";
 // Sample the rear axle's route, then place the full body ahead of the axle.
 // Predict with the same steering target, wheelbase and steering lock as the
 // driver, so the swinging front and rear corners are checked during merges.
-export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt) {
+export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt, includeSpeed = false, priorityFor = null) {
   const [startX, startZ] = path.getPoint(busS);
   const [tx, tz] = path.getTangent(busS);
   const x = bus?.x ?? startX - tz * busLat;
@@ -50,6 +50,7 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
   }
 
   let best = Infinity;
+  let leadSpeed = 0;
   for (const a of nearby) {
     const position = a.outer.position;
     const other = {
@@ -57,18 +58,23 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       heading: a.outer.rotation.y, height: a.height,
       halfLength: a.length / 2, halfWidth: a.width / 2,
     };
-    const check = (min, max) => {
+    const check = (min, max, currentPosition = false) => {
       for (let i = Math.max(0, Math.floor(min / stride)); i < samples.length; i++) {
         const sample = samples[i];
         if (sample.d > max) break;
         if (orientedBoxesOverlap(sample, other)) {
-          best = Math.min(best, sample.d);
+          const alignment = Math.cos(sample.heading - other.heading);
+          const aheadSpeed = currentPosition && alignment > 0.94 ? Math.max(0, (a.v ?? 0) * alignment) : 0;
+          if (sample.d < best || (sample.d === best && aheadSpeed < leadSpeed)) {
+            best = sample.d;
+            leadSpeed = aheadSpeed;
+          }
           return sample;
         }
       }
       return null;
     };
-    const blockedAt = check(0, maxDist);
+    const blockedAt = check(0, maxDist, true);
 
     // Look along the NPC's chosen route, including curved connectors. A car
     // can start crossing from outside the bus lane during the braking distance.
@@ -80,17 +86,28 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
     const crossing = blockedAt && Math.cos(blockedAt.heading - other.heading) < 0.7;
     if (a.v < 0.35 && !crossing) continue;
     const forecastSpeed = crossing ? Math.max(1, a.v) : a.v;
+    // A yielding driver will stop before entering the junction. Still allow
+    // for brake response and overshoot, and keep reserving an occupied exit.
+    const stop = priorityFor?.(a)?.stopDistance ?? Infinity;
+    const forecastDistance = crossing ? Infinity : Math.max(stop + 1, a.v * 0.5 + a.v ** 2 / 4);
     const horizon = crossing ? Math.max(4, (a.length + CFG.bus.width) / forecastSpeed) : 4;
     const step = Math.min(0.5, 2 / forecastSpeed);
     const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
-    const initialAcross = (position.x - x) * Math.cos(heading) - (position.z - z) * Math.sin(heading);
-    const followingInLane = initialForward < -CFG.bus.rearOverhang &&
-      Math.abs(initialAcross) < (CFG.bus.width + a.width) / 2;
+    let followingInLane = false;
+    if (!crossing && initialForward < -CFG.bus.rearOverhang) {
+      // Measure lane separation along the bend. On the bus's tangent a
+      // follower 25 m back can appear several metres into the adjacent lane.
+      const here = path.closestS([position.x, position.z], busS, maxDist + 30);
+      const [fx, fz] = path.getTangent(here.s);
+      followingInLane = here.s < busS - CFG.bus.rearOverhang &&
+        Math.abs(here.lateral - busLat) < Math.min(CFG.bus.width, a.width) / 2 &&
+        Math.sin(other.heading) * fx + Math.cos(other.heading) * fz > 0.94;
+    }
     const yawStep = a.wheelbase ? npcYawRate(a, forecastSpeed) * step : Math.PI;
     const start = a.cursor.pose();
     if (!start) continue;
     for (let t = step; t <= horizon; t += step) {
-      const pose = a.cursor.poseAt(forecastSpeed * t);
+      const pose = a.cursor.poseAt(Math.min(forecastDistance, forecastSpeed * t));
       if (!pose) break;
       const blend = Math.exp(-8 * t);
       other.x = pose.x + (position.x - start.x) * blend;
@@ -105,7 +122,11 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
         continue;
       }
       const travel = speed * t;
-      const earliest = travel - 0.5 * CFG.bus.maxBrake * t * t - stride;
+      // Emergency braking can bring the bus to rest during the forecast;
+      // another vehicle crossing behind that position cannot obstruct it.
+      const maxDecel = CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
+      const brakingTime = Math.min(t, speed / maxDecel);
+      const earliest = speed * brakingTime - 0.5 * maxDecel * brakingTime ** 2 - stride;
       let latest = travel + 0.5 * CFG.bus.maxAccel * t * t + stride;
       // A vehicle turning across us might brake halfway through the turn.
       // Reserve enough distance to stop before that lane, even when it
@@ -116,5 +137,7 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       check(earliest, Math.min(best, latest));
     }
   }
-  return Number.isFinite(best) ? Math.max(0, best - stride) : null;
+  if (!Number.isFinite(best)) return null;
+  const gap = Math.max(0, best - stride);
+  return includeSpeed ? { gap, speed: leadSpeed } : gap;
 }

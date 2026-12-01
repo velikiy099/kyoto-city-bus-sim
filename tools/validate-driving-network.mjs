@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { setApproachControls } from "./lib/junction-controls.mjs";
 import { compileBusRoutes } from "../src/world/traffic/busRoutes.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
@@ -82,7 +83,20 @@ assert(mainTrafficPaths.some((item) => item.laterals?.some((lateral) => Math.abs
 assert(network.trafficPaths?.some((item) => item.role === "merge"), "Connecting-road traffic paths were not compiled");
 assert(network.trafficGraph?.edges?.length > 500, "Unified OSM traffic graph was not compiled");
 assert(network.trafficGraph?.connectors?.length > 100, "Traffic graph junction connectors are missing");
-assert(network.trafficGraph.version >= 5, "Traffic graph predates bus terminal and lane-change connections");
+assert(network.trafficGraph.version >= 6, "Traffic graph predates junction approach widths and controls");
+assert(network.trafficGraph.edges.some(edge => edge.roadWidth > 0), "No carriageway widths compiled");
+{
+  const ab = { wayId: 1, direction: 1, from: "a", to: "b", sourceFromNode: 1, sourceToNode: 3,
+    length: 100, points: [[0, 0, 0], [0, 0, 100]] };
+  const ba = { ...ab, direction: -1, from: "b", to: "a", sourceFromNode: 3, sourceToNode: 1, points: [...ab.points].reverse() };
+  const graph = { edges: [ab, ba], nodes: [{ id: "a", point: [0, 0] }, { id: "b", point: [0, 100] }] };
+  setApproachControls(graph, {
+    roads: [{ id: 1, nodeIds: [1, 2, 3], tags: { "priority_road:backward": "designated" } }],
+    junctionControls: [{ id: 2, point: [0, 90], tags: { highway: "stop", direction: "forward" } }],
+  });
+  assert(ab.junctionControl === "stop" && ab.junctionStopDistance === 90, "Stop at the signed lane and arc distance");
+  assert(!ab.priorityRoad && ba.priorityRoad && !ba.junctionControl, "Apply each sign only in its mapped direction");
+}
 assert(network.trafficGraph.branchMeters === 250, "Traffic graph branch extent is not 250m");
 const graphEdgeById = new Map(network.trafficGraph.edges.map((edge) => [edge.id, edge]));
 const normalizeAngle = (angle) => {

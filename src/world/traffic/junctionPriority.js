@@ -1,0 +1,334 @@
+import { CFG } from "../../config.js";
+import { BUS_FRONT_OFFSET } from "./dynamics.js";
+
+const horizon = 55;
+const crawlSpeed = 2.5; // m/s on entry to a priority or clearly wider road
+const yieldSetback = 3.2; // leave room for a crossing vehicle's swept corners
+const headingDot = (a, b) => Math.cos(a - b);
+const signedControl = edge => edge.junctionControl === "stop" || edge.junctionControl === "give_way";
+
+// Article 36 specifies an obviously wider road, without prescribing a ratio.
+// Compare the whole carriageways and require both a substantial ratio and difference.
+function roadPrecedence(a, b) {
+  if (signedControl(a) !== signedControl(b)) return signedControl(a) ? -1 : 1;
+  if (Boolean(a.priorityRoad) !== Boolean(b.priorityRoad)) return a.priorityRoad ? 1 : -1;
+  if (!(a.roadWidth > 0 && b.roadWidth > 0)) return 0;
+  if (a.roadWidth >= b.roadWidth * 1.5 && a.roadWidth - b.roadWidth >= 2) return 1;
+  if (b.roadWidth >= a.roadWidth * 1.5 && b.roadWidth - a.roadWidth >= 2) return -1;
+  return 0;
+}
+
+// The graph's headings increase toward +x from +z. A crossing vehicle
+// travelling to our right approaches from our left (Article 36).
+export function yieldsTo(own, other) {
+  const alignment = headingDot(own.heading, other.heading);
+  if (alignment > 0.75) return false;
+  if (alignment < -0.7) return own.right && !other.right;
+  if (own.signal) return false;
+  const order = roadPrecedence(own.edge, other.edge);
+  return order < 0 || (order === 0 && Math.sin(other.heading - own.heading) < 0);
+}
+
+function busRouteMovement(runtime, path, elevationAt, node, movements) {
+  const near = path.closestS(node.point);
+  if (near.dist > 15) return null;
+  // Match both the approach lane and exit lane. A parallel road, side street
+  // or a road crossing on another level must not impose a stop on the bus.
+  const match = (id, entering) => {
+    const item = runtime.paths.get(id);
+    if (!item) return null;
+    const spot = runtime.sample(item, entering ? Math.max(0, item.length - 7) : Math.min(7, item.length));
+    const proj = path.closestS([spot.x, spot.z], near.s, 45);
+    const [tx, tz] = path.getTangent(proj.s);
+    const alignment = tx * Math.sin(spot.heading) + tz * Math.cos(spot.heading);
+    if (proj.dist > 4.5 || alignment < 0.78 ||
+        (elevationAt && Math.abs(elevationAt(proj.s) - spot.y) > 3)) return null;
+    return proj.dist + 6 * (1 - alignment);
+  };
+  const inScores = new Map(node.incoming.map(id => [id, match(id, true)]));
+  const outScores = new Map(node.outgoing.map(id => [id, match(id, false)]));
+  let best = null, bestScore = Infinity;
+  for (const movement of movements) {
+    const a = inScores.get(movement.edge.id), b = outScores.get(movement.connector.to);
+    if (a == null || b == null || a + b >= bestScore) continue;
+    const item = runtime.paths.get(movement.edge.id);
+    const end = item.points.at(-1);
+    const entry = path.closestS([end[0], end[2]], near.s, 45).s;
+    const stop = runtime.sample(item, movement.edge.junctionStopDistance ?? item.length);
+    const line = path.closestS([stop.x, stop.z], entry, Math.max(45, item.length)).s;
+    const exit = runtime.paths.get(movement.connector.to).points[0];
+    const exitS = path.closestS([exit[0], exit[2]], near.s, 45).s;
+    if (exitS + 1 < entry) continue;
+    best = { movement, line, entry, exit: Math.max(entry + 1, exitS) };
+    bestScore = a + b;
+  }
+  return best;
+}
+
+export function createJunctionPriority(runtime, path, signals, elevationAt) {
+  const movements = new Map(), route = [], conflictCache = new Map();
+  for (const node of runtime.nodeById.values()) {
+    const incoming = (node.incoming ?? []).map(id => runtime.edgeById.get(id)).filter(Boolean);
+    const angles = incoming.map(edge => runtime.edgeEndHeading.get(edge.id));
+    const crosses = angles.some(a => angles.some(b => Math.abs(headingDot(a, b)) < 0.85));
+    if (!crosses && !incoming.some(signedControl) && !node.signal) continue;
+    const atNode = [];
+    for (const edge of incoming) {
+      const heading = runtime.edgeEndHeading.get(edge.id);
+      const slow = !node.signal && incoming.some(other => !signedControl(other) &&
+        Math.abs(headingDot(heading, runtime.edgeEndHeading.get(other.id))) < 0.85 && roadPrecedence(edge, other) < 0);
+      for (const connector of runtime.connectorsByEdge.get(edge.id) ?? []) {
+        const movement = { id: connector.id, node: node.id, signal: node.signal, edge,
+          connector, heading, right: connector.turnDirection === "right" || connector.right === true, slow };
+        movements.set(movement.id, movement);
+        atNode.push(movement);
+      }
+    }
+    if (node.point && atNode.length && path.closestS) {
+      const approach = busRouteMovement(runtime, path, elevationAt, node, atNode);
+      if (approach) route.push(approach);
+    }
+  }
+  route.sort((a, b) => a.line - b.line);
+
+  // Sample both chosen connectors, including the lane ends at a zero-length
+  // seam. Parallel left turns that actually clear each other can proceed.
+  const tracks = new Map();
+  function track(m) {
+    if (!tracks.has(m.id)) {
+      const item = runtime.paths.get(m.id), from = runtime.paths.get(m.edge.id), to = runtime.paths.get(m.connector.to);
+      const points = [{ ...runtime.sample(from, Math.max(0, from.length - 2)), d: -2 }];
+      for (let d = 0; d < item.length; d += 1.5) points.push({ ...runtime.sample(item, d), d });
+      points.push({ ...runtime.sample(to, 0), d: item.length },
+        { ...runtime.sample(to, Math.min(2, to.length)), d: item.length + 2 });
+      tracks.set(m.id, points);
+    }
+    return tracks.get(m.id);
+  }
+  function firstConflict(a, b) {
+    if (a.id === b.id || a.edge.id === b.edge.id) return Infinity;
+    const key = a.id + "|" + b.id;
+    if (!conflictCache.has(key)) {
+      const tb = track(b);
+      const first = track(a).find(p => tb.some(q =>
+        Math.abs(p.y - q.y) < 3 && (p.x - q.x) ** 2 + (p.z - q.z) ** 2 < 2.5 ** 2));
+      conflictCache.set(key, first?.d ?? Infinity);
+    }
+    return conflictCache.get(key);
+  }
+
+  function npcEntries(agent) {
+    const cursor = agent.cursor;
+    const entries = [];
+    let distance = -cursor.distance;
+    // A mapped sign may be well upstream of the trimmed junction. Choose
+    // the turn in time to obey that sign even on a long approach edge.
+    const edge = cursor.current?.edge;
+    if (edge?.junctionControl === "stop" && Number.isFinite(edge.junctionStopDistance) &&
+        edge.junctionStopDistance - cursor.distance - agent.length / 2 <= horizon && !cursor.entries[1]) {
+      cursor.ensureHorizon(cursor.remainingOnCurrent() + 1);
+    }
+    for (const { item } of cursor.entries) {
+      const m = movements.get(item.id);
+      if (m) {
+        const incoming = runtime.paths.get(m.edge.id);
+        const setback = incoming.length - (m.edge.junctionStopDistance ?? incoming.length);
+        const front = distance - agent.length / 2;
+        const inside = front < -0.1 || item === cursor.current;
+        entries.push({ m, distance: front, toSign: front - setback, inside, speed: agent.v, waiting: agent.dwellingAtStop, actor: agent });
+        if (!inside) break;
+      }
+      const signInRange = item.edge?.junctionControl === "stop" && Number.isFinite(item.edge.junctionStopDistance)
+        && distance + item.edge.junctionStopDistance - agent.length / 2 <= horizon;
+      distance += item.length;
+      if (distance - agent.length / 2 > horizon && !signInRange) break;
+    }
+    return entries;
+  }
+
+  const busId = {};
+  let stopVisits = new WeakMap();
+  const limits = new Map();
+  function busEntries(bus) {
+    const entries = [];
+    for (const { movement: m, line, entry, exit } of route) {
+      const toLine = line - (bus.s + BUS_FRONT_OFFSET);
+      if (toLine > horizon) break;
+      if (bus.s - CFG.bus.rearOverhang >= exit) continue;
+      const [x, z] = path.getPoint(bus.s);
+      if (Math.hypot(bus.x - x, bus.z - z) > 9 || (toLine > 0 && headingDot(bus.heading, m.heading) < 0.55)) continue;
+      const toEntry = entry - (bus.s + BUS_FRONT_OFFSET);
+      const inside = toEntry < -0.1;
+      entries.push({ m, distance: toEntry, toSign: toLine, inside, speed: bus.speed, actor: busId });
+      if (!inside) break;
+    }
+    return entries;
+  }
+
+  function arrivesTogether(a, b) {
+    if (b.inside) return true;
+    const theirETA = Math.max(0, b.distance) / Math.max(1, b.speed);
+    const ourETA = Math.max(0, a.distance) / Math.max(2, a.speed);
+    return theirETA < 5 && theirETA <= ourETA + 3;
+  }
+
+  // Entering the junction does not give a right-turning vehicle precedence.
+  // It can wait in the junction until its front actually reaches the opposing
+  // lane. Once committed, leave the occupied crossing clear for it to exit.
+  function rightTurnWait(a, b) {
+    if (!a.inside || !a.m.right || b.m.right || headingDot(a.m.heading, b.m.heading) > -0.7) return Infinity;
+    const distance = firstConflict(a.m, b.m) + a.distance - 0.5;
+    return distance >= a.speed ** 2 / 6 - 0.1 ? Math.max(0, distance) : Infinity;
+  }
+
+  // Four simultaneous approaches can form a closed left-priority cycle.
+  // Once all its drivers have actually stopped, let the first arrival clear.
+  // New traffic, an occupied junction and an outstanding stop sign still hold.
+  function resolveStandstill(group, waits) {
+    if (group.length < 3 || group[0].m.signal) return;
+    const release = a => { a.limit.stopDistance = Infinity; };
+    for (const a of group) {
+      const visit = stopVisits.get(a.actor);
+      if (!visit?.releasedAmong || !waits.has(a)) continue;
+      if (waits.get(a).every(b => visit.releasedAmong.has(b.actor) && !b.inside && b.speed < 0.25)) {
+        release(a);
+        return;
+      }
+      delete visit.releasedAmong;
+    }
+    const waiting = group.filter(a => waits.has(a) && a.speed < 0.15 && a.distance < yieldSetback + 1 &&
+      (a.m.edge.junctionControl !== "stop" || stopVisits.get(a.actor).served));
+    if (waiting.length < 3) return;
+    waiting.sort((a, b) => stopVisits.get(a.actor).arrived - stopVisits.get(b.actor).arrived);
+    for (const start of waiting) {
+      const stack = [start], seen = new Set();
+      let returnsToStart = false, closed = true;
+      while (stack.length && closed) {
+        const a = stack.pop();
+        if (seen.has(a)) continue;
+        seen.add(a);
+        const blockers = waits.get(a);
+        for (const b of blockers) {
+          if (!waiting.includes(b) || roadPrecedence(a.m.edge, b.m.edge) !== 0 ||
+              headingDot(a.m.heading, b.m.heading) < -0.7) { closed = false; break; }
+          if (b === start) returnsToStart = true;
+          stack.push(b);
+        }
+      }
+      if (closed && returnsToStart) {
+        stopVisits.get(start.actor).releasedAmong = new Set([...seen].map(e => e.actor));
+        release(start);
+        return;
+      }
+    }
+  }
+
+  // If a vehicle is already too far forward and pins a turning vehicle, both
+  // drivers can end up waiting on each other. Allow the bus to clear only
+  // when every priority holder is stopped for it, directly or via that queue.
+  function clearBlockedTurn(group, waits, stoppedForBus) {
+    const self = group.find(a => a.actor === busId && waits.has(a));
+    if (!self || self.distance >= yieldSetback - 1 || self.m.signal) return;
+    const visit = stopVisits.get(busId);
+    if (self.m.edge.junctionControl === "stop" && !visit.served) return;
+    const blockers = waits.get(self);
+    if (visit.clearing && blockers.every(b => visit.clearing.has(b.actor) && b.speed < 0.4)) {
+      self.limit.stopDistance = Infinity;
+      return;
+    }
+    const stopped = group.filter(b => b.inside && b.speed < 0.15 && stoppedForBus?.has(b.actor));
+    if (self.speed > 0.2 || !stopped.length) return;
+    const queue = new Set(stopped);
+    for (const b of queue) {
+      for (const other of group) {
+        const deps = waits.get(other);
+        if (other !== self && other.speed < 0.15 && deps?.includes(b) && deps.every(dep => queue.has(dep))) queue.add(other);
+      }
+    }
+    if (blockers.every(b => queue.has(b))) {
+      visit.clearing = new Set([...queue].map(b => b.actor));
+      self.limit.stopDistance = Infinity;
+    }
+  }
+
+  function update(agents, bus, time, stoppedForBus) {
+    limits.clear();
+    const groups = new Map();
+    function add(entries, actor) {
+      const pending = entries.find(e => !e.inside);
+      if (!pending) stopVisits.delete(actor);
+      else if (stopVisits.get(actor)?.movement !== pending.m.id) {
+        stopVisits.set(actor, { movement: pending.m.id, arrived: time, served: false });
+      }
+      for (const entry of entries) {
+        if (!groups.has(entry.m.node)) groups.set(entry.m.node, []);
+        groups.get(entry.m.node).push(entry);
+      }
+    }
+    for (const a of agents) {
+      if (a.active && a.cursor) add(npcEntries(a), a);
+      else stopVisits.delete(a);
+    }
+    add(busEntries(bus), busId);
+    for (const group of groups.values()) {
+      const waits = new Map();
+      for (const a of group) {
+        if (a.inside) {
+          let stopDistance = Infinity;
+          for (const b of group) {
+            if (b === a || b.waiting || !arrivesTogether(a, b)) continue;
+            if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
+            stopDistance = Math.min(stopDistance, rightTurnWait(a, b));
+          }
+          if (Number.isFinite(stopDistance)) a.limit = { stopDistance, speed: Infinity };
+          continue;
+        }
+        const m = a.m;
+        const signedStop = !m.signal && m.edge.junctionControl === "stop";
+        const visit = stopVisits.get(a.actor);
+        const atSign = signedStop && a.toSign >= -0.1 && a.toSign < 1.6;
+        if (atSign && a.speed === 0) visit.served = true;
+        let stop = signedStop && !visit.served && a.toSign >= -0.1 ? a.toSign - 0.6 : Infinity;
+        for (const b of group) {
+          if (b === a || b.waiting || !arrivesTogether(a, b) || !Number.isFinite(firstConflict(m, b.m))) continue;
+          // A red approach has no right of entry. Vehicles already in the
+          // junction retain the space to clear irrespective of the light.
+          if (!b.inside && b.m.signal && signals.shouldNpcStop(b.m.node, b.m.heading, time)) continue;
+          if ((b.inside && !Number.isFinite(rightTurnWait(b, a))) || yieldsTo(m, b.m)) {
+            const line = !m.signal && signedControl(m.edge) && a.toSign >= 0 ? a.toSign - 0.6 : a.distance - yieldSetback;
+            stop = Math.min(stop, line);
+            if (!waits.has(a)) waits.set(a, []);
+            waits.get(a).push(b);
+          }
+        }
+        if (Number.isFinite(stop) || m.slow) a.limit = {
+          stopDistance: Math.max(0, stop),
+          finishStop: atSign && !visit.served && a.speed < 0.2,
+          speed: m.slow ? Math.sqrt(crawlSpeed ** 2 + 2 * 1.2 * Math.max(0, a.distance)) : Infinity,
+        };
+      }
+      clearBlockedTurn(group, waits, stoppedForBus);
+      resolveStandstill(group, waits);
+      for (const a of group) {
+        if (!a.limit) continue;
+        const prior = limits.get(a.actor);
+        if (!prior) limits.set(a.actor, a.limit);
+        else {
+          prior.stopDistance = Math.min(prior.stopDistance, a.limit.stopDistance);
+          prior.speed = Math.min(prior.speed, a.limit.speed);
+          prior.finishStop ||= a.limit.finishStop;
+        }
+      }
+    }
+  }
+  return {
+    update,
+    npc: actor => limits.get(actor),
+    busTarget: busS => {
+      const distance = limits.get(busId)?.stopDistance;
+      return Number.isFinite(distance) ? busS + distance : null;
+    },
+    busSpeed: () => limits.get(busId)?.speed ?? Infinity,
+    reset() { stopVisits = new WeakMap(); limits.clear(); },
+  };
+}

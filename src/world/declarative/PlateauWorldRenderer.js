@@ -1,3 +1,4 @@
+import { roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
@@ -374,32 +375,12 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
   const paths = (network?.trafficPaths ?? []).filter((item) => item.role === "main");
   if (!network?.nodes?.length || !paths.length) return [];
   const distances = network.nodes.map((node) => node.s);
-  const byKey = new Map(paths.map((item) => [`${item.direction}:${item.lane}`, item]));
-  const centerPath = {
-    points: network.surfacePath ?? network.path,
-    active: distances.map(() => true),
-  };
   const busPath = {
     points: network.path ?? network.nodes.map((n) => [n.x, n.z]),
     active: distances.map(() => true),
   };
   const bounds = network.driveBounds ?? [];
-  const markingGaps = [
-    ...(routeData.intersections ?? []).map((item) => ({
-      from: item.s - Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
-      to: item.s + Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
-    })),
-    ...(routeData.turnIntersections ?? []).map((item) => ({
-      from: (item.sIn ?? item.s) - 3.5,
-      to: (item.sOut ?? item.s) + 3.5,
-    })),
-    ...((network.overlays?.roads?.crosswalks ?? [])
-      .filter((cw) => (cw.routeDistance ?? Infinity) < 10)
-      .map((cw) => ({
-        from: cw.routeS - 3.4,
-        to: cw.routeS + 3.4,
-      }))),
-  ];
+  const markingGaps = roadMarkingGaps(network, routeData);
   const insideMarkingGap = (s) => markingGaps.some((gap) => s >= gap.from && s <= gap.to);
   const sample = (item, s) => {
     if (!item) return null;
@@ -440,20 +421,14 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
       target.indices.push(base - 2, base - 1, base, base - 1, base + 1, base);
     }
   };
-  const addBoundary = (kind, from, to, first, second, options = {}) => {
-    if (!first || !second || to - from < 1) return;
+  const addBoundary = (marking) => {
+    const { kind, to, first, second } = marking;
     if (!groups.has(kind)) groups.set(kind, { positions: [], indices: [] });
     const target = groups.get(kind);
-    const dashed = Boolean(options.dashed);
-    const halfWidth = options.halfWidth ?? 0.075;
-    const stepM = dashed ? 2.5 : 2.0;
     let row = 0;
-    for (let s = from; ; s += stepM) {
-      const ss = Math.min(s, to);
-      const dashOff = dashed && ((ss - from) % 10) > 5.0;
-      if (insideMarkingGap(ss) || dashOff) {
+    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, markingGaps)) {
+      if (!paint) {
         row = 0;
-        if (ss >= to) break;
         continue;
       }
       const a = sample(first, ss), b = sample(second, ss);
@@ -467,10 +442,9 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
         const length = Math.hypot(tx, tz) || 1;
         const nx = -tz / length, nz = tx / length;
         const y = routeHeightAtS(ss) + 0.052;
-        pushStripSample(target, row > 0, x, y, z, nx, nz, halfWidth);
+        pushStripSample(target, row > 0, x, y, z, nx, nz, 0.075);
         row++;
       }
-      if (ss >= to) break;
     }
   };
   const addEdgeLine = (from, to, side, maxOffsetAbs) => {
@@ -508,23 +482,11 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
     }
   };
   const meshes = [];
+  for (const marking of routeBoundaryMarkings(network, routeData.roadSections)) addBoundary(marking);
   for (const section of routeData.roadSections ?? []) {
     if (section.overlay === "terminus-bay" || String(section.source ?? "").includes("terminus")) continue;
     const from = Math.max(0, Number(section.from) || 0);
     const to = Math.min(distances.at(-1), Number(section.to) || distances.at(-1));
-    const forwardCount = Math.max(1, Number(section.lanesF) || 1);
-    const backwardCount = Math.max(0, Number(section.lanesB) || 0);
-    const forward = (lane) => byKey.get(`1:${lane}`);
-    const backward = (lane) => byKey.get(`-1:${lane}`);
-    for (let lane = 0; lane < forwardCount - 1; lane++) {
-      addBoundary("lane", from, to, forward(lane), forward(lane + 1), { dashed: true, halfWidth: 0.075 });
-    }
-    for (let lane = 0; lane < backwardCount - 1; lane++) {
-      addBoundary("lane", from, to, backward(lane), backward(lane + 1), { dashed: true, halfWidth: 0.075 });
-    }
-    if (backwardCount && section.center !== "none") {
-      addBoundary("center", from, to, centerPath, centerPath, { dashed: false, halfWidth: 0.075 });
-    }
     if (section.sidewalk !== "none" && !String(section.source ?? "").includes("rotary")) {
       const wL = Number(section.wL) || 4;
       const wR = Number(section.wR) || 4;

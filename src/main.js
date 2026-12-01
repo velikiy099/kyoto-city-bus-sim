@@ -14,7 +14,7 @@ import {
   terrainHeightAtWorld,
   roadHeightAtWorld,
 } from "./world/declarative/continuousTerrain.js";
-import { setupDebug, dbg, autoDriveInput, limitSignalApproach, recordFrame } from "./debug.js";
+import { setupDebug, dbg, autoDriveInput, limitSignalApproach, limitTrafficApproach, recordFrame } from "./debug.js";
 import { autoSteerTargetS } from "./bus/autoSteering.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
@@ -490,11 +490,12 @@ function autoTrafficLane(stop, stopS, lookaheadS) {
     const dockLat = autoDockLateralAt(distance, stop);
     return Math.abs(dockLat) > 1e-3 ? dockLat : autoLaneGuideLateralAt(distance);
   };
-  const gapAhead = (distance, lane) => traffic.leadGapAhead(s, lateral, distance, bus, lane);
-  const lead = gapAhead(80, laneAt);
+  const gapAhead = (distance, lane) => traffic.leadGapAhead(s, lateral, distance, bus, lane, true);
+  const obstacle = gapAhead(80, laneAt);
+  const lead = obstacle?.gap ?? null;
   const targetLat = laneAt(lookaheadS);
   const returningToLane = deferredLaneGuide && laneGuideAt(lookaheadS) === deferredLaneGuide && Math.abs(lateral - targetLat) > 0.4;
-  const planned = { targetLat, lead, vCap: returningToLane ? 3 : Infinity };
+  const planned = { targetLat, lead, leadSpeed: obstacle?.speed ?? 0, vCap: returningToLane ? 3 : Infinity };
   const holdDistance = Math.max(12, bus.v * 2);
   const nextS = s + holdDistance;
   if (lead == null || lead >= holdDistance || Math.abs(laneAt(nextS) - lateral) <= 0.5 ||
@@ -507,10 +508,10 @@ function autoTrafficLane(stop, stopS, lookaheadS) {
   // across an adjacent queue here can swing its nose into the bridge railing.
   if (Math.abs(turnLane) > 0.5 && Math.abs(lateral) < Math.abs(lateral - turnLane)) {
     const throughGap = gapAhead(holdDistance + 8, () => 0);
-    if (throughGap == null || throughGap > holdDistance) {
+    if (throughGap == null || throughGap.gap > holdDistance) {
       // Rejoining the turn lane mid-corner can swing the bus across the exit.
       deferredLaneGuide = laneGuideAt(nextS);
-      return { targetLat: 0, lead: throughGap, vCap: 3 };
+      return { targetLat: 0, lead: throughGap?.gap ?? null, leadSpeed: throughGap?.speed ?? 0, vCap: 3 };
     }
   }
   // On straight roadway, keep the current lane until the merge is clear.
@@ -518,7 +519,7 @@ function autoTrafficLane(stop, stopS, lookaheadS) {
   if (Math.abs(path.curvatureAt(s + holdDistance / 2, holdDistance / 2)) < 0.025 &&
       lateral - CFG.bus.width / 2 >= -bounds.left && lateral + CFG.bus.width / 2 <= bounds.right) {
     const holdGap = gapAhead(holdDistance + 8);
-    if (holdGap == null || holdGap > holdDistance) return { targetLat: lateral, lead: holdGap, vCap: 3 };
+    if (holdGap == null || holdGap.gap > holdDistance) return { targetLat: lateral, lead: holdGap?.gap ?? null, leadSpeed: holdGap?.speed ?? 0, vCap: 3 };
   }
   return planned;
 }
@@ -531,34 +532,26 @@ function tick(dt, ePressed) {
   } else if (dbg.autoDrive) {
     const autoStop = autoStopTarget();
     const target = autoStop?.target ?? autoStopTargetS();
-    let effTarget = target;
     const lookaheadS = autoSteerTargetS(bus, path, state.s);
-    const { targetLat, lead, vCap } = autoTrafficLane(autoStop?.stop, target, lookaheadS);
+    const { targetLat, lead, leadSpeed, vCap } = autoTrafficLane(autoStop?.stop, target, lookaheadS);
     const redS = traffic.redStopTarget(state.s, bus.v);
-    if (lead != null) {
-      const followS = state.s + Math.max(0, lead - 4.0);
-      if (effTarget == null || followS < effTarget) effTarget = followS;
-    }
+    const yieldS = traffic.junctionStopTarget(state.s);
+    const junctionS = Math.min(redS ?? Infinity, yieldS ?? Infinity);
     axes = autoDriveInput(
       bus,
       path,
       state.s,
-      effTarget,
+      target,
       targetLat,
-      vCap,
+      Math.min(vCap, traffic.junctionSpeedLimit()),
       route.speedLimitAt,
       lookaheadS,
+      dt,
     );
-    if (redS != null && (effTarget == null || redS <= effTarget)) {
-      limitSignalApproach(bus, redS - state.s, axes);
+    if (Number.isFinite(junctionS) && (target == null || junctionS <= target)) {
+      limitSignalApproach(bus, junctionS - state.s, axes, dt);
     }
-    // Use all available braking when a vehicle enters inside the normal
-    // stopping distance. Allow for the time the throttle takes to close.
-    const emergencyDistance = 1 + bus.v * CFG.bus.throttleTau + bus.v ** 2 / (2 * CFG.bus.maxBrake * 0.85);
-    if (lead != null && bus.v > 0.3 && lead < emergencyDistance) {
-      axes.throttle = 0;
-      axes.brake = 1;
-    }
+    if (lead != null) limitTrafficApproach(bus, lead, leadSpeed, axes, dt);
     // ドア操作の自動化: プロンプトが出たら即 F
     if (state.promptText?.startsWith("F :")) ePressed = true;
   } else {

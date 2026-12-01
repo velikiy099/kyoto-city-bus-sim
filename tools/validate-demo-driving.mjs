@@ -30,6 +30,23 @@ assert.equal(gap(car(-3.4, 45, Math.PI, 8)), null, "An oncoming vehicle in its o
 assert.equal(gap(car(0, 10, 0, 14)), null, "A following car must not make the bus brake ahead of it");
 assert.notEqual(gap(car(-3.2, 10, 0, 13), () => 3.2), null,
   "Let the faster car in the destination lane pass before merging");
+// The Shijo-Omiya approach curves between the bus and a car 25 m behind.
+// On the tangent at the bus, even a car in the same lane looks one lane over.
+const bend = new RoutePath(Array.from({ length: 66 }, (_, i) =>
+  [70 * (1 - Math.cos(i * 2 / 70)), 70 * Math.sin(i * 2 / 70)]));
+function bendPose(s, lateral = 0) {
+  const [x, z] = bend.getPoint(s), [tx, tz] = bend.getTangent(s);
+  return { x: x - tz * lateral, y: 0, z: z + tx * lateral, heading: Math.atan2(tx, tz) };
+}
+const brakingBus = { ...bendPose(45), v: 3.5 };
+function bendGap(followerLateral, targetLateral) {
+  const poseAt = distance => bendPose(20 + distance, followerLateral);
+  const pose = poseAt(0), follower = car(pose.x, pose.z, pose.heading, 7);
+  follower.cursor = { pose: () => pose, poseAt };
+  return demoTrafficGap([follower], bend, () => 0, 45, 0, 60, brakingBus, () => targetLateral);
+}
+assert.equal(bendGap(0, 0), null, "A faster follower in the same curved lane must not brake the bus ahead");
+assert.notEqual(bendGap(3.2, 3.2), null, "A curved-lane merge must still yield to the overtaking car");
 // The Mibu junction can lock up when both drivers stop with their noses in
 // the crossing. Leave room for a stopped vehicle to finish its diagonal exit.
 const queued = car(-1, 44, 2.8);
@@ -38,3 +55,10 @@ const exitGap = demoTrafficGap([queued], path, () => 0, 20, 0, 80, stoppedBus);
 const bumperGap = demoTrafficGap([{ ...queued, cursor: null }], path, () => 0, 20, 0, 80, stoppedBus);
 assert.ok(exitGap !== null && bumperGap !== null && exitGap + 4 < bumperGap);
 console.log("Demo following, lane changes, crossings and vertical clearance passed.");
+
+const detail = vehicle => demoTrafficGap([vehicle], path, () => 0, 20, 0, 80, bus, undefined, true);
+assert.equal(detail(car(0, 45, 0, 5.5)).speed, 5.5);
+assert.equal(detail(car(-13, 48, Math.PI / 2, 4)).speed, 0, "Approaching cross traffic can stop in the intersection");
+const clearing = { ...bus, v: 6 };
+assert.equal(demoTrafficGap([car(-16, 17, Math.PI / 2, 4)], path, () => 0, 20, 0, 80, clearing), null,
+  "A vehicle crossing behind the braking bus four seconds later does not obstruct it");

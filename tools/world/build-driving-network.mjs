@@ -9,6 +9,8 @@ import path from "node:path";
 import { valueAfter, writeJson } from "./lib.mjs";
 import { loadPipelineContext, routeIdFromArgv } from "../lib/pipeline-context.mjs";
 import { filterExtraCrosswalksForRoute } from "../lib/corridor-filter.mjs";
+import { setMarkedPriorityRoads } from "../lib/marked-priority-roads.mjs";
+import { setApproachControls } from "../lib/junction-controls.mjs";
 import { RoutePath } from "../../src/route/path.js";
 import { resolveRoadStopLines } from "../../src/world/traffic/stopLines.js";
 import { compileAutoLaneGuides } from "../../src/route/autoLaneGuides.js";
@@ -1415,6 +1417,35 @@ function graphLaneOffset(tags, direction, laneIndex, laneCount) {
     ? LANE_WIDTH * (laneIndex - (laneCount - 1) / 2)
     : LANE_WIDTH * (laneIndex + 0.5);
 }
+
+// Sample the carriageway on the approach, away from the junction flare.
+// A sidewalk or median terminates the contiguous PLATEAU road surface.
+function approachWidth(points, tags) {
+  const tagged = /^\s*(\d+(?:\.\d+)?)\s*(?:m)?\s*$/.exec(tags.width ?? "");
+  if (tagged && Number(tagged[1]) > 0) return Number(tagged[1]);
+  const cumulative = graphCum(points);
+  const length = cumulative.at(-1);
+  if (length < 7) return null;
+  const widths = [];
+  for (const fraction of [0.3, 0.5, 0.7]) {
+    const s = length * fraction;
+    const [x, z] = graphPointAt(points, cumulative, s);
+    const a = graphPointAt(points, cumulative, s - 1), b = graphPointAt(points, cumulative, s + 1);
+    const dx = b[0] - a[0], dz = b[1] - a[1], norm = Math.hypot(dx, dz);
+    if (norm < 0.1) continue;
+    const left = corridorSurfaceExtent({ x, z }, -dz / norm, dx / norm, -1);
+    const right = corridorSurfaceExtent({ x, z }, -dz / norm, dx / norm, 1);
+    const width = left + right;
+    if (left && right && Math.max(left, right) < CROSS_SECTION_LIMIT && width >= 2) widths.push(width);
+  }
+  widths.sort((a, b) => a - b);
+  // An intersection or a map seam can make one cut lie on another road.
+  // Only compare widths supported by at least two similar cuts.
+  for (let i = 1; i < widths.length; i++) {
+    if (widths[i] <= widths[i - 1] * 1.25) return +((widths[i] + widths[i - 1]) / 2).toFixed(2);
+  }
+  return null;
+}
 function graphSurfaceYAt(x, z, dirX = 0, dirZ = 0, proj = null) {
   const gy = gridHeight(x, z);
   const p = proj ?? projectToRouteCenter(x, z);
@@ -2122,6 +2153,7 @@ function buildTrafficGraph() {
       ),
     );
     const midEffPt = trimmedSegmentPoints[Math.floor(trimmedSegmentPoints.length / 2)];
+    const roadWidth = approachWidth(trimmedSegmentPoints, tags);
     for (const direction of directions) {
       const laneCount = graphLaneCounts(tags, direction, road.id, midEffPt);
       const oriented = direction > 0 ? trimmedSegmentPoints : [...trimmedSegmentPoints].reverse();
@@ -2166,6 +2198,7 @@ function buildTrafficGraph() {
           name: tags.name ?? "",
           highway: tags.highway,
           direction,
+          roadWidth,
           lane,
           laneCount,
           oneway: directions.length === 1,
@@ -2277,6 +2310,7 @@ function buildTrafficGraph() {
         }
       }
     }
+    if (edge.routeAligned) routeAlignedEdges.add(edge.id);
     delete edge.routeAligned;
   }
 
@@ -2545,7 +2579,9 @@ function buildTrafficGraph() {
     }
   }
   for (const edge of edges) delete edge.turnTokens;
-  return { version: 5, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  const graph = { version: 6, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  setApproachControls(graph, osmSource);
+  return graph;
 }
 
 function buildRoadOverlays(graph, bridgeRanges = []) {
@@ -3082,6 +3118,7 @@ const stops = (route.stops ?? []).map((stop, stopIdx, stopArr) => {
 
 const sectionsList = compiledSections();
 const trafficPaths = compiledTrafficPaths();
+const routeAlignedEdges = new Set();
 const trafficGraph = buildTrafficGraph();
 const overpassNames = new Set(OVERPASS_CONFIGS.map((ov) => ov.name));
 const crosswalkExclusions = (route.elevations ?? [])
@@ -4145,6 +4182,7 @@ const network = {
 
 // The bus path and both lateral corners must be covered by selected PLATEAU
 // traffic surfaces.  This is intentionally a build failure, never a runtime fallback.
+setMarkedPriorityRoads(network, routeAlignedEdges, projectToRouteCenter);
 roadOverlays.stopLines = resolveRoadStopLines(network, new RoutePath(network.path));
 writeJson(outputFile, network, { compact: true });
 console.log(JSON.stringify({ status: "driving-network-ok", output: outputFile, nodes: nodes.length, stops: stops.length, surfaces: network.selectedSurfaceIds.length, surfacePatches: surfacePatches.length }, null, 2));

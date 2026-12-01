@@ -12,29 +12,64 @@ export const dbg = {
   fpsSamples: [],
 };
 
-// Cap the pedals for an unobstructed approach to a stop line. The final
-// low-speed part lets the brakes ease off before the bus comes to rest.
-export function limitSignalApproach(bus, distance, axes) {
-  if (distance <= 0.5 && bus.v < 0.4) {
+const SERVICE_DECEL = 1; // m/s²
+const RESPONSE_TIME = 0.8; // seconds
+const SERVICE_JERK = 1.4; // m/s³
+
+// Convert a requested change in road speed to pedals, including the engine's
+// throttle lag and road resistance. Limit the change in normal deceleration.
+function speedPedals(bus, acceleration, dt, urgent = false) {
+  const B = CFG.bus;
+  const load = B.rollingDrag + B.speedDrag * bus.v;
+  if (!urgent) {
+    const target = Math.max(-1.5, acceleration);
+    acceleration = Math.max(bus.accel - SERVICE_JERK * dt, Math.min(bus.accel + SERVICE_JERK * dt, target));
+  }
+  const thrust = acceleration + load;
+  const response = Math.min(1, dt / B.throttleTau);
+  const residual = (1 - response) * bus.throttleState;
+  const throttle = Math.max(0, Math.min(1, (thrust / B.maxAccel - residual) / response));
+  const braking = (residual + response * throttle) * B.maxAccel - thrust;
+  return { throttle, brake: Math.max(0, Math.min(1, braking / B.maxBrake)) };
+}
+
+// At a fixed stop, v²/(2a) + t*v is the remaining distance. The linear
+// term eases off the brakes as the bus comes to a standstill.
+function limitApproach(bus, clearance, leadSpeed, axes, dt, available = clearance) {
+  if (leadSpeed === 0 && clearance <= 0.5 && bus.v < 0.4) {
     axes.throttle = 0;
     axes.brake = 0;
     return;
   }
+  const offset = SERVICE_DECEL * RESPONSE_TIME;
+  const root = Math.sqrt(offset * offset + 2 * SERVICE_DECEL * Math.max(0, clearance));
+  const target = Math.max(0, leadSpeed + root - offset + Math.min(0, clearance) / 1.8);
+  const closing = bus.v - leadSpeed;
+  const acceleration = (target - bus.v) / RESPONSE_TIME - SERVICE_DECEL * Math.max(0, closing) / root;
+  const required = Math.max(0, closing) ** 2 / (2 * Math.max(0.1, available));
+  const urgent = required > 1.5;
+  const demand = urgent ? Math.max(acceleration, -1.2 * required) : acceleration;
+  const pedals = speedPedals(bus, demand, dt, urgent);
+  axes.throttle = Math.min(axes.throttle, pedals.throttle);
+  axes.brake = Math.max(axes.brake, pedals.brake);
+}
 
-  const deceleration = 1; // m/s²
-  const responseTime = 0.8; // s
-  // Solve distance = v²/(2a) + t*v for the speed at this point.
-  const offset = deceleration * responseTime;
-  const root = Math.sqrt(offset ** 2 + 2 * deceleration * Math.max(0, distance));
-  const targetSpeed = root - offset;
-  const profileAcceleration = -bus.v * deceleration / root;
-  const acceleration = profileAcceleration + (targetSpeed - bus.v) / responseTime;
+export function limitSignalApproach(bus, distance, axes, dt = 1 / 60) {
+  limitApproach(bus, distance, 0, axes, dt);
+}
+
+export function limitTrafficApproach(bus, gap, leadSpeed, axes, dt = 1 / 60) {
   const B = CFG.bus;
-  const traction = acceleration + B.rollingDrag + B.speedDrag * bus.v;
-  axes.throttle = Math.min(axes.throttle, Math.max(0, traction / B.maxAccel));
-  if (traction < 0) {
-    const brake = (bus.throttleState * B.maxAccel - traction) / B.maxBrake;
-    axes.brake = Math.max(axes.brake, Math.min(1, brake));
+  // Leave time to respond if the vehicle ahead also has to stop. For a
+  // crossing or a vehicle entering our lane, the conflict is stationary.
+  const speed = Math.max(0, leadSpeed ?? 0);
+  const clearance = gap - 4 - 1.5 * Math.min(speed, bus.v);
+  limitApproach(bus, clearance, speed, axes, dt, gap - 2);
+  const stoppingDistance = 1 + bus.v * B.throttleTau +
+    bus.v * bus.v / (2 * B.maxBrake * 0.85) - speed * speed / (2 * 5);
+  if (bus.v > 0.05 && gap < stoppingDistance) {
+    axes.throttle = 0;
+    axes.brake = 1;
   }
 }
 
@@ -48,6 +83,7 @@ export function autoDriveInput(
   vCap = Infinity,
   speedLimitAt = () => 40 / 3.6,
   steerTargetS = autoSteerTargetS(bus, path, s),
+  dt = 1 / 60,
 ) {
   const B = CFG.bus;
   const maxSteerRad = (B.maxSteerDeg * Math.PI) / 180;
@@ -57,6 +93,8 @@ export function autoDriveInput(
   let vTarget = speedLimitAt(s) * 0.92;
   for (let ahead = 0; ahead <= 90; ahead += 3) {
     const sampleS = Math.min(s + ahead, path.length - 1);
+    const limit = speedLimitAt(sampleS) * 0.92;
+    vTarget = Math.min(vTarget, Math.sqrt(limit * limit + 2 * 0.75 * ahead));
     const k = Math.max(
       Math.abs(path.curvatureAt(sampleS, 6)),
       Math.abs(path.curvatureAt(sampleS, 2)),
@@ -73,27 +111,10 @@ export function autoDriveInput(
       vTarget = Math.min(vTarget, vReach);
     }
   }
-  if (stopTargetS != null) {
-    const d = stopTargetS - s;
-    if (d < 0.7) vTarget = 0;
-    // 微速下限 0.9m/s を維持: 停止直前まで進みながら縁石へ寄せ続ける
-    else
-      vTarget = Math.min(
-        vTarget,
-        Math.max(0.9, Math.sqrt(2 * 0.9 * (d - 0.6))),
-      );
-  }
   vTarget = Math.min(vTarget, vCap);
-
-  let throttle = 0,
-    brake = 0;
-  const dv = vTarget - bus.v;
-  if (vTarget < 0.05 && Math.abs(bus.v) < 0.15) {
-    // 完全停止: ブレーキも離す(踏み続けると後退アームの誤発動につながる)
-  } else if (vTarget < 0.05 && bus.v < 0.6) brake = 1;
-  else if (vTarget > 0.1 && dv > 0.04) throttle = Math.min(1, 0.25 + dv * 0.85);
-  else if (dv < -0.25) brake = Math.min(0.85, -dv * 0.45); // フル制動を避け急ブレーキ減点を防ぐ
-  return { throttle, brake, steer };
+  const axes = { ...speedPedals(bus, (vTarget - bus.v) / RESPONSE_TIME, dt), steer };
+  if (stopTargetS != null) limitApproach(bus, stopTargetS - s, 0, axes, dt);
+  return axes;
 }
 
 export function setupDebug(ctx) {

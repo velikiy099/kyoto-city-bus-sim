@@ -415,6 +415,13 @@ const VISUAL_TAG_KEYS = [
   "lanes:forward",
   "lanes:backward",
   "width",
+  "priority_road",
+  "priority_road:forward",
+  "priority_road:backward",
+  "direction",
+  "stop",
+  "stop:direction",
+  "give_way:direction",
   "sidewalk",
   "sidewalk:left",
   "sidewalk:right",
@@ -497,13 +504,15 @@ function buildOsmVisualSource(ways, nodes, origin) {
       stationRoads.push(record);
     }
   }
-  const trafficSignals = (nodes ?? [])
-    .filter((node) => node.tags?.highway === "traffic_signals")
+  const controlNodes = (nodes ?? [])
+    .filter((node) => ["traffic_signals", "stop", "give_way"].includes(node.tags?.highway))
     .map((node) => {
       const [[x, z]] = project([[node.lat, node.lon]], origin);
       return { id: node.id, point: [+x.toFixed(2), +z.toFixed(2)], tags: visualTags(node.tags ?? {}) };
     });
-  return { roads, sidewalks, stationRoads, crossings, pedestrianWays, hedges, trafficSignals };
+  const trafficSignals = controlNodes.filter(node => node.tags.highway === "traffic_signals");
+  const junctionControls = controlNodes.filter(node => node.tags.highway !== "traffic_signals");
+  return { roads, sidewalks, stationRoads, crossings, pedestrianWays, hedges, trafficSignals, junctionControls };
 }
 
 /**
@@ -1881,7 +1890,7 @@ ${routeNodesQuery}
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"="crossing"];
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"~"^(footway|steps|pedestrian)$"]["bridge"="yes"];
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["barrier"="hedge"];
-  node(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"="traffic_signals"];
+  node(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"~"^(traffic_signals|stop|give_way)$"];
   way["highway"~"${visualRoadPattern}"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["footway"="sidewalk"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["highway"] ["sidewalk"](${visualSouth},${visualWest},${visualNorth},${visualEast});
@@ -1889,7 +1898,7 @@ ${routeNodesQuery}
   way["highway"="crossing"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["highway"~"^(footway|steps|pedestrian)$"]["bridge"="yes"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["barrier"="hedge"](${visualSouth},${visualWest},${visualNorth},${visualEast});
-  node["highway"="traffic_signals"](${visualSouth},${visualWest},${visualNorth},${visualEast});
+  node["highway"~"^(traffic_signals|stop|give_way)$"](${visualSouth},${visualWest},${visualNorth},${visualEast});
 );
 out body geom;`,
   );
@@ -2308,6 +2317,7 @@ async function main() {
       pedestrianWays: osmVisual.pedestrianWays,
       hedges: osmVisual.hedges,
       trafficSignals: osmVisual.trafficSignals,
+      junctionControls: osmVisual.junctionControls,
       expressways: osmExpressways,
       vegetation: osmVegetation,
     }),

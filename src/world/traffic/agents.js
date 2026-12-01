@@ -13,6 +13,7 @@ import { RouteCursor } from "./graph.js";
 import { NpcPhysics } from "./npcPhysics.js";
 import { advanceNpcHeading, curveSpeedLimit, npcYawRate, pedalsForAccel, playerBusObstacle, steerInput, wrapAngle } from "./npcDriver.js";
 import { createSpawner } from "./spawner.js";
+import { createJunctionPriority } from "./junctionPriority.js";
 import { bindTrafficStopLines, npcRedStopGap } from "./stopLines.js";
 
 const DEFAULT_NPC_VEHICLES = [
@@ -73,6 +74,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   let initialSeeded = false;
   let lastBusPoint = null;
   const junctionBusy = new Map();
+  const junctionPriority = createJunctionPriority(runtime, path, signalsApi, world.elevationAt);
+  const stoppedForPlayer = new Set();
 
   const countActive = () => agents.reduce((count, agent) => count + (agent.active ? 1 : 0), 0);
   const countActiveGeneric = () =>
@@ -655,19 +658,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     return true;
   };
 
-  const findUpcomingRightTurn = (cursor, maxDist = 18) => {
-    if (!cursor?.entries?.length) return null;
-    let dist = 0;
-    for (let i = 0; i < cursor.entries.length && dist < maxDist; i++) {
-      const item = cursor.entries[i].item;
-      if (i > 0 && dist > 0.5 && item.connector && item.connector.right) {
-        return { connector: item.connector, distToEntry: dist };
-      }
-      dist += i === 0 ? cursor.remainingOnCurrent() : item.length;
-    }
-    return null;
-  };
-
   const reset = () => {
     for (const agent of agents) {
       agent.active = false;
@@ -698,6 +688,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       agent.outer.visible = false;
     }
     junctionBusy.clear();
+    junctionPriority.reset();
+    stoppedForPlayer.clear();
     spawnedTripIds.clear();
     lastClockSec = null;
     busRefillAccumulator = 0;
@@ -718,6 +710,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   return {
     agents,
     stats,
+    junctionStopTarget: junctionPriority.busTarget,
+    junctionSpeedLimit: junctionPriority.busSpeed,
     reset,
     update(dt, busS, busPos, busV, busHeading = 0, busLat = laneCenterAt(busS), clockSec = null) {
       simulationTime += dt;
@@ -764,6 +758,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       }
       updateLod(busPoint, bus.heading);
       const buckets = buildPathBuckets();
+      junctionPriority.update(agents, bus, simulationTime, stoppedForPlayer);
+      stoppedForPlayer.clear();
       let blockedTails = 0;
 
       for (const agent of agents) {
@@ -800,6 +796,18 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         let leadIsNpc = gap != null;
         gap = gap?.gap ?? Infinity;
         let stoppedForSignalOrBus = false;
+        const priority = junctionPriority.npc(agent);
+        if (Number.isFinite(priority?.stopDistance)) {
+          // IDM leaves its minimum gap; offset the target so the vehicle
+          // actually reaches the stop line or yielding position.
+          const stopGap = priority.finishStop ? 0 : priority.stopDistance + CFG.traffic.driver.minGap;
+          if (stopGap < gap) {
+            gap = stopGap;
+            leadSpeed = 0;
+            leadIsNpc = false;
+            stoppedForSignalOrBus = true;
+          }
+        }
         let yieldingToCrossNpc = false;
         let blockingNpc = null;
 
@@ -807,6 +815,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         if (horizontalDistanceToBus(agent, busPoint) < 85
           && Math.abs(agent.outer.position.y - (bus.y - bus.height / 2)) < 3.0) {
           const obstacle = playerBusObstacle(agent, bus, speed, path);
+          if (obstacle && speed < 0.15 && obstacle.leadSpeed < 0.15 && obstacle.gap <= CFG.traffic.driver.minGap + 0.3) {
+            stoppedForPlayer.add(agent);
+          }
           if (obstacle && obstacle.gap < gap) {
             gap = obstacle.gap;
             leadSpeed = obstacle.leadSpeed;
@@ -866,16 +877,9 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
             }
           }
         }
-        // 他NPCとの交差点内交差回避・右直譲り合い
+        // 優先関係とは別に、すでに進路を塞いでいる他車との接触を避ける。
         const ownPose = agent.cursor.pose();
         if (simulationTime >= agent.yieldBypassUntil && ownPose) {
-          const ownRightTurn = findUpcomingRightTurn(agent.cursor, 18);
-          const ownFromEdge = ownRightTurn ? runtime.edgeById.get(ownRightTurn.connector.from) : null;
-          const ownApproachH = ownFromEdge
-            ? (runtime.edgeEndHeading.get(ownFromEdge.id) ?? ownPose.heading)
-            : ownPose.heading;
-          const rightNode = ownRightTurn ? runtime.nodeById.get(ownRightTurn.connector.node) : null;
-
           for (const other of agents) {
             if (other === agent || !other.active) continue;
             if (Math.abs(other.outer.position.y - agent.outer.position.y) >= 3.0) continue;
@@ -915,35 +919,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
               }
             }
 
-            if (ownRightTurn && rightNode?.point) {
-              const otherDistToNode = Math.hypot(ox - rightNode.point[0], oz - rightNode.point[1]);
-              if (otherDistToNode < 22) {
-                const otherH = other.outer.rotation.y;
-                const oppDot = Math.sin(otherH) * Math.sin(ownApproachH)
-                  + Math.cos(otherH) * Math.cos(ownApproachH);
-                const otherFwdX = Math.sin(otherH);
-                const otherFwdZ = Math.cos(otherH);
-                const otherAheadTowardNode = (rightNode.point[0] - ox) * otherFwdX
-                  + (rightNode.point[1] - oz) * otherFwdZ;
-                const otherSpeed = other.lod === "physics" && other.phys ? other.phys.v : other.v;
-                const otherRight = findUpcomingRightTurn(other.cursor, 18);
-                if (
-                  oppDot < -0.5
-                  && otherAheadTowardNode > -3
-                  && (otherSpeed > 0.4 || otherDistToNode < 9)
-                  && (!otherRight || otherRight.connector.node !== ownRightTurn.connector.node)
-                ) {
-                  const yieldGap = Math.max(0, ownRightTurn.distToEntry - agent.length * 0.5 - 1.5);
-                  if (yieldGap < gap) {
-                    gap = yieldGap;
-                    leadSpeed = 0;
-                    leadIsNpc = true;
-                    yieldingToCrossNpc = true;
-                    blockingNpc = other;
-                  }
-                }
-              }
-            }
           }
         }
 
@@ -965,6 +940,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
 
         let desired = Math.min(
           agent.vMax,
+          priority?.speed ?? Infinity,
           current.edge?.speed ?? 8.5,
           curveSpeedLimit(agent.cursor, speed),
         );
@@ -1199,8 +1175,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         agent.active && orientedBoxesOverlap(agentPose(agent), bus));
     },
 
-    leadGapAhead(busS, busLat, maxDist = 80, bus = null, lateralAt = null) {
-      return demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt);
+    leadGapAhead(busS, busLat, maxDist = 80, bus = null, lateralAt = null, includeSpeed = false) {
+      return demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt, includeSpeed, junctionPriority.npc);
     },
   };
 }
