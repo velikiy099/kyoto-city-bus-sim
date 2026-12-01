@@ -215,16 +215,20 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     return distance >= a.speed ** 2 / 6 - 0.1 ? Math.max(0, distance) : Infinity;
   }
 
-  // Four simultaneous approaches can form a closed left-priority cycle.
-  // Once all its drivers have actually stopped, let the first arrival clear.
-  // New traffic, an occupied junction and an outstanding stop sign still hold.
+  // A stopped group can take turns only where the usual rule is left-side
+  // priority between equal roads. A driver entering an occupied junction,
+  // turning across oncoming traffic or owing road priority must still yield.
+  function canTakeTurns(a, b) {
+    return !b.inside && headingDot(a.m.heading, b.m.heading) >= -0.7 && roadPrecedence(a.m.edge, b.m.edge) === 0;
+  }
+
   function resolveStandstill(group, waits) {
     if (group.length < 3 || group[0].m.signal) return;
     const release = a => { a.limit.stopDistance = Infinity; };
     for (const a of group) {
       const visit = stopVisits.get(a.actor);
       if (!visit?.releasedAmong || !waits.has(a)) continue;
-      if (waits.get(a).every(b => visit.releasedAmong.has(b.actor) && !b.inside && b.speed < 0.25)) {
+      if (waits.get(a).every(b => visit.releasedAmong.has(b.actor) && canTakeTurns(a, b) && b.speed < 0.25)) {
         release(a);
         return;
       }
@@ -233,8 +237,14 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     const waiting = group.filter(a => waits.has(a) && a.speed < 0.15 && a.distance < yieldSetback + 1 &&
       (a.m.edge.junctionControl !== "stop" || stopVisits.get(a.actor).served));
     if (waiting.length < 3) return;
-    waiting.sort((a, b) => stopVisits.get(a.actor).arrived - stopVisits.get(b.actor).arrived);
+    const priorityHolders = new Set();
+    for (const a of waiting) {
+      for (const b of waits.get(a)) if (!canTakeTurns(a, b)) priorityHolders.add(b);
+    }
+    waiting.sort((a, b) => Number(priorityHolders.has(b)) - Number(priorityHolders.has(a)) ||
+      stopVisits.get(a.actor).arrived - stopVisits.get(b.actor).arrived);
     for (const start of waiting) {
+      if (!waits.get(start).every(b => canTakeTurns(start, b))) continue;
       const stack = [start], seen = new Set();
       let returnsToStart = false, closed = true;
       while (stack.length && closed) {
@@ -243,8 +253,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         seen.add(a);
         const blockers = waits.get(a);
         for (const b of blockers) {
-          if (!waiting.includes(b) || roadPrecedence(a.m.edge, b.m.edge) !== 0 ||
-              headingDot(a.m.heading, b.m.heading) < -0.7) { closed = false; break; }
+          if (!waiting.includes(b)) { closed = false; break; }
           if (b === start) returnsToStart = true;
           stack.push(b);
         }

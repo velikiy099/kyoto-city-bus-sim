@@ -12,6 +12,7 @@ import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js
 import { createJunctionQueue } from "../src/world/traffic/junctionQueue.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
+import { demoTrafficGap } from "../src/world/traffic/demoClearance.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
 
 const ctx = loadPipelineContext("kyoto-18");
@@ -205,7 +206,7 @@ for (const speed of [4.24, 7]) {
 const medianSignals = buildSignals(new Scene(), path, { signals: network.signals });
 medianSignals.attachNodes(runtime);
 const medianTraffic = createTrafficAgents(new Scene(), path, runtime, { npcVehicleDefs: vehicles }, medianSignals, spawner);
-function placeAtMedian(id, route, distance, heading) {
+function placeNearJunction(id, route, distance, heading) {
   const vehicle = medianTraffic.agents[id];
   const first = runtime.paths.get(route[0]);
   vehicle.cursor = new RouteCursor(runtime, first, 0, route, 0, true);
@@ -223,8 +224,8 @@ const northbound = ["way-1061759834-1-f-lane-0", "way-63124503-3-r-lane-0", "way
 const body = a => ({ x: a.outer.position.x, z: a.outer.position.z, y: a.outer.position.y + a.height / 2,
   heading: a.outer.rotation.y, halfWidth: a.width / 2, halfLength: a.length / 2, height: a.height });
 const priority = createJunctionPriority(runtime, path, medianSignals);
-const approach = placeAtMedian(93, northbound, 6.953, 0.501);
-const other = placeAtMedian(14, southbound, 9.671, -2.837);
+const approach = placeNearJunction(93, northbound, 6.953, 0.501);
+const other = placeNearJunction(14, southbound, 9.671, -2.837);
 const busAway = { s: 0, x: 1000, z: 1000, speed: 0, heading: 0 };
 other.v = 1;
 priority.update([approach, other], busAway, 0);
@@ -236,7 +237,7 @@ priority.update([approach, other], busAway, 1);
 assert.ok(Number.isFinite(priority.npc(approach)?.stopDistance), "A stopped body in the exit lane still blocks entry");
 // On this road the first connector turns and the second runs straight.
 // A following truck must be able to fit its whole body beyond the crossing.
-const follower = placeAtMedian(52, southbound, 0.538, -1.541);
+const follower = placeNearJunction(52, southbound, 0.538, -1.541);
 const queueGap = createJunctionQueue(runtime, medianSignals, CFG.traffic.driver.minGap);
 const room = () => queueGap(follower, new Map([[other.cursor.current.id, [other]]]));
 assert.equal(room(), 0, "Hold the follower while the first car is still turning beside the median");
@@ -246,8 +247,8 @@ other.cursor.advance(12);
 assert.equal(room(), Infinity, "Release the truck when its entire body will clear the first crossing");
 for (const [phase, trucks] of [[0, false], [24, false], [34, false], [0, true], [24, true]]) {
   medianTraffic.reset();
-  const a = trucks ? placeAtMedian(107, southbound, 8.630, -2.271) : placeAtMedian(14, southbound, 9.671, -2.837);
-  const b = trucks ? placeAtMedian(67, northbound, 6.165, 0.789) : placeAtMedian(93, northbound, 6.953, 0.501);
+  const a = trucks ? placeNearJunction(107, southbound, 8.630, -2.271) : placeNearJunction(14, southbound, 9.671, -2.837);
+  const b = trucks ? placeNearJunction(67, northbound, 6.165, 0.789) : placeNearJunction(93, northbound, 6.953, 0.501);
   for (const sig of medianSignals.signals) sig.phase = phase;
   for (let i = 0; i < 45 / dt; i++) {
     medianSignals.update(dt, 7104, 0);
@@ -258,6 +259,36 @@ for (const [phase, trucks] of [[0, false], [24, false], [34, false], [0, true], 
   assert.equal(a.cursor.current.id, southbound[2], "The southbound car must clear both nodes");
   assert.equal(b.cursor.current.id, northbound[2], "The northbound car must clear both nodes");
 }
+// Just west of the Kuga terminal three stopped drivers can form a priority
+// cycle on equal roads: two left-side waits plus a right turn yielding to
+// oncoming through traffic. The first car to move must be the through car.
+medianTraffic.reset();
+const kugaMovements = [
+  ["way-967165138-1-f-lane-0", "way-967165138-2-f-lane-0", "way-126856964-0-f-lane-0"],
+  ["way-126856964-0-r-lane-0", "way-967165138-3-f-lane-0"],
+  ["way-967165138-3-r-lane-0", "way-967165138-2-r-lane-0", "way-967165138-1-r-lane-0"],
+];
+const kugaCars = [
+  placeNearJunction(56, kugaMovements[0], 2.885, -1.521),
+  placeNearJunction(67, kugaMovements[1], -5.997, 0.025),
+  placeNearJunction(106, kugaMovements[2], -5.066, 1.646),
+];
+let firstMoving = null;
+const clearedKuga = new Set();
+for (let i = 0; i < 35 / dt && clearedKuga.size < 3; i++) {
+  medianTraffic.update(dt, 10822, [-1558, 3001, -20], 0, -1.56);
+  for (const [index, vehicle] of kugaCars.entries()) {
+    if (vehicle.v > 0.15) firstMoving ??= vehicle;
+    if (vehicle.cursor.current.id === kugaMovements[index].at(-1) && vehicle.cursor.distance > 5) {
+      clearedKuga.add(vehicle);
+    }
+    for (const other of kugaCars.slice(index + 1)) {
+      assert.equal(orientedBoxesOverlap(body(vehicle), body(other)), false, "Keep Kuga crossings clear");
+    }
+  }
+}
+assert.equal(firstMoving?.id, kugaCars[2].id, "The right-turner must keep yielding to the oncoming through car");
+assert.equal(clearedKuga.size, 3, "All three approaches must drain after the through car passes");
 // At Jonangumichi the two lanes of one 5.9 m road bend sharply. A bus
 // cannot clear the oncoming car once both have entered the tightest part.
 globalThis.window = { addEventListener() {} };
@@ -265,6 +296,17 @@ const { autoDriveInput, limitTrafficApproach } = await import("../src/debug.js")
 delete globalThis.window;
 const world = createRouteRuntime({}, network);
 const curvePath = world.route.path;
+// In the Jonangumichi turn lane a stopped car alongside the rear is a real
+// obstruction: the rear corner swings into it after two metres of travel.
+const turnS = 8508.368, turnLat = 1.083;
+const [turnX, turnZ] = curvePath.getPoint(turnS), [tx, tz] = curvePath.getTangent(turnS);
+const turningDriver = new BusPhysics(turnX - tz * turnLat, turnZ + tx * turnLat, -4.435738);
+turningDriver.delta = -Math.PI / 4;
+const adjacent = startNpc("way-621847405-1-f-lane-1", "way-621847403-0-f-lane-1",
+  runtime.paths.get("way-621847405-1-f-lane-1").length + 6.178, 0);
+adjacent.outer.rotation.y = adjacent.displayHeading = 1.635333;
+const swingGap = demoTrafficGap([adjacent], curvePath, world.elevationAt, turnS, turnLat, 30, turningDriver, () => 0);
+assert.ok(swingGap != null && swingGap <= 1, "Do not exclude a stopped adjacent car in the rear corner's sweep");
 const curveTraffic = createTrafficAgents(new Scene(), curvePath, runtime, { npcVehicleDefs: vehicles, world }, signals, spawner);
 const opposingLane = runtime.paths.get("way-621847400-0-f-lane-0");
 for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "car"]]) {

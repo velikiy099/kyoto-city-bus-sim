@@ -138,6 +138,19 @@ for (let step = 0; step < fleet.length; step++) {
   circle.rules.update(fleet, circle.away, 4 + step);
   if (!fleet.some(a => a.active)) break;
 }
+// One approach must yield to a clearly wider road; the three other
+// dependencies are ordinary left-side priority. The wider approach can be
+// waved through without releasing the earlier arrival from the narrow road.
+const mixed = fixture({ roadWidth: 3.75 }, { roadWidth: 6.4 });
+const mixedFleet = [[north, outS], [east, outW], [south, outN], [west, outE]]
+  .map(([from, to]) => mixed.car(from, to, 0, 4.9));
+mixed.rules.update(mixedFleet.slice(0, 1), mixed.away, 0);
+mixed.rules.update(mixedFleet, mixed.away, 1);
+assert.deepEqual(mixedFleet.filter(actor => !mixed.waiting(actor)), [mixedFleet[1]],
+  "Break the cycle at a left-side wait and keep the narrower road stopped");
+mixedFleet[1].v = 0.5;
+mixed.rules.update(mixedFleet, mixed.away, 2);
+assert.ok(mixed.waiting(mixedFleet[0]), "The narrow road still owes priority during the wider road's launch");
 const pair = fixture(), lhs = pair.car(north, outS, 0, 3), rhs = pair.car(east, outW, 0, 3);
 pair.rules.update([lhs, rhs], pair.away, 0);
 assert.ok(pair.waiting(lhs) && !pair.waiting(rhs), "Two stopped cars use normal left-side precedence");
@@ -239,6 +252,12 @@ function simulate(f, actors, seconds, observe) {
   }
   return cars;
 }
+mixedFleet[1].v = 0;
+const mixedExits = new Set();
+simulate(mixed, mixedFleet, 30, cars => {
+  cars.forEach((car, i) => { if (car.cursor.current.edge?.from === "junction" && car.cursor.distance > 3) mixedExits.add(i); });
+});
+assert.equal(mixedExits.size, 4, "All four cars must cross after the wider road clears");
 const crossroad = fixture();
 const all = [[north, outS], [west, outE], [south, outN], [east, outW]]
   .map(([from, to]) => crossroad.car(from, to, 0, 3));
