@@ -524,14 +524,20 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     && agent.cursor.current.edge.physicsSafe !== false
     && agent.cursor.remainingOnCurrent() > PHYSICS_CONNECTOR_APPROACH;
 
-  const promoteToPhysics = (agent) => {
+  const promoteToPhysics = (agent, distanceToBus, busHeading) => {
     if (!agent.active || agent.lod === "physics" || !physicsPathClear(agent)) return false;
     const pose = agent.cursor.pose();
     const params = CFG.traffic.physics[agent.physics] ?? CFG.traffic.physics.car;
     if (!pose || !params) return false;
+    // A vehicle leaving a connector can still face its old lane. Before an
+    // oncoming pass, let its front axle align to within 10 cm of the new
+    // lane direction. Starting free steering sooner can cut the inside corner.
+    const approachingBus = distanceToBus < CFG.traffic.driver.lookAheadMax + (CFG.bus.length + agent.length) / 2
+      && Math.cos(pose.heading - busHeading) < -0.7;
+    const headingTolerance = approachingBus ? Math.atan2(0.1, params.wheelbase) : 0.12;
     if (
       agent.displayHeading != null
-      && Math.abs(wrapAngle(pose.heading - agent.displayHeading)) > 0.12
+      && Math.abs(wrapAngle(pose.heading - agent.displayHeading)) > headingTolerance
     ) {
       return false;
     }
@@ -562,7 +568,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
   };
 
   /** 自車との距離に応じて、近い車だけを物理LODへ昇格する。 */
-  const updateLod = (busPoint) => {
+  const updateLod = (busPoint, busHeading) => {
     const physicsConfig = CFG.traffic.lod ?? {};
     const physicsRadius = Number(physicsConfig.physicsRadius);
     const simpleRadius = Number(physicsConfig.simpleRadius);
@@ -609,7 +615,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       if (agent.lod === "simple"
         && physicsPathClear(agent)
         && distance < physicsRadius
-        && promoteToPhysics(agent)) {
+        && promoteToPhysics(agent, distance, busHeading)) {
         physicsCount++;
       }
     }
@@ -756,7 +762,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
           spawnScheduledBuses(clockSec, busPoint, false, bus.heading);
         }
       }
-      updateLod(busPoint);
+      updateLod(busPoint, bus.heading);
       const buckets = buildPathBuckets();
       let blockedTails = 0;
 

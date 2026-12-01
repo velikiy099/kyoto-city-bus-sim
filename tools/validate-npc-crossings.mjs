@@ -178,4 +178,19 @@ for (let frame = 0; frame < 12 / dt; frame++) {
 assert.ok(turningCar.cursor.current.id !== exitLane || turningCar.cursor.distance >= 5,
   "The car must clear the nose of the parked bus");
 assert.notEqual(turningCar.cursor.current.connector?.to, exitLane, "The car must finish turning");
+
+// Near Jonangumichi an oncoming truck crosses a road seam beside a stopped
+// bus. Its centreline clears, but starting physics while it still faces the
+// previous edge sends its front corner into the bus.
+const jonanApproach = "way-1061759795-0-f-lane-0", jonanExit = "way-1061759794-0-f-lane-0";
+for (const speed of [4.24, 7]) {
+  const truck = startNpc(jonanApproach, jonanExit, 103.111, speed, "truck");
+  for (let frame = 0; frame < 10 / dt; frame++) {
+    const hit = traffic.update(dt, 8247.245, [-98.0795, 2501.7328, -17.1854], 0, -5.99004, 0.013);
+    assert.equal(hit, false, "The oncoming truck must leave room beside the stopped bus");
+    if (truck.cursor.current.id === jonanExit && truck.cursor.distance > 26) break;
+  }
+  assert.equal(truck.cursor.current.id, jonanExit);
+  assert.ok(truck.cursor.distance > 26, "The oncoming truck must finish passing");
+}
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");
