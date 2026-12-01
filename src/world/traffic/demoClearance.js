@@ -110,17 +110,17 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       horizon = Math.max(horizon, Math.min(7, speed / serviceDecel + step));
     }
     const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
-    const approachingFromBehind = initialForward < -CFG.bus.rearOverhang - a.length / 2 &&
-      Math.cos(other.heading - heading) > 0.94;
+    let approachingFromBehind = false;
     let followingInLane = false;
     if (!crossing && initialForward < -CFG.bus.rearOverhang) {
       // Measure lane separation along the bend. On the bus's tangent a
       // follower 25 m back can appear several metres into the adjacent lane.
       const here = path.closestS([position.x, position.z], busS, maxDist + 30);
       const [fx, fz] = path.getTangent(here.s);
-      followingInLane = here.s < busS - CFG.bus.rearOverhang &&
-        Math.abs(here.lateral - busLat) < Math.min(CFG.bus.width, a.width) / 2 &&
+      const followsApproach = here.s < busS - CFG.bus.rearOverhang &&
         Math.sin(other.heading) * fx + Math.cos(other.heading) * fz > 0.94;
+      followingInLane = followsApproach && Math.abs(here.lateral - busLat) < CFG.bus.width / 2;
+      approachingFromBehind = followsApproach && initialForward < -CFG.bus.rearOverhang - a.length / 2;
     }
     const yawStep = a.wheelbase ? npcYawRate(a, forecastSpeed) * step : Math.PI;
     const start = a.cursor.pose();
@@ -148,8 +148,9 @@ export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist,
       let maxDecel = t > nearHorizon ? serviceDecel
         : CFG.bus.maxBrake + CFG.bus.rollingDrag + CFG.bus.speedDrag * speed;
       const alignment = Math.cos(other.heading - heading);
-      if ((approachingFromBehind && alignment > 0.94) || (passingOpposite && alignment < -0.94)) {
-        // A vehicle passing beside us may reach this space after our turn.
+      if (followingInLane || (approachingFromBehind && alignment > 0.75) || (passingOpposite && alignment < -0.94)) {
+        // A follower turning off the road, or a vehicle passing beside us,
+        // may only reach this space after the bus has cleared it.
         // Account for service braking and any harder stop already under way.
         // Braking for an imagined emergency stop could keep us in its path.
         maxDecel = Math.max(CFG.bus.demoServiceDecel, -(bus?.accel ?? 0));

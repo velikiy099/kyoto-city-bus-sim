@@ -307,6 +307,13 @@ const adjacent = startNpc("way-621847405-1-f-lane-1", "way-621847403-0-f-lane-1"
 adjacent.outer.rotation.y = adjacent.displayHeading = 1.635333;
 const swingGap = demoTrafficGap([adjacent], curvePath, world.elevationAt, turnS, turnLat, 30, turningDriver, () => 0);
 assert.ok(swingGap != null && swingGap <= 1, "Do not exclude a stopped adjacent car in the rear corner's sweep");
+const closing = startNpc("way-621847405-1-f-lane-1", "way-621847403-0-f-lane-1", 48.917, 3);
+const [sx, sz] = turningDriver.forward;
+const swingBus = { x: turningDriver.x + sx * (axleToCenter - 1), z: turningDriver.z + sz * (axleToCenter - 1),
+  heading: turningDriver.heading, speed: 1, s: 8507.623, lat: 1.749, y: world.elevationAt(8507.623) + B.height / 2,
+  height: B.height, halfWidth: B.width / 2, halfLength: B.length / 2 };
+const earlierGap = playerBusObstacle(closing, swingBus, closing.v, curvePath);
+assert.ok(earlierGap?.gap <= 6, "The car behind the turn must brake before entering the area swept by the rear");
 const curveTraffic = createTrafficAgents(new Scene(), curvePath, runtime, { npcVehicleDefs: vehicles, world }, signals, spawner);
 const opposingLane = runtime.paths.get("way-621847400-0-f-lane-0");
 for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "car"]]) {

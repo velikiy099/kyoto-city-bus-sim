@@ -1,6 +1,7 @@
 import { CFG } from "../../config.js";
 import { clamp, orientedBoxesOverlap } from "./dynamics.js";
 import { NpcPhysics } from "./npcPhysics.js";
+import { autoSteerTargetS, autoSteeringAngle } from "../../bus/autoSteering.js";
 
 // Route followers use a steering-limited yaw rate even on graph connectors.
 // Use the same limit when looking ahead from the vehicle's displayed heading.
@@ -92,6 +93,29 @@ function physicsFollowingGap(agent, bus, horizon) {
   return null;
 }
 
+// Predict the rear overhang as the bus steers out of its turn lane.
+function turningRearSweep(bus, path, fx, fz) {
+  const sweep = [];
+  const center = bus.halfLength - CFG.bus.rearOverhang;
+  const driver = { x: bus.x - fx * center, z: bus.z - fz * center, heading: bus.heading,
+    v: Math.max(1, bus.speed), maxSteer: CFG.bus.maxSteerDeg * Math.PI / 180 };
+  let routeS = bus.s;
+  const halfRear = CFG.bus.rearOverhang / 2;
+  for (let d = 1; d <= 9; d++) {
+    const targetS = autoSteerTargetS(driver, path, routeS);
+    const steer = autoSteeringAngle(driver, path, targetS, (bus.lat ?? 0) * Math.max(0, 1 - d / 9));
+    const yaw = Math.tan(steer) / CFG.bus.wheelbase;
+    driver.x += Math.sin(driver.heading + yaw / 2);
+    driver.z += Math.cos(driver.heading + yaw / 2);
+    driver.heading += yaw;
+    routeS = path.closestS([driver.x, driver.z], routeS, 5).s;
+    sweep.push({ ...bus, x: driver.x - Math.sin(driver.heading) * halfRear,
+      z: driver.z - Math.cos(driver.heading) * halfRear, heading: driver.heading,
+      halfLength: halfRear + 0.15, halfWidth: bus.halfWidth + 0.2 });
+  }
+  return sweep;
+}
+
 export function playerBusObstacle(agent, bus, speed, path) {
   const halfLength = agent.length / 2, halfWidth = agent.width / 2;
   const horizon = Math.min(agent.cursor.remainingDistance(), Math.max(30, 10 + speed * 4));
@@ -114,6 +138,12 @@ export function playerBusObstacle(agent, bus, speed, path) {
   const besideParkedBus = parked && Math.abs(ahead) < bus.halfLength + halfLength && alignment > 0.95;
   const across = dx * fz - dz * fx;
   const turningBus = [];
+  // A follower in the adjacent outside lane must leave room for the rear
+  // corner even if the bus pauses partway through its turn.
+  const besideRear = ahead < 1 && ahead > -25 && alignment > 0.75 &&
+    Math.abs(across) > bus.halfWidth && Math.abs(across) < 7;
+  const curve = besideRear && Number.isFinite(bus.s) && path?.closestS ? path.curvatureAt?.(bus.s + 4, 5) : 0;
+  const rearSweep = Math.abs(curve) > 0.04 && across * curve > 0 ? turningRearSweep(bus, path, fx, fz) : [];
   // A car catching the bus obliquely must leave room for the body to swing
   // across its lane, even while the bus's current footprint still clears.
   if (!parked && ahead < bus.halfLength && Math.hypot(dx, dz) < 30 &&
@@ -163,8 +193,9 @@ export function playerBusObstacle(agent, bus, speed, path) {
       halfLength, halfWidth: halfWidth + turningMargin + cornerMargin, height: agent.height,
     };
     const alongBus = Math.cos(bus.heading - heading);
-    const meetsTurningBus = alongBus > 0.7 && d < travelSpeed * 3 &&
-      turningBus.some(future => orientedBoxesOverlap(future, box));
+    const meetsTurningBus = alongBus > 0.7 && (
+      (d < travelSpeed * 3 && turningBus.some(future => orientedBoxesOverlap(future, box))) ||
+      (d <= Math.max(9, travelSpeed * 3) && rearSweep.some(future => orientedBoxesOverlap(future, box))));
     if ((parked || alongBus > 0.7) && (orientedBoxesOverlap(bus, box) || meetsTurningBus)) {
       const gap = Math.max(0, d - step);
       if (!following || gap < following.gap) following = { gap, leadSpeed: Math.max(0, bus.speed * alongBus) };

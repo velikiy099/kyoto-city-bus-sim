@@ -38,6 +38,14 @@ assert.equal(passingGap(-1), null, "The bus clears a narrowing before the oncomi
 assert.notEqual(passingGap(-3.8), null, "An already braking bus still occupies the narrowing when the truck arrives");
 assert.notEqual(gap(car(0, 55, Math.PI, 7)), null, "Reserve the lane for an oncoming vehicle already occupying it");
 assert.equal(gap(car(0, 10, 0, 14)), null, "A following car must not make the bus brake ahead of it");
+const turningFollower = car(0, 29, 0, 6.9);
+turningFollower.cursor.poseAt = d => {
+  const angle = Math.max(0, d - 18) / 9;
+  return { x: 9 * (Math.cos(angle) - 1), y: 0, z: 29 + Math.min(18, d) + 9 * Math.sin(angle), heading: -angle };
+};
+const followerGap = accel => demoTrafficGap([turningFollower], path, () => 0, 50, 0, 65, { ...bus, z: 50, v: 7.7, accel });
+assert.equal(followerGap(0), null, "A car turning out of the same lane behind the bus does not cut it off");
+assert.notEqual(followerGap(-4), null, "Keep the conflict if the bus is already braking hard in the turning path");
 assert.notEqual(gap(car(-3.2, 10, 0, 13), () => 3.2), null,
   "Let the faster car in the destination lane pass before merging");
 // At Senbon-Jujo the bus turns away from a truck approaching from behind
@@ -52,19 +60,29 @@ assert.notEqual(passGap(2.6), null, "Yield when instead merging into the overtak
 // On the tangent at the bus, even a car in the same lane looks one lane over.
 const bend = new RoutePath(Array.from({ length: 66 }, (_, i) =>
   [70 * (1 - Math.cos(i * 2 / 70)), 70 * Math.sin(i * 2 / 70)]));
-function bendPose(s, lateral = 0) {
-  const [x, z] = bend.getPoint(s), [tx, tz] = bend.getTangent(s);
+function routePose(path, s, lateral = 0) {
+  const [x, z] = path.getPoint(s), [tx, tz] = path.getTangent(s);
   return { x: x - tz * lateral, y: 0, z: z + tx * lateral, heading: Math.atan2(tx, tz) };
 }
-const brakingBus = { ...bendPose(45), v: 3.5 };
+const brakingBus = { ...routePose(bend, 45), v: 3.5 };
 function bendGap(followerLateral, targetLateral) {
-  const poseAt = distance => bendPose(20 + distance, followerLateral);
+  const poseAt = distance => routePose(bend, 20 + distance, followerLateral);
   const pose = poseAt(0), follower = car(pose.x, pose.z, pose.heading, 7);
   follower.cursor = { pose: () => pose, poseAt };
   return demoTrafficGap([follower], bend, () => 0, 45, 0, 60, brakingBus, () => targetLateral);
 }
 assert.equal(bendGap(0, 0), null, "A faster follower in the same curved lane must not brake the bus ahead");
 assert.notEqual(bendGap(3.2, 3.2), null, "A curved-lane merge must still yield to the overtaking car");
+const turn = new RoutePath([[0, 0], [0, 30], [0, 36], [-2, 44], [-6, 51], [-20, 56], [-36, 56]]);
+const throughTruck = { ...car(-3.2, 22, 0, 5), width: 2.15, length: 6.6 };
+const inTurn = { ...routePose(turn, 46), v: 6 };
+assert.equal(demoTrafficGap([throughTruck], turn, () => 0, 46, 0, 65, inTurn), null,
+  "A truck proceeding on the original heading behind the turning bus can pass");
+const docking = { ...routePose(turn, 46, -1.07), v: 4 };
+const behindDockingBus = car(0, 22, 0, 7);
+behindDockingBus.cursor.poseAt = d => routePose(turn, 22 + d);
+assert.equal(demoTrafficGap([behindDockingBus], turn, () => 0, 46, -1.07, 65, docking), null,
+  "A car centered in the bus lane remains a follower while the bus moves toward the curb");
 // The Mibu junction can lock up when both drivers stop with their noses in
 // the crossing. Leave room for a stopped vehicle to finish its diagonal exit.
 const queued = car(-1, 44, 2.8);
