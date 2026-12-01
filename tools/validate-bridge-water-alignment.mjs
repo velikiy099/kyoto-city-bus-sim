@@ -275,7 +275,12 @@ for (const bridge of route.bridges) {
 }
 
 const mainSource = fs.readFileSync("src/main.js", "utf8");
-assert(mainSource.includes("busModel.update(") && mainSource.includes("surfaceElevationAt(state.s, bus.x, bus.z)"), "Own bus is not based on the PLATEAU road surface");
+assert(
+  /busModel\.update\(\s*bus,\s*dt,\s*busSurfaceElevationAt\(bus\.x, bus\.z, state\.s\)/.test(mainSource)
+    && mainSource.includes("route.surfaceElevationAt(s, x, z)")
+    && mainSource.includes("busSurfaceElevationAt(busCx, busCz, state.s)"),
+  "Bus rendering and collisions must use the route's road surface height",
+);
 const rendererSource = fs.readFileSync("src/world/declarative/PlateauWorldRenderer.js", "utf8");
 assert(rendererSource.includes("riverDipDepthAt(x, z, riverDips)"), "PLATEAU terrain renderer does not apply the river cut");
 

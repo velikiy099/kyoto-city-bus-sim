@@ -253,6 +253,7 @@ export function buildStops(scene, path, stops, options = {}) {
     elevationAt = () => 0,
     operatorName = "京都市バス",
     resolveStopOverride = null,
+    collisions,
   } = options;
   const group = new THREE.Group();
   scene.add(group);
@@ -265,6 +266,8 @@ export function buildStops(scene, path, stops, options = {}) {
   function makeWaitingPax(colorIdx, heading, k) {
     const holder = new THREE.Group();
     loadProps().then((lib) => {
+      // Passengers can board or be cleared before the model finishes loading.
+      if (!holder.parent) return;
       const fig = lib.getObjectByName("Passenger").clone(true);
       fig.position.set(0, 0, 0);
       fig.traverse((o) => {
@@ -272,10 +275,18 @@ export function buildStops(scene, path, stops, options = {}) {
           o.material = paxMats[colorIdx];
       });
       holder.add(fig);
+      holder.userData.removeCollider = collisions?.addMovingBox(holder, {
+        halfLength: 0.18, halfWidth: 0.32, height: 1.63,
+      });
     });
     holder.rotation.y = heading + (((k * 53) % 7) - 3) * 0.14; // 道路向き+ばらつき
     holder.scale.setScalar(0.92 + ((k * 37) % 5) * 0.035); // 身長ばらつき
     return holder;
+  }
+
+  function removePassenger(holder) {
+    holder.userData.removeCollider?.();
+    group.remove(holder);
   }
 
   stops.forEach((stop, i) => {
@@ -284,9 +295,6 @@ export function buildStops(scene, path, stops, options = {}) {
     // shelter and frame. OSM platform coordinates are metadata only.
     const pose = stop.pose ?? {};
     const HW = 1.5;
-    const baseY = terminal
-      ? terrainHeightAtWorld(terminal.x, terminal.z)
-      : (pose.y ?? elevationAt(stop.s));
     const [px, pz] = pose.x != null
       ? [pose.x, pose.z]
       : (terminal ? [terminal.x, terminal.z] : path.getPoint(stop.s));
@@ -297,10 +305,12 @@ export function buildStops(scene, path, stops, options = {}) {
         : path.getTangent(stop.s));
     const nx = -tz,
       nz = tx; // lateral 正方向(右)
-    const side = terminal ? -1 : (stop.anchor?.side ?? -1);
-    const [poleX, poleZ] = terminal
-      ? [terminal.x, terminal.z]
-      : [stop.anchor?.x ?? px + nx * side * (HW + 0.9), stop.anchor?.z ?? pz + nz * side * (HW + 0.9)];
+    const side = stop.anchor?.side ?? -1;
+    const poleX = stop.anchor?.x ?? terminal?.x ?? px + nx * side * (HW + 0.9);
+    const poleZ = stop.anchor?.z ?? terminal?.z ?? pz + nz * side * (HW + 0.9);
+    const baseY = terminal
+      ? terrainHeightAtWorld(poleX, poleZ)
+      : (pose.y ?? elevationAt(stop.s));
     const [framePx, framePz] = terminal && pose.x == null ? [terminal.x, terminal.z] : [px, pz];
     const face = Math.atan2(-side * nx, -side * nz); // +Z_local が車道側を向く Y 回転
     const cosF = Math.cos(face),
@@ -384,6 +394,7 @@ export function buildStops(scene, path, stops, options = {}) {
           : swapMat(o.material);
       });
       stopHolder.add(node);
+      collisions?.addStaticObject(stopHolder);
     });
 
     addStopFrame(group, framePx, framePz, tx, tz, pose.y ?? baseY);
@@ -403,10 +414,11 @@ export function buildStops(scene, path, stops, options = {}) {
   const WALK_LIFE = 6; // 消えるまでの秒数
 
   return {
+    getWaitingCounts() { return waiting.map((stop) => stop.meshes.length); },
     /** 待ち客を n 人表示 */
     setWaiting(i, n) {
       const w = waiting[i];
-      while (w.meshes.length > n) group.remove(w.meshes.pop());
+      while (w.meshes.length > n) removePassenger(w.meshes.pop());
       while (w.meshes.length < n) {
         const k = w.meshes.length;
         const m = makeWaitingPax(
@@ -454,7 +466,7 @@ export function buildStops(scene, path, stops, options = {}) {
         w.mesh.position.z += w.vz * dt;
         w.life -= dt;
         if (w.life <= 0) {
-          group.remove(w.mesh);
+          removePassenger(w.mesh);
           walkers.splice(k, 1);
         }
       }
@@ -463,7 +475,7 @@ export function buildStops(scene, path, stops, options = {}) {
     clearWalkers() {
       while (walkers.length > 0) {
         const w = walkers.pop();
-        group.remove(w.mesh);
+        removePassenger(w.mesh);
       }
     },
   };

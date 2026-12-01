@@ -3,6 +3,7 @@ import { isNearRouteCorridor } from "../route/corridor.js";
 import { loadTrees } from "../util/propsLib.js";
 import { clippedRiverPoints, riverWidthMeters } from "./riverGeometry.js";
 import { terrainHeightAtWorld } from "./declarative/continuousTerrain.js";
+import { CFG } from "../config.js";
 
 const mat = (color, opts = {}) =>
   new THREE.MeshLambertMaterial({ color, ...opts });
@@ -15,6 +16,27 @@ const DEFAULT_NATURE_DEFS = {
   BRIDGE_SPAN: { paddingM: 10, exactWidthBridges: [] },
   PARKS: [],
 };
+
+// Free space around a tree measured against the bus body along the compiled
+// driving lane. The road-surface centerline can be several metres away.
+function treeClearance(drivePath, x, z, crownRadius) {
+  if (!drivePath) return Infinity;
+  const projection = drivePath.closestS([x, z]);
+  const reach = CFG.bus.length + crownRadius;
+  if (projection.dist > reach) return Infinity;
+  let clearance = Infinity;
+  const to = Math.min(drivePath.length, projection.s + reach);
+  for (let s = Math.max(0, projection.s - reach); s <= to; s += 1) {
+    const [px, pz] = drivePath.getPoint(s);
+    const [fx, fz] = drivePath.getTangent(s);
+    const dx = x - px, dz = z - pz;
+    const forward = dx * fx + dz * fz;
+    const outsideSide = Math.max(0, Math.abs(dx * fz - dz * fx) - CFG.bus.width / 2);
+    const outsideEnd = Math.max(0, -CFG.bus.rearOverhang - forward, forward - (CFG.bus.length - CFG.bus.rearOverhang));
+    clearance = Math.min(clearance, Math.hypot(outsideSide, outsideEnd));
+  }
+  return clearance;
+}
 
 /**
  * 川・橋・遠景の山・街路樹・公園植生
@@ -154,6 +176,7 @@ export function buildNature(scene, path, options = {}) {
         rail.rotation.y = Math.atan2(dx, dz);
         rail.rotation.x = -Math.atan2(b[1] - a[1], length);
         g.add(rail);
+        options.collisions?.addStaticObject(rail);
       }
       return;
     }
@@ -188,6 +211,7 @@ export function buildNature(scene, path, options = {}) {
       );
       rail.rotation.y = Math.atan2(tx, tz);
       g.add(rail);
+      options.collisions?.addStaticObject(rail);
     }
   }
 
@@ -279,6 +303,7 @@ export function buildNature(scene, path, options = {}) {
       );
       pier.position.set(sx, bedY + height / 2, sz);
       g.add(pier);
+      options.collisions?.addStaticObject(pier);
     }
   }
 
@@ -635,23 +660,43 @@ export function buildNature(scene, path, options = {}) {
     }) => {
       const root = lib.getObjectByName(assetName);
       if (!root || !positions.length) return;
+      let radius = 0, height = 0;
+      root.traverse(part => {
+        if (!part.isMesh) return;
+        const pos = part.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          radius = Math.max(radius, Math.hypot(pos.getX(i), pos.getZ(i)));
+          height = Math.max(height, Math.abs(pos.getY(i)));
+        }
+      });
+      const plants = [];
+      for (const [x, z] of positions) {
+        const scale = scaleMin + rnd(x, z, 2) * scaleSpan;
+        const vertical = scale * (vScaleMin + rnd(x, z, 8) * vScaleSpan);
+        const lean = height * vertical * Math.sin(2 * tiltRad);
+        const clearance = treeClearance(options.drivePath, x, z, radius * scale + lean);
+        // Keep the trunk and crown together when pruning a narrow roadside
+        // tree. Omit a planting if even a slender crown would block the lane.
+        const horizontal = Math.min(scale, (clearance - lean - 0.4) / radius);
+        if (horizontal < scale * 0.4) continue;
+        dummy.position.set(x, terrainHeightAtWorld(x, z), z);
+        dummy.rotation.set(
+          (rnd(x, z, 3) - 0.5) * tiltRad * 2,
+          rnd(x, z, 1) * Math.PI * 2,
+          (rnd(x, z, 5) - 0.5) * tiltRad * 2,
+        );
+        dummy.scale.set(horizontal, vertical, horizontal);
+        dummy.updateMatrix();
+        plants.push({ x, z, matrix: dummy.matrix.clone() });
+      }
+      if (!plants.length) return;
       root.traverse((part) => {
         if (!part.isMesh) return;
         const isFoliage = part.name.includes("Foliage") || part.material?.name?.includes("Foliage");
-        const inst = new THREE.InstancedMesh(part.geometry, part.material, positions.length);
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, plants.length);
         if (isFoliage && foliageName) inst.name = foliageName;
-        positions.forEach(([x, z], i) => {
-          dummy.position.set(x, terrainHeightAtWorld(x, z), z);
-          dummy.rotation.set(
-            (rnd(x, z, 3) - 0.5) * tiltRad * 2,
-            rnd(x, z, 1) * Math.PI * 2,
-            (rnd(x, z, 5) - 0.5) * tiltRad * 2,
-          );
-          const s = scaleMin + rnd(x, z, 2) * scaleSpan;
-          const vs = vScaleMin + rnd(x, z, 8) * vScaleSpan;
-          dummy.scale.set(s, s * vs, s);
-          dummy.updateMatrix();
-          inst.setMatrixAt(i, dummy.matrix);
+        plants.forEach(({ x, z, matrix }, i) => {
+          inst.setMatrixAt(i, matrix);
           if (isFoliage) {
             const shade = 0.82 + rnd(x, z, 9) * 0.26;
             tint.setRGB(
@@ -665,6 +710,7 @@ export function buildNature(scene, path, options = {}) {
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
         g.add(inst);
+        options.collisions?.addStaticObject(inst);
       });
     };
 

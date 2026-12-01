@@ -896,6 +896,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
 
     const medianGroup = new THREE.Group();
     medianGroup.name = `osm-median:${median.id}`;
+    medianGroup.userData.obstacle = true;
 
     // Top concrete surface cap at y + curbH
     const topMesh = rowsMesh(rows, `${medianGroup.name}:top`, grassTop ? concreteTopMat : concreteCurbMat, curbH);
@@ -1386,6 +1387,7 @@ function buildFootbridgeMeshes(validFootbridges, terrainHeightAtWorld, footbridg
     }
 
     group.name = `osm-pedestrian-structure:${structure.id}`;
+    group.userData.obstacle = true;
     meshes.push(group);
   }
   return meshes;
@@ -1711,7 +1713,7 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) * 0.5;
 }
 
-function appendBuilding(building, positions, indices, heightAt) {
+function appendBuilding(building, positions, indices, heightAt, collisions) {
   const footprint = building.footprint ?? [];
   if (footprint.length < 3) return;
   const center = building.center ?? footprint.reduce((sum, point) => [sum[0] + point[0] / footprint.length, sum[1] + point[1] / footprint.length], [0, 0]);
@@ -1723,13 +1725,26 @@ function appendBuilding(building, positions, indices, heightAt) {
   if (shell) {
     const sourceBase = Math.min(...shell.flatMap((surface) => surface.map((point) => point[1])));
     const delta = targetBase - sourceBase;
+    const first = indices.length;
     for (const polygon of shell) appendSurface(polygon.map(([x, y, z]) => [x, y + delta, z]), positions, indices);
+    if (collisions) {
+      // Preserve openings and overhangs in a detailed shell before the citywide material merge.
+      const vertices = [];
+      for (let i = first; i < indices.length; i++) {
+        const p = 3 * indices[i];
+        vertices.push(positions[p], positions[p + 1], positions[p + 2]);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+      collisions.addStaticObject(new THREE.Mesh(geometry));
+    }
     return;
   }
 
   const base = positions.length / 3;
   const y0 = targetBase;
   const y1 = y0 + Math.max(2.8, Number(building.height ?? 6));
+  collisions?.addPrism(footprint, y0, y1);
   const shape = footprint.map(([x, z]) => new THREE.Vector2(x, z));
   const faces = THREE.ShapeUtils.triangulateShape(shape, []);
   for (const [x, z] of footprint) positions.push(x, y0, z);
@@ -1745,7 +1760,7 @@ function appendBuilding(building, positions, indices, heightAt) {
   }
 }
 
-function buildingMeshes(document, exclusions, heightAt) {
+function buildingMeshes(document, exclusions, heightAt, collisions) {
   const groups = new Map();
   const excluded = (building) => exclusions.some((entry) => {
     if (entry.buildingClass != null && building.attributes?.class !== entry.buildingClass) return false;
@@ -1759,7 +1774,7 @@ function buildingMeshes(document, exclusions, heightAt) {
     const name = building.material ?? "lowrise";
     if (!groups.has(name)) groups.set(name, { positions: [], indices: [] });
     const target = groups.get(name);
-    appendBuilding(building, target.positions, target.indices, heightAt);
+    appendBuilding(building, target.positions, target.indices, heightAt, collisions);
   }
   const sourceMaterials = { ...DEFAULT_MATERIALS, ...(document.materials ?? {}) };
   const meshes = [];
@@ -1808,6 +1823,7 @@ export class PlateauWorldRenderer {
   constructor(scene, options = {}) {
     this.scene = scene;
     this.exclusions = options.exclusions ?? [];
+    this.collisions = options.collisions;
     this.enabled = options.enabled ?? {};
     this.terrainHeightAtWorld = options.terrainHeightAtWorld;
     this.roadHeightAtWorld = options.roadHeightAtWorld ?? options.terrainHeightAtWorld;
@@ -1867,7 +1883,7 @@ export class PlateauWorldRenderer {
       for (const mesh of drivingSurfacePatchMeshes(this.routeData?.drivingNetwork)) this.add(mesh.name, mesh);
       const streetscapeDefs = this.routeData?.definitions?.streetscape ?? null;
       for (const mesh of compiledRoadDetailMeshes(this.routeData?.drivingNetwork, this.terrainHeightAtWorld, this.routePath, streetscapeDefs)) this.add(mesh.name, mesh);
-      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork, streetscapeDefs?.MEDIANS));
+      this.add("osm-median-furnishings", createMedianFurnishingsGroup(this.routeData?.drivingNetwork, streetscapeDefs?.MEDIANS, this.collisions));
     }
     if (documents["osm-road-overlays"]) {
       // Road markings come from the compiled driving network above. Ignore
@@ -1897,7 +1913,7 @@ export class PlateauWorldRenderer {
     if (documents.water) this.add("water", surfaceMesh(documents.water.features, new THREE.MeshLambertMaterial({ color: 0x4b86a6, transparent: true, opacity: 0.78, side: THREE.DoubleSide }), this.terrainHeightAtWorld, -0.12));
     if (documents.vegetation) this.add("vegetation", surfaceMesh(documents.vegetation.features, new THREE.MeshLambertMaterial({ color: 0x547448, side: THREE.DoubleSide }), this.terrainHeightAtWorld, 0.025));
     if (documents.bridges) this.add("bridges", surfaceMesh(documents.bridges.features, new THREE.MeshLambertMaterial({ color: 0x777777, side: THREE.DoubleSide }), this.roadHeightAtWorld, 0.02));
-    if (documents.buildings) for (const mesh of buildingMeshes(documents.buildings, this.exclusions, this.terrainHeightAtWorld)) this.add(mesh.name, mesh);
+    if (documents.buildings) for (const mesh of buildingMeshes(documents.buildings, this.exclusions, this.terrainHeightAtWorld, this.collisions)) this.add(mesh.name, mesh);
     if (documents.furniture) this.add("furniture", furnitureGroup(documents.furniture.features, this.roadHeightAtWorld));
 
     return {
@@ -1914,6 +1930,7 @@ export class PlateauWorldRenderer {
     if (!object) return;
     object.name ||= `plateau:${name}`;
     this.scene.add(object);
+    if (object.userData.obstacle || name === "furniture") this.collisions?.addStaticObject(object);
     this.groups.push(object);
   }
 }

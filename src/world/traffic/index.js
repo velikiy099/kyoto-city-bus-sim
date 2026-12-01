@@ -6,8 +6,7 @@ import { createSpawner } from "./spawner.js";
 
 /**
  * 交通(対向車・同方向の同行車)と交差点信号(各方向の灯器+連動)。
- * update(dt, busS, busPos, busV) を毎ステップ呼ぶ。
- * events: { trafficGraph, onCollision(), onRedLight() }
+ * update(dt, busS, busPos, busV) はそのステップでの自車と他車の接触有無を返す。
  */
 export function buildTraffic(scene, path, events = {}) {
   const group = new THREE.Group();
@@ -17,6 +16,7 @@ export function buildTraffic(scene, path, events = {}) {
     signalDefs: events.signalDefs ?? events.world?.definitions?.signals,
     signals: events.signals ?? events.world?.signals,
     stops: events.stops,
+    collisions: events.collisions,
   });
   const runtime = createGraphRuntime(events.trafficGraph);
 
@@ -39,8 +39,9 @@ export function buildTraffic(scene, path, events = {}) {
       },
       update(dt, busS, _busPos, busV) {
         signalsApi.update(dt, busS, busV, events.onRedLight);
+        return false;
       },
-      reset() {},
+      reset: signalsApi.reset,
       leadGapAhead: () => null,
       nextSignal: signalsApi.nextSignal,
       redStopTarget: signalsApi.redStopTarget,
@@ -54,10 +55,13 @@ export function buildTraffic(scene, path, events = {}) {
     signals: signalsApi.signals,
     agents: agentsApi.agents,
     stats: agentsApi.stats,
-    reset: agentsApi.reset,
+    reset() {
+      agentsApi.reset();
+      signalsApi.reset();
+    },
     update(dt, busS, busPos, busV, busHeading = 0, busLat, clockSec = null) {
       signalsApi.update(dt, busS, busV, events.onRedLight);
-      agentsApi.update(dt, busS, busPos, busV, busHeading, busLat, clockSec);
+      return agentsApi.update(dt, busS, busPos, busV, busHeading, busLat, clockSec);
     },
     leadGapAhead: agentsApi.leadGapAhead,
     nextSignal: signalsApi.nextSignal,

@@ -8,6 +8,7 @@ export function showTitle({
   availableRoutes = [],
   currentRouteId = null,
   onSelectRoute = null,
+  ready,
   onStart,
 }) {
   const routeNumber = semantics.routeNumber ?? "";
@@ -54,9 +55,11 @@ export function showTitle({
         乗降を終えたら各停留所の定刻を守って発車しましょう。<br>
         始発 ${firstTime} 発 ── 早発は大幅減点です。
       </div>
+      <div class="title-load-status" role="status" hidden></div>
       <div style="display:flex;gap:12px;justify-content:center;margin-top:4px">
         <button id="start-btn">乗務開始</button>
         <button id="demo-btn" style="background:#1a4a6e">O : デモ走行</button>
+        <button id="reload-btn" hidden>再読み込み</button>
       </div>
       <div class="src">経路・停留所データ: ${route.source}<br>ダイヤ・スコアはゲーム用に簡略化しています(距離スケール ${route.scale}x)</div>
     </div>
@@ -68,31 +71,87 @@ export function showTitle({
     routeSelect.addEventListener("change", (e) => onSelectRoute(e.target.value));
   }
 
-  let started = false;
+  const startButton = div.querySelector("#start-btn");
+  const demoButton = div.querySelector("#demo-btn");
+  const loadStatus = div.querySelector(".title-load-status");
   function startGame(demoMode) {
-    if (started) return;
-    started = true;
+    if (!div.isConnected || startButton.disabled) return;
     document.removeEventListener("keydown", onKeyDown);
     div.remove();
     onStart(demoMode);
   }
 
-  div.querySelector("#start-btn").addEventListener("click", () => startGame(false));
-  div.querySelector("#demo-btn").addEventListener("click", () => startGame(true));
+  startButton.addEventListener("click", () => startGame(false));
+  demoButton.addEventListener("click", () => startGame(true));
 
   // O キーでデモ走行
   function onKeyDown(e) {
-    if (e.code === "KeyO" && !e.repeat) {
+    if (!div.isConnected) {
       document.removeEventListener("keydown", onKeyDown);
-      startGame(true);
+      return;
     }
-    // Enter / Space でも乗務開始
-    if ((e.code === "Enter" || e.code === "Space") && !e.repeat) {
-      document.removeEventListener("keydown", onKeyDown);
-      startGame(false);
-    }
+    if (e.repeat) return;
+    if (e.code === "KeyO") startGame(true);
+    else if (e.code === "Enter" || e.code === "Space") startGame(false);
   }
-  document.addEventListener("keydown", onKeyDown);
+
+  function enableStart() {
+    if (!div.isConnected) return;
+    startButton.disabled = false;
+    demoButton.disabled = false;
+    loadStatus.hidden = true;
+    document.addEventListener("keydown", onKeyDown);
+  }
+  if (ready) {
+    startButton.disabled = true;
+    demoButton.disabled = true;
+    loadStatus.textContent = "街並みを読み込んでいます…";
+    loadStatus.hidden = false;
+    Promise.resolve(ready).then(enableStart, (error) => {
+      console.error("街並みの読み込みに失敗しました", error);
+      if (!div.isConnected) return;
+      loadStatus.textContent = "街並みを読み込めませんでした。";
+      startButton.hidden = true;
+      demoButton.hidden = true;
+      const reload = div.querySelector("#reload-btn");
+      reload.hidden = false;
+      reload.addEventListener("click", () => location.reload());
+      reload.focus();
+    });
+  } else {
+    enableStart();
+  }
+}
+
+export function showGameOver({ stopName, onContinue, onQuit }) {
+  const div = document.createElement("div");
+  div.className = "screen";
+  div.setAttribute("role", "alertdialog");
+  div.setAttribute("aria-modal", "true");
+  div.setAttribute("aria-labelledby", "game-over-title");
+  div.setAttribute("aria-describedby", "game-over-question");
+  div.innerHTML = `
+    <div class="card">
+      <h1 id="game-over-title">ゲームオーバー</h1>
+      <p id="game-over-question">バスが衝突しました。<br>「<strong></strong>」からコンティニューしますか？</p>
+      <div class="game-over-actions">
+        <button type="button" id="continue-btn">コンティニュー</button>
+        <button type="button" id="quit-btn">タイトルへ戻る</button>
+      </div>
+    </div>
+  `;
+  div.querySelector("strong").textContent = stopName;
+  const continueButton = div.querySelector("#continue-btn");
+  function choose(callback) {
+    if (!div.isConnected) return;
+    div.remove();
+    callback();
+  }
+  continueButton.addEventListener("click", () => choose(onContinue));
+  div.querySelector("#quit-btn").addEventListener("click", () => choose(onQuit));
+  document.body.appendChild(div);
+  continueButton.focus();
+  return div;
 }
 
 /** リザルト画面 */

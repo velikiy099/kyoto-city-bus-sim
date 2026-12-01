@@ -46,7 +46,9 @@ OSM/PLATEAUデータへの手動補正(way ID指定の経路修正・停留所�
 | R | コース上へ復帰。コース外では減点 |
 | Shift+R | タイトル画面へ戻る |
 
-後乗り・前降り、運賃230円均一、停車位置、定刻発車、信号、速度、急ブレーキ、接触を運行ルールとして扱います。終点到着後にスコアとランクを表示します。
+後乗り・前降り、運賃230円均一、停車位置、定刻発車、信号、速度、急ブレーキを運行ルールとして扱います。終点到着後にスコアとランクを表示します。
+
+他車・歩行者・建物・道路設備などに接触すると、衝撃音とともにゲームオーバーになります。「コンティニュー」を選ぶと、最後に乗降を終えてドアを閉めた停留所に戻り、その時点の時計・乗客・運賃・スコアで発車できます。最初の乗降を終える前は、始発の乗車前から再開します。
 
 ## 路線データ
 
@@ -156,6 +158,8 @@ npm run validate:world-alignment
 npm run validate:structural-road
 npm run validate:driving-network
 npm run validate:bridge-water-alignment
+npm run validate:scenery-collisions
+npm run validate:game-checkpoints
 npm run map-check
 npm run build
 ```
@@ -167,3 +171,4 @@ npm run build
 - 経路・停留所・交通情報: © OpenStreetMap contributors（ODbL）、relation 13027168
 - 地形・道路面・建物: Project PLATEAU 京都市2025 CityGML
 - 運賃、ダイヤ、乗客数、スコア: シミュレーター用の設定
+- 衝突音は、低い打撃に金属の変形音と破片の余韻が重なる時間経過を参考に、衝突のたびに Web Audio で合成します。[参考音源「Car Crash」／squareal（Freesound）](https://freesound.org/people/squareal/sounds/237375/)

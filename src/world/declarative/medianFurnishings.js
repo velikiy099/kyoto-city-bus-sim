@@ -155,7 +155,7 @@ export function resolveMedianStyle(median, metrics, medianDefs = null) {
   return { ...defaults, ruleId: null };
 }
 
-export function createMedianFurnishingsGroup(network, medianDefs = null) {
+export function createMedianFurnishingsGroup(network, medianDefs = null, collisions = null) {
   const group = new THREE.Group();
   group.name = "osm-median-furnishings";
   if (typeof window === "undefined") return group;
@@ -377,6 +377,7 @@ export function createMedianFurnishingsGroup(network, medianDefs = null) {
       const lib = key === "TreeKeyaki" || key === "TreeGinkgo" || key === "Shrub" ? treesLib : propsLib;
       addInstancedTemplate(group, lib.getObjectByName(key), list);
     }
+    collisions?.addStaticObject(group);
   });
 
   return group;

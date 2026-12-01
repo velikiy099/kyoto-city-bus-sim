@@ -79,6 +79,13 @@ export function createPassengers(nStops, initialSeed = (Math.random() * 1e9) | 0
     alightOne() {
       onboard = Math.max(0, onboard - 1);
     },
+    captureCheckpoint() {
+      return { onboard, totalCarried };
+    },
+    restoreCheckpoint(snapshot) {
+      onboard = snapshot.onboard;
+      totalCarried = snapshot.totalCarried;
+    },
     reset(newSeed = (Math.random() * 1e9) | 0) {
       populate(newSeed);
     },

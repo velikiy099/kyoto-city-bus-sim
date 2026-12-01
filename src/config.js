@@ -4,6 +4,7 @@ export const CFG = {
   bus: {
     length: 10.49,
     width: 2.49,
+    height: 2.99,
     wheelbase: 4.8,
     rearOverhang: 3.48, // 後軸から車体後端まで
     maxAccel: 1.2, // [m/s^2]
@@ -150,7 +151,6 @@ export const CFG = {
     earlyDepart: -300,
     skipStop: -400,
     redLight: -200,
-    collision: -300,
     harshBrake: -50,
     harshTurn: -30,
     overspeedPerSec: -5,

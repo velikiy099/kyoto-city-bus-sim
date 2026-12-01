@@ -37,14 +37,16 @@ export function orientedBoxesOverlap(a, b) {
   // vehicles on a nearby bridge/underpass count as collisions even when their
   // visible bodies were separated.
   if (Math.abs((a.y ?? 0) - (b.y ?? 0)) >= ((a.height ?? 2) + (b.height ?? 2)) * 0.5) return false;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const reach = a.halfLength + a.halfWidth + b.halfLength + b.halfWidth;
+  if (Math.abs(dx) > reach || Math.abs(dz) > reach) return false;
   const axes = [
     [Math.sin(a.heading), Math.cos(a.heading)],
     [Math.cos(a.heading), -Math.sin(a.heading)],
     [Math.sin(b.heading), Math.cos(b.heading)],
     [Math.cos(b.heading), -Math.sin(b.heading)],
   ];
-  const dx = b.x - a.x;
-  const dz = b.z - a.z;
   const cornersRadius = (box, axis) => {
     const f = [Math.sin(box.heading), Math.cos(box.heading)];
     const r = [Math.cos(box.heading), -Math.sin(box.heading)];

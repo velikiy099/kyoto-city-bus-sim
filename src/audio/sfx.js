@@ -1,11 +1,26 @@
-/** WebAudio 生成 SFX(外部音源なし + 左折音声クリップ) */
+/** Web Audio で合成する運転音・車内音と、左折時の音声案内 */
 let ctx = null;
 let engine = null;
+let serviceOutput = null;
 let turnLeftBuffer = null;
 let turnLeftLoading = false;
 let leftVoiceActive = false;
 let leftVoiceSource = null;
 let leftVoiceTimer = null;
+
+function getServiceOutput() {
+  if (!serviceOutput) {
+    serviceOutput = ctx.createGain();
+    serviceOutput.connect(ctx.destination);
+  }
+  return serviceOutput;
+}
+
+/** 既に予約されたチャイムも含め、この乗務の効果音をまとめて切る。 */
+export function stopServiceSounds() {
+  serviceOutput?.disconnect();
+  serviceOutput = null;
+}
 
 function loadTurnLeftAudio() {
   if (!ctx || turnLeftBuffer || turnLeftLoading) return;
@@ -31,7 +46,7 @@ function scheduleLeftTurnClip() {
   src.buffer = turnLeftBuffer;
   const g = ctx.createGain();
   g.gain.value = 0.65;
-  src.connect(g).connect(ctx.destination);
+  src.connect(g).connect(getServiceOutput());
   leftVoiceSource = src;
   src.onended = () => {
     if (leftVoiceSource !== src) return;
@@ -86,7 +101,7 @@ export function initAudio() {
   osc.connect(oscFilter).connect(oscGain).connect(ctx.destination);
   osc.start();
 
-  engine = { osc, oscGain, noiseGain, noiseFilter };
+  engine = { osc, oscGain, noiseGain, noiseFilter, noiseBuffer: buf };
 }
 
 /** 毎フレーム: 速度・アクセルに応じたエンジン音 */
@@ -122,9 +137,79 @@ function blip(freq, dur, type = "sine", gain = 0.12, when = 0) {
   const g = ctx.createGain();
   g.gain.setValueAtTime(gain, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g).connect(ctx.destination);
+  o.connect(g).connect(getServiceOutput());
   o.start(t);
   o.stop(t + dur + 0.05);
+}
+
+// 同時に重なる打撃のピークを丸め、低音の倍音を小さなスピーカーにも残す。
+const collisionSaturation = Float32Array.from({ length: 257 },
+  (_, i) => 0.8 * Math.tanh(2.3 * (i / 128 - 1)));
+
+/** 車体の打撃・座屈・破片音を衝突時に合成する。 */
+export function collisionImpact() {
+  if (!engine) return;
+  const now = ctx.currentTime;
+  const mix = ctx.createWaveShaper();
+  mix.curve = collisionSaturation;
+  mix.connect(ctx.destination); // 運行音を止めた後も、破片の余韻まで鳴らす。
+
+  function envelope(at, duration, peak) {
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(peak, at + 0.002);
+    gain.gain.exponentialRampToValueAtTime(peak * 0.32, at + duration * 0.44);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+    return gain;
+  }
+
+  // 生成済みの白色雑音から毎回違う区間を取り、変形とともに共振帯域を下げる。
+  function noiseHit(delay, duration, fromHz, toHz, level, pan) {
+    const at = now + delay;
+    const noise = ctx.createBufferSource();
+    noise.buffer = engine.noiseBuffer;
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.Q.value = 0.85;
+    band.frequency.setValueAtTime(fromHz, at);
+    band.frequency.exponentialRampToValueAtTime(toHz, at + duration);
+    const position = ctx.createStereoPanner();
+    position.pan.value = pan;
+    noise.connect(band).connect(envelope(at, duration, level)).connect(position).connect(mix);
+    noise.start(at, Math.random() * (noise.buffer.duration - duration), duration);
+  }
+
+  // 最初の接触は車体全体が鳴る低い打撃。短い鋭い音を同時に立ち上げる。
+  const thud = ctx.createOscillator();
+  thud.type = "triangle";
+  thud.frequency.setValueAtTime(98, now);
+  thud.frequency.exponentialRampToValueAtTime(53, now + 0.14);
+  thud.connect(envelope(now, 0.26, 0.31)).connect(mix);
+  thud.start(now);
+  thud.stop(now + 0.26);
+  noiseHit(0, 0.085, 3900, 1050, 0.83, 0.05);
+  noiseHit(0, 1.05, 175, 77, 3.3, 0);
+  noiseHit(0.14, 0.92, 146, 72, 2.25, -0.06);
+  noiseHit(0.54, 0.55, 158, 90, 1.05, 0.08);
+
+  // 鋼板が次々に折れる部分。各打撃に短い裂け音と鈍い車体共振を重ねる。
+  for (const [delay, frequency, strength, pan] of [
+    [0.012, 1450, 1.0, -0.24], [0.055, 940, 0.87, 0.18],
+    [0.123, 1250, 0.91, -0.12], [0.184, 780, 0.78, 0.26],
+    [0.284, 610, 0.5, -0.2], [0.437, 490, 0.24, 0.1],
+  ]) {
+    const onset = delay + Math.random() * 0.012;
+    noiseHit(onset, 0.16, frequency, frequency * 0.4, strength, pan);
+    noiseHit(onset, 0.31, 265, 120, strength * 1.5, pan * 0.4);
+  }
+
+  // 破片が跳ねて落ち着くまで、間隔を空けながら細かな接触音を散らす。
+  for (const [delay, level] of [
+    [0.33, 0.32], [0.49, 0.23], [0.68, 0.18], [0.82, 0.12], [1.04, 0.08],
+  ]) {
+    const pan = Math.random() - 0.5;
+    noiseHit(delay + Math.random() * 0.035, 0.21, 2500 + pan * 2400, 680, level, pan);
+  }
 }
 
 /** ドア開閉「プシュー」 */
@@ -142,7 +227,7 @@ export function doorAir() {
   f.frequency.value = 1800;
   const g = ctx.createGain();
   g.gain.value = 0.16;
-  src.connect(f).connect(g).connect(ctx.destination);
+  src.connect(f).connect(g).connect(getServiceOutput());
   src.start();
 }
 
@@ -196,7 +281,7 @@ export function doorBuzzer(durationSec = 0.85) {
   gain.gain.linearRampToValueAtTime(0.11, t + 0.008);
   gain.gain.setValueAtTime(0.11, t + dur - 0.018);
   gain.gain.linearRampToValueAtTime(0.0001, t + dur);
-  osc.connect(highpass).connect(lowpass).connect(gain).connect(ctx.destination);
+  osc.connect(highpass).connect(lowpass).connect(gain).connect(getServiceOutput());
   const nodes = { osc, gain };
   doorBuzzerNodes = nodes;
   osc.onended = () => {
@@ -276,7 +361,7 @@ export function middleDoorSensorBuzzer(durationSec = 1.5) {
   gain.gain.linearRampToValueAtTime(0.068, t + 0.01);
   gain.gain.setValueAtTime(0.068, t + dur - 0.025);
   gain.gain.linearRampToValueAtTime(0.0001, t + dur);
-  osc.connect(highpass).connect(lowpass).connect(gain).connect(ctx.destination);
+  osc.connect(highpass).connect(lowpass).connect(gain).connect(getServiceOutput());
   const nodes = { osc, gain, stopTimer: null };
   nodes.stopTimer = setTimeout(() => {
     if (midDoorSensorNodes !== nodes) return;
@@ -329,7 +414,7 @@ export function buzzer() {
     envGain.gain.linearRampToValueAtTime(peak, t0 + 0.004);
     envGain.gain.exponentialRampToValueAtTime(decayVal, t0 + gateT);
     envGain.gain.linearRampToValueAtTime(0.0001, t0 + dur);
-    envGain.connect(ctx.destination);
+    envGain.connect(getServiceOutput());
 
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(wave);
@@ -389,7 +474,7 @@ export function blinkerClick(on) {
     gain.gain.setValueAtTime(0.0001, t0);
     gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.0004);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + tau * 6.5);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(getServiceOutput());
     osc.start(t0);
     osc.stop(t0 + tau * 6.5 + 0.005);
   };
@@ -407,7 +492,7 @@ export function blinkerClick(on) {
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.linearRampToValueAtTime(peakGain, t + 0.0003);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + tau * 6.0);
-    src.connect(bp).connect(gain).connect(ctx.destination);
+    src.connect(bp).connect(gain).connect(getServiceOutput());
     src.start(t);
     src.stop(t + tau * 6.0 + 0.005);
   };
@@ -506,7 +591,7 @@ function playReverseBeepCycle() {
   gain.gain.linearRampToValueAtTime(0.095, t + 0.006);
   gain.gain.setValueAtTime(0.095, t + 0.246);
   gain.gain.linearRampToValueAtTime(0.0001, t + 0.260);
-  osc.connect(highpass).connect(peak).connect(lowpass).connect(gain).connect(ctx.destination);
+  osc.connect(highpass).connect(peak).connect(lowpass).connect(gain).connect(getServiceOutput());
   osc.start(t);
   osc.stop(t + 0.27);
   revBuzzerNodes = { osc, gain };
@@ -542,7 +627,7 @@ export function announceIntroBeep() {
   master.gain.linearRampToValueAtTime(0.085, t + 0.008);
   master.gain.setValueAtTime(0.085, t + 0.095);
   master.gain.exponentialRampToValueAtTime(0.0001, t + 0.21);
-  master.connect(ctx.destination);
+  master.connect(getServiceOutput());
 
   for (const [freq, ratio] of [
     [2352.5, 1.0],
@@ -578,7 +663,7 @@ export function announceChimeA() {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(peak, t + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t + decayEnd);
-    osc.connect(g).connect(ctx.destination);
+    osc.connect(g).connect(getServiceOutput());
     osc.start(t);
     osc.stop(t + decayEnd + 0.03);
   }
@@ -590,7 +675,7 @@ export function announceChimeB() {
   const t = ctx.currentTime;
   const tremGain = ctx.createGain();
   tremGain.gain.value = 0.72;
-  tremGain.connect(ctx.destination);
+  tremGain.connect(getServiceOutput());
 
   const lfo = ctx.createOscillator();
   lfo.type = "sine";

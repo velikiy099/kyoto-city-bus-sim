@@ -26,11 +26,13 @@ function busStopShelterExclusions(stops) {
   return result;
 }
 
-function captureAndSnap(scene, build, heightAtWorld) {
+function captureAndSnap(scene, build, heightAtWorld, collisions) {
   const before = new Set(scene.children);
   const result = build();
   for (const child of scene.children) {
-    if (!before.has(child)) snapHierarchyToTerrain(child, heightAtWorld);
+    if (before.has(child)) continue;
+    snapHierarchyToTerrain(child, heightAtWorld);
+    collisions?.addStaticObject(child);
   }
   return result;
 }
@@ -47,17 +49,21 @@ function captureAndSnap(scene, build, heightAtWorld) {
  */
 export async function buildWorldScenery(scene, path, world, builders) {
   const surfacePath = world.surfacePath ?? path;
+  const { collisions } = builders;
   // Railway/viaduct builders already distinguish ground height from deck height.
   const railways = builders.buildRailways(scene, surfacePath, world.railStructures, world.osmExpressways ?? [], {
     world,
+    drivePath: path,
+    collisions,
     defs: world.definitions?.railways,
   });
 
   const landmarkExclusions = asArray(
     captureAndSnap(
       scene,
-      () => builders.buildLandmarks(scene, surfacePath, { world, defs: world.definitions?.landmarks }),
+      () => builders.buildLandmarks(scene, surfacePath, { world, collisions, defs: world.definitions?.landmarks }),
       builders.terrainHeightAtWorld,
+      collisions,
     ),
   );
   let resolveRoadSurfaces;
@@ -67,6 +73,8 @@ export async function buildWorldScenery(scene, path, world, builders) {
   const natureExclusions = asArray(
     builders.buildNature(scene, surfacePath, {
       world,
+      drivePath: path,
+      collisions,
       defs: world.definitions?.nature,
       roadSurfacesPromise,
     }),
@@ -81,6 +89,7 @@ export async function buildWorldScenery(scene, path, world, builders) {
   const manifest = await loadWorldManifest(world.worldManifestUrl ?? WORLD_CONFIG.manifestUrl);
   const renderer = new PlateauWorldRenderer(scene, {
     exclusions,
+    collisions,
     enabled: WORLD_CONFIG.render,
     routePath: world.surfacePath ?? path,
     routeData: world,

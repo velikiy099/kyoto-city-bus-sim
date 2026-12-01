@@ -12,7 +12,7 @@ export const DOOR = {
 /**
  * 停車業務の中枢: ドア開閉・正着判定・乗降・発車条件・通過違反
  * ctx: { bus, path, route, state, scoring, pax, stopsView, events }
- * events(任意): onDoorOpen/onDoorClose/onDepart(i)/onArrive(i)/onFare/onBoard/onBuzzer/onComplete
+ * events(任意): onDoorOpen/onDoorClose/onStopServed(i)/onDepart(i)/onFare/onBoard/onBuzzer/onComplete
  */
 export function createOps(ctx) {
   const {
@@ -33,10 +33,9 @@ export function createOps(ctx) {
   state.doorState = DOOR.CLOSED;
   state.nextStopIndex = 0;
   state.buzzer = false;
+  state.waitingDepart = false;
   let doorT = 0;
   let boarding = null; // {alightLeft, boardLeft, aTimer, bTimer}
-  let waitingDepart = false; // 停車完了しドアも閉、発車待ち(始発は乗車業務から)
-  let stoppedIndex = 0; // waitingDepart 中の停留所
   let recentMinAccel = 0; // 直近の減速スパイク(スムーズ停車判定)
   let buzzerAnnounced = false;
 
@@ -79,9 +78,10 @@ export function createOps(ctx) {
   }
 
   function finishStop() {
-    waitingDepart = true;
-    stoppedIndex = state.nextStopIndex;
+    state.waitingDepart = true;
     state.buzzer = false;
+    boarding = null;
+    events.onStopServed?.(state.nextStopIndex);
   }
 
   function closeDoor() {
@@ -92,15 +92,15 @@ export function createOps(ctx) {
   }
 
   function depart(early) {
-    const i = stoppedIndex;
+    const i = state.nextStopIndex;
     const sched = schedule[i];
     if (!early && sched.checkpoint) {
       const d = state.clock - sched.time;
       if (d >= 0 && d <= 30) scoring.add(S.onTimeDepart, "定時発車");
     }
-    waitingDepart = false;
+    state.waitingDepart = false;
     buzzerAnnounced = false;
-    if (state.nextStopIndex === i) state.nextStopIndex = i + 1;
+    state.nextStopIndex++;
     events.onDepart?.(i);
   }
 
@@ -115,7 +115,7 @@ export function createOps(ctx) {
     state.buzzer = false;
     buzzerAnnounced = false;
     state.nextStopIndex++;
-    waitingDepart = false;
+    state.waitingDepart = false;
     // 停車せず通過した場合も、通常の発車時と同様に次停アナウンス等のフックを発火させる
     events.onDepart?.(state.nextStopIndex - 1);
   }
@@ -125,33 +125,44 @@ export function createOps(ctx) {
     events.onComplete?.();
   }
 
+  function resetStopState(stopIndex, waitingDepart = false) {
+    state.nextStopIndex = stopIndex;
+    state.doorState = DOOR.CLOSED;
+    state.buzzer = false;
+    state.waitingDepart = waitingDepart;
+    state.promptText = null;
+    boarding = null;
+    buzzerAnnounced = false;
+    doorT = 0;
+    recentMinAccel = 0;
+    bus.throttleLocked = false;
+    setDoorStatus(null);
+    setPrompt(null, false);
+  }
+
   return {
+    // 乗務開始時、または乗降を終えて閉扉した直後に保存する。
+    captureCheckpoint() {
+      return {
+        nextStopIndex: state.nextStopIndex,
+        waitingDepart: state.waitingDepart,
+        waitingCounts: stopsView.getWaitingCounts(),
+        recentMinAccel,
+      };
+    },
+    restoreCheckpoint(snapshot) {
+      resetStopState(snapshot.nextStopIndex, snapshot.waitingDepart);
+      recentMinAccel = snapshot.recentMinAccel;
+      stopsView.clearWalkers();
+      snapshot.waitingCounts.forEach((count, i) => stopsView.setWaiting(i, count));
+    },
     /** teleport 用: 業務状態を指定停留所の手前走行中に合わせる */
     resetTo(stopIndex) {
-      state.nextStopIndex = stopIndex;
-      state.doorState = DOOR.CLOSED;
-      state.buzzer = false;
-      waitingDepart = false;
-      boarding = null;
-      buzzerAnnounced = false;
-      doorT = 0;
-      recentMinAccel = 0;
-      bus.throttleLocked = false;
-      setDoorStatus(null);
+      resetStopState(stopIndex);
     },
     /** 再乗務用: 全停留所の待ち客表示を含めて初期状態へ戻す */
     resetForNewRun() {
-      state.nextStopIndex = 0;
-      state.doorState = DOOR.CLOSED;
-      state.buzzer = false;
-      waitingDepart = false;
-      boarding = null;
-      buzzerAnnounced = false;
-      doorT = 0;
-      recentMinAccel = 0;
-      bus.throttleLocked = false;
-      setDoorStatus(null);
-      setPrompt(null, false);
+      resetStopState(0);
       route.stops.forEach((_, i) => stopsView.setWaiting(i, pax.board[i]));
     },
     update(dt, ePressed) {
@@ -165,7 +176,7 @@ export function createOps(ctx) {
       recentMinAccel = Math.min(recentMinAccel, 0);
 
       // 降車ブザー(次停に降車客 → 接近300mで点灯)
-      if (!last && !waitingDepart && state.doorState === DOOR.CLOSED) {
+      if (!last && !state.waitingDepart && state.doorState === DOOR.CLOSED) {
         if (!buzzerAnnounced && pax.alight[i] > 0 && stop.s - state.s < 300) {
           state.buzzer = true;
           buzzerAnnounced = true;
@@ -180,9 +191,9 @@ export function createOps(ctx) {
 
       switch (state.doorState) {
         case DOOR.CLOSED: {
-          if (waitingDepart) {
+          if (state.waitingDepart) {
             // 発車待ち(ドア閉済み)
-            const sched = schedule[stoppedIndex];
+            const sched = schedule[i];
             const untilDepart = sched.time - state.clock;
             if (sched.checkpoint && untilDepart > O.departEarlyGrace) {
               prompt = `発車時刻 ${fmtTime(sched.time)} まで待機 (あと${Math.ceil(untilDepart)}秒)`;
@@ -294,9 +305,8 @@ export function createOps(ctx) {
       }
 
       state.promptText = prompt;
-      state.waitingDepart = waitingDepart;
       setPrompt(prompt, promptWarn);
-      return { waitingDepart };
+      return { waitingDepart: state.waitingDepart };
     },
   };
 }

@@ -25,6 +25,8 @@
     "validate:structural-road": "node tools/validate-structural-road-runtime.mjs",
     "validate:driving-network": "node tools/validate-driving-network.mjs",
     "validate:traffic-continuity": "node tools/validate-traffic-continuity.mjs",
+    "validate:scenery-collisions": "node tools/validate-scenery-collisions.mjs",
+    "validate:game-checkpoints": "node tools/validate-game-checkpoints.mjs",
     "rebuild:route-elevation": "node tools/rebuild-route-elevation-from-grid.mjs",
     "validate:bridge-water-alignment": "node tools/validate-bridge-water-alignment.mjs"
   },
