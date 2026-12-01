@@ -375,6 +375,10 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   return {
     update,
     npc: actor => limits.get(actor),
+    pathsConflict(left, right) {
+      const a = movements.get(left.id), b = movements.get(right.id);
+      return Boolean(a && b && conflictRange(a, b));
+    },
     busTarget: busS => {
       const distance = limits.get(busId)?.stopDistance;
       return Number.isFinite(distance) ? busS + distance : null;
