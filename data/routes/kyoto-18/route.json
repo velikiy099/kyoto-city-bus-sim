@@ -159,15 +159,6 @@
   ],
   "autoLaneGuides": [
     {
-      "label": "千本御池右折",
-      "fromStop": "二条駅西口",
-      "fromOffsetM": 215,
-      "holdFromOffsetM": 265,
-      "holdToOffsetM": 438,
-      "toOffsetM": 482,
-      "target": "rightmost"
-    },
-    {
       "label": "九条大宮右折",
       "fromStop": "九条大宮",
       "fromOffsetM": 2,

@@ -15,6 +15,7 @@ import {
   roadHeightAtWorld,
 } from "./world/declarative/continuousTerrain.js";
 import { setupDebug, dbg, autoDriveInput, recordFrame } from "./debug.js";
+import { autoSteerTargetS } from "./bus/autoSteering.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
 import { showTitle, showResult, showGameOver } from "./ui/screens.js";
@@ -169,6 +170,7 @@ const traffic = buildTraffic(scene, path, {
 });
 let completeTimer = null;
 let checkpoint = null;
+let deferredLaneGuide = null;
 const ops = createOps({
   bus,
   route,
@@ -287,6 +289,7 @@ function stopBus() {
 }
 
 function clearDriveControls() {
+  deferredLaneGuide = null;
   input.clear();
   pendingDoorToggle = false;
   acc = 0;
@@ -466,17 +469,55 @@ function guideSampleLateralAt(samples, s) {
   return a[1] + (b[1] - a[1]) * t;
 }
 
+function laneGuideAt(s) {
+  return route.autoLaneGuides?.find(guide => s >= guide.fromS && s <= guide.toS);
+}
+
 function autoLaneGuideLateralAt(s) {
-  for (const guide of route.autoLaneGuides ?? []) {
-    if (s < guide.fromS || s > guide.toS) continue;
-    const baseLat = guideSampleLateralAt(guide.samples, s);
-    if (s < guide.holdFromS) {
-      return baseLat * smoothstep01((s - guide.fromS) / Math.max(1e-6, guide.holdFromS - guide.fromS));
-    }
-    if (s <= guide.holdToS) return baseLat;
-    return baseLat * (1 - smoothstep01((s - guide.holdToS) / Math.max(1e-6, guide.toS - guide.holdToS)));
+  const guide = laneGuideAt(s);
+  if (!guide || guide === deferredLaneGuide) return 0;
+  const baseLat = guideSampleLateralAt(guide.samples, s);
+  if (s < guide.holdFromS) {
+    return baseLat * smoothstep01((s - guide.fromS) / Math.max(1e-6, guide.holdFromS - guide.fromS));
   }
-  return 0;
+  if (s <= guide.holdToS) return baseLat;
+  return baseLat * (1 - smoothstep01((s - guide.holdToS) / Math.max(1e-6, guide.toS - guide.holdToS)));
+}
+
+function autoTrafficLane(stop, stopS, lookaheadS) {
+  const { s, lateral } = state;
+  const laneAt = distance => {
+    const dockLat = autoDockLateralAt(distance, stop);
+    return Math.abs(dockLat) > 1e-3 ? dockLat : autoLaneGuideLateralAt(distance);
+  };
+  const gapAhead = (distance, lane) => traffic.leadGapAhead(s, lateral, distance, bus, lane);
+  const lead = gapAhead(80, laneAt);
+  const targetLat = laneAt(lookaheadS);
+  const returningToLane = deferredLaneGuide && laneGuideAt(lookaheadS) === deferredLaneGuide && Math.abs(lateral - targetLat) > 0.4;
+  const planned = { targetLat, lead, vCap: returningToLane ? 3 : Infinity };
+  const holdDistance = Math.max(12, bus.v * 2);
+  const nextS = s + holdDistance;
+  if (lead == null || lead >= holdDistance || Math.abs(laneAt(nextS) - lateral) <= 0.5 ||
+      (stopS != null && stopS <= nextS)) return planned;
+
+  // An occupied turn lane can strand the nose of the bus in an adjacent
+  // queue. The normal route also follows the turn all the way to the exit.
+  if (Math.abs(autoLaneGuideLateralAt(nextS)) > 0.5) {
+    const throughGap = gapAhead(holdDistance + 8, () => 0);
+    if (throughGap == null || throughGap > holdDistance) {
+      // Rejoining the turn lane mid-corner can swing the bus across the exit.
+      deferredLaneGuide = laneGuideAt(nextS);
+      return { targetLat: 0, lead: throughGap, vCap: 3 };
+    }
+  }
+  // On straight roadway, keep the current lane until the merge is clear.
+  const bounds = route.driveBoundsAt(nextS);
+  if (Math.abs(path.curvatureAt(s + holdDistance / 2, holdDistance / 2)) < 0.025 &&
+      lateral - CFG.bus.width / 2 >= -bounds.left && lateral + CFG.bus.width / 2 <= bounds.right) {
+    const holdGap = gapAhead(holdDistance + 8);
+    if (holdGap == null || holdGap > holdDistance) return { targetLat: lateral, lead: holdGap, vCap: 3 };
+  }
+  return planned;
 }
 
 // ---------------------------------------------------------------- game tick (fixed step)
@@ -488,23 +529,11 @@ function tick(dt, ePressed) {
     const autoStop = autoStopTarget();
     const target = autoStop?.target ?? autoStopTargetS();
     let effTarget = target;
-    let vCap = Infinity;
-    const lookaheadS = state.s + Math.max(8, Math.min(30, 6 + bus.v * 1.8));
-    const dockLat = autoDockLateralAt(lookaheadS, autoStop?.stop);
-    const guideLat = autoLaneGuideLateralAt(lookaheadS);
-    const targetLat = Math.abs(dockLat) > 1e-3 ? dockLat : guideLat;
-    // 赤信号の停止線が停留所より手前ならそちらを優先
+    const lookaheadS = autoSteerTargetS(bus, path, state.s);
+    const { targetLat, lead, vCap } = autoTrafficLane(autoStop?.stop, target, lookaheadS);
     const redS = traffic.redStopTarget(state.s, bus.v);
     if (redS != null && (effTarget == null || redS < effTarget))
       effTarget = redS;
-    // 前方の同行車との車間を保つ(信号待ち行列への追突や車線変更中の接触を防止)
-    let lead = traffic.leadGapAhead(state.s, state.lateral);
-    if (Math.abs(targetLat - state.lateral) > 0.35) {
-      const targetLead = traffic.leadGapAhead(state.s, targetLat);
-      if (targetLead != null && (lead == null || targetLead < lead)) {
-        lead = targetLead;
-      }
-    }
     if (lead != null) {
       const followS = state.s + Math.max(0, lead - 4.0);
       if (effTarget == null || followS < effTarget) effTarget = followS;
@@ -517,7 +546,15 @@ function tick(dt, ePressed) {
       targetLat,
       vCap,
       route.speedLimitAt,
+      lookaheadS,
     );
+    // Use all available braking when a vehicle enters inside the normal
+    // stopping distance. Allow for the time the throttle takes to close.
+    const emergencyDistance = 1 + bus.v * CFG.bus.throttleTau + bus.v ** 2 / (2 * CFG.bus.maxBrake * 0.85);
+    if (lead != null && bus.v > 0.3 && lead < emergencyDistance) {
+      axes.throttle = 0;
+      axes.brake = 1;
+    }
     // ドア操作の自動化: プロンプトが出たら即 F
     if (state.promptText?.startsWith("F :")) ePressed = true;
   } else {
@@ -884,6 +921,7 @@ setupDebug({
     alightPlan: pax.alight.join(","),
   }),
   onTeleport: (s, stopIndex) => {
+    deferredLaneGuide = null;
     state.s = s;
     camInit = false;
     ops.resetTo(stopIndex ?? 0);

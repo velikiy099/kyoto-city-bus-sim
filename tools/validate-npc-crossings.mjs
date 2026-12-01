@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { Scene } from "three";
+import { CFG } from "../src/config.js";
+import { RoutePath } from "../src/route/path.js";
+import { createTrafficAgents } from "../src/world/traffic/agents.js";
+import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
+import { playerBusObstacle } from "../src/world/traffic/npcDriver.js";
+import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
+
+const ctx = loadPipelineContext("kyoto-18");
+const network = JSON.parse(fs.readFileSync(resolveRoot(ctx.paths.drivingNetwork), "utf8"));
+const runtime = createGraphRuntime(network.trafficGraph);
+const path = new RoutePath(network.path);
+const B = CFG.bus;
+
+// At Karatomachi the stopped bus blocks one cross lane while leaving enough
+// room for the other lane's truck to pass alongside its nose.
+const waitingBus = {
+  x: -73.374, z: -453.548, y: -15.53 + B.height / 2, heading: -1.04075,
+  halfLength: B.length / 2, halfWidth: B.width / 2, height: B.height, speed: 0,
+};
+function parkedBusGap(edge, nextEdge, distance, length, width, height) {
+  const cursor = new RouteCursor(runtime, runtime.paths.get(edge), distance, [edge, nextEdge], 0, true);
+  cursor.ensureHorizon(40);
+  const vehicle = { cursor, outer: { position: cursor.pose() }, length, width, height };
+  return playerBusObstacle(vehicle, waitingBus, 0, path)?.gap ?? Infinity;
+}
+assert.equal(parkedBusGap("way-968070110-0-r-lane-0", "way-968070108-0-r-lane-0", 49.141, 6.6, 2.15, 2.8), Infinity);
+assert.ok(parkedBusGap("way-968070108-0-f-lane-0", "way-968070110-0-f-lane-0", 4.703, 4.5, 1.82, 1.8) < 6);
+
+// At Gojobashi an obliquely following car used to measure 4.38 m of free
+// road even as the bus's rear corner reached its bumper.
+const merge = "turn-way-968070104-10-f-lane-0-way-27211283-0-f-lane-0";
+const tail = new RouteCursor(runtime, runtime.paths.get(merge), 7.568);
+tail.ensureHorizon(35);
+const turningBus = { ...waitingBus, x: 23.392, z: 153.626, y: -17.19 + B.height / 2,
+  heading: 0.541, s: 5839.9, lat: -0.047, speed: 1.01 };
+const followingCar = { cursor: tail, outer: { position: tail.pose() }, length: 4.5, width: 1.82, height: 1.8 };
+assert.equal(playerBusObstacle(followingCar, turningBus, 0.74, path)?.gap, 0);
+
+// A diagonal merge just before Koga Ishiharacho crosses the bus's bend.
+// Change the relative arrival times, keep the bus at speed, and require the
+// NPC to clear the intersection too (permanently stopping would mask a bug).
+const from = "way-51143591-0-r-lane-0", to = "way-118264772-12-r-lane-0";
+const signals = { shouldNpcStop: () => false };
+const spawner = { spawnPoints: [], seedInitial() {}, update() {} };
+const vehicles = JSON.parse(fs.readFileSync(resolveRoot("src/data/definitions/npc-vehicles.json"), "utf8"));
+const traffic = createTrafficAgents(new Scene(), path, runtime, { npcVehicleDefs: vehicles }, signals, spawner);
+const speed = 8.3, dt = 1 / 60;
+function startNpc(from, to, distance, speed, kind = "car") {
+  traffic.reset();
+  const car = traffic.agents.find(a => a.physics === kind);
+  car.cursor = new RouteCursor(runtime, runtime.paths.get(from), 0, [from, to], 0, true);
+  car.cursor.ensureHorizon(distance + 40);
+  car.cursor.advance(distance);
+  const pose = car.cursor.pose();
+  car.outer.position.set(pose.x, pose.y + 0.04, pose.z);
+  car.outer.rotation.y = car.displayHeading = pose.heading;
+  car.active = true;
+  car.v = speed;
+  return car;
+}
+
+for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
+  const car = startNpc(from, to, startDistance, 6);
+  for (let frame = 0; frame < 20 / dt; frame++) {
+    const s = 10480 + speed * frame * dt;
+    const [x, z] = path.getPoint(s), [tx, tz] = path.getTangent(s);
+    const center = B.length / 2 - B.rearOverhang;
+    const hit = traffic.update(dt, s, [x + tx * center, z + tz * center, -20 + B.height / 2],
+      speed, Math.atan2(tx, tz), 0);
+    assert.equal(hit, false, `NPC from ${startDistance} m struck the bus at s=${s}`);
+  }
+  assert.equal(car.cursor.current.id, to, "NPC must finish merging once clear");
+}
+
+// At Kamitoba Shogakko-mae the oncoming turn can swing a car's rear corner
+// into the bus. Yield before starting, or complete an already clearing turn.
+const oncoming = "way-968070098-0-r-lane-0", sideStreet = "way-26580883-4-f-lane-0";
+const turnEntry = runtime.paths.get(oncoming).length;
+for (const startedTurn of [false, true]) {
+  const car = startNpc(oncoming, sideStreet, startedTurn ? turnEntry + 2.2 : 54.1, startedTurn ? 1.75 : 6.07);
+  const s0 = 6781.964, speed = 7.525, heading = 0.014417;
+  const fx = Math.sin(heading), fz = Math.cos(heading);
+  const x = 16.15553, z = 1093.32554;
+  let stopped = false;
+  for (let frame = 0; frame < 10 / dt && car.cursor.current.id !== sideStreet; frame++) {
+    const d = frame * dt * speed;
+    const center = d + B.length / 2 - B.rearOverhang;
+    const hit = traffic.update(dt, s0 + d, [x + fx * center, z + fz * center, -17.55], speed, heading, 0.052);
+    assert.equal(hit, false, "Oncoming turn must leave room for the bus");
+    if (car.v < 0.05) stopped = true;
+  }
+  assert.equal(stopped, !startedTurn, "Only the approaching car should stop to yield");
+  assert.equal(car.cursor.current.id, sideStreet);
+}
+
+// A turning truck at Hishizuma-jinja-mae is still rotating on the exit road.
+// Looking only at the road's heading let its side hit a bus stopped at the curb.
+const accessRoad = "way-126856950-0-r-lane-0", oncomingLane = "way-118264772-11-r-lane-0";
+for (const approachSpeed of [3, 6, 9]) {
+  const truck = startNpc(accessRoad, oncomingLane, 1, approachSpeed, "truck");
+  for (let frame = 0; frame < 15 / dt; frame++) {
+    const hit = traffic.update(dt, 10464, [-1201.794, 3003.448, -18.772],
+      0, -1.49228, 0);
+    assert.equal(hit, false, "A turning truck struck the parked bus");
+  }
+  assert.equal(truck.cursor.current.id, oncomingLane);
+  assert.ok(truck.cursor.distance > 20, "The truck should complete the turn and pass the bus");
+}
+// At the earlier bend the car starts from rest. Its corner can clip the
+// stationary bus for less than one metre of travel before separating again.
+const sideRoad = "way-126857330-0-r-lane-0", exitLane = "way-118264772-8-r-lane-0";
+const turningCar = startNpc(sideRoad, exitLane, runtime.paths.get(sideRoad).length + 3.04, 0.02);
+turningCar.outer.rotation.y = turningCar.displayHeading = 0.16168;
+for (let frame = 0; frame < 12 / dt; frame++) {
+  const hit = traffic.update(dt, 10334.9, [-1074.0578, 3016.1825, -19.6], 0, -2.11495, 0);
+  assert.equal(hit, false, "A turning car clipped the nose of the stationary bus");
+}
+assert.ok(turningCar.cursor.current.id !== exitLane || turningCar.cursor.distance >= 5,
+  "The car must clear the nose of the parked bus");
+assert.notEqual(turningCar.cursor.current.connector?.to, exitLane, "The car must finish turning");
+console.log("NPC crossing, turning clearance and diagonal merge checks passed");

@@ -1,4 +1,127 @@
 import { CFG } from "../../config.js";
+import { clamp, orientedBoxesOverlap } from "./dynamics.js";
+
+// Route followers use a steering-limited yaw rate even on graph connectors.
+// Use the same limit when looking ahead from the vehicle's displayed heading.
+export function npcYawRate(agent, speed) {
+  const steering = agent.maxSteerRad / (1 + speed / agent.steerSpeedFactor);
+  const kinematicRate = speed / agent.wheelbase * Math.tan(steering) * 1.15;
+  return Math.min(1.2, Math.max(0.25, kinematicRate), 5.5 / Math.max(2, speed));
+}
+
+export function wrapAngle(angle) {
+  while (angle > Math.PI) angle -= 2 * Math.PI;
+  while (angle < -Math.PI) angle += 2 * Math.PI;
+  return angle;
+}
+
+export function advanceNpcHeading(heading, target, maxChange) {
+  const error = wrapAngle(target - heading);
+  return wrapAngle(heading + clamp(error, -maxChange, maxChange));
+}
+
+const predictionStep = 1;
+
+// A crossing vehicle needs the first clear stopping point before its path
+// intersects the bus's lane, including the rear corner swinging through a turn.
+function crossingGap(samples, bus, x, z, heading, forecastDistance, limit, speed) {
+  const fx = Math.sin(heading), fz = Math.cos(heading);
+  let enter = Infinity, exit = 0, busEnter = Infinity, busExit = -Infinity;
+  let initialIntrusion = -Infinity, deepestIntrusion = -Infinity;
+  for (const pose of samples) {
+    const angle = heading - pose.heading;
+    const cos = Math.cos(angle), sin = Math.abs(Math.sin(angle));
+    const dx = pose.x - x, dz = pose.z - z;
+    const across = Math.abs(dx * fz - dz * fx);
+    const along = forecastDistance + dx * fx + dz * fz;
+    const length = bus.halfLength + pose.halfLength * Math.abs(cos) + pose.halfWidth * sin;
+    const width = bus.halfWidth + pose.halfLength * sin + pose.halfWidth * Math.abs(cos);
+    if (cos > 0.7 || across > width + 0.12 || along - length > limit) {
+      if (Number.isFinite(enter)) break;
+      continue;
+    }
+    const intrusion = width - across;
+    if (pose.d === 0) initialIntrusion = intrusion;
+    deepestIntrusion = Math.max(deepestIntrusion, intrusion);
+    enter = Math.min(enter, pose.d);
+    exit = pose.d;
+    busEnter = Math.min(busEnter, along - length);
+    busExit = Math.max(busExit, along + length);
+  }
+  if (!Number.isFinite(enter) || busExit < 0) return Infinity;
+
+  const canClear = exit < samples.at(-1).d;
+  // A turn already moving its rear corner out of the lane should finish.
+  // Stopping there would leave a stationary obstacle in front of the bus.
+  if (canClear && initialIntrusion > 0 && deepestIntrusion <= initialIntrusion + 0.02
+    && exit + predictionStep <= 2 * samples[0].halfLength) return Infinity;
+  if (canClear && (exit + predictionStep) / Math.max(1, speed) + 0.8 < busEnter / bus.speed) {
+    return Infinity;
+  }
+  return Math.max(0, enter - predictionStep);
+}
+
+export function playerBusObstacle(agent, bus, speed, path) {
+  const halfLength = agent.length / 2, halfWidth = agent.width / 2;
+  const horizon = Math.min(agent.cursor.remainingDistance(), Math.max(30, 10 + speed * 4));
+  const parked = bus.speed < 0.25;
+  if (parked && Math.hypot(agent.outer.position.x - bus.x, agent.outer.position.z - bus.z)
+    > horizon + halfLength + halfWidth + bus.halfLength + bus.halfWidth) return null;
+  // A turning corner can just graze a parked bus between two metre samples.
+  const step = parked ? 0.25 : predictionStep;
+  const samples = [];
+  const start = agent.cursor.pose();
+  if (!start) return null;
+  const offsetX = agent.outer.position.x - start.x, offsetZ = agent.outer.position.z - start.z;
+  let heading = agent.outer.rotation?.y ?? start.heading;
+  const travelSpeed = Math.max(1, speed);
+  const yawStep = agent.wheelbase ? npcYawRate(agent, travelSpeed) * step / travelSpeed : Math.PI;
+  let following = null;
+  for (let d = 0; d <= horizon; d += step) {
+    const pose = agent.cursor.poseAt(d);
+    if (!pose) break;
+    if (d > 0) heading = advanceNpcHeading(heading, pose.heading, yawStep);
+    const offsetScale = Math.exp(-8 * d / travelSpeed);
+    // The turning rate changes with speed. Allow room for the swinging corner
+    // while the body catches up to the road's heading through a sharp bend.
+    const turningMargin = Math.min(0.3, halfLength * Math.abs(Math.sin(heading - pose.heading)) * 0.2);
+    const cornerMargin = parked ? 0.05 * Math.abs(Math.sin(heading - bus.heading)) : 0;
+    const box = {
+      d, x: pose.x + offsetX * offsetScale, z: pose.z + offsetZ * offsetScale,
+      y: pose.y + 0.04 + agent.height / 2, heading,
+      halfLength, halfWidth: halfWidth + turningMargin + cornerMargin, height: agent.height,
+    };
+    const alongBus = Math.cos(bus.heading - heading);
+    if (!following && (parked || alongBus > 0.7) && orientedBoxesOverlap(bus, box)) {
+      following = { gap: Math.max(0, d - step), leadSpeed: Math.max(0, bus.speed * alongBus) };
+      if (parked) return following;
+    }
+    if (!parked) {
+      box.halfWidth = halfWidth;
+      samples.push(box);
+    }
+  }
+  if (!samples.length) return following;
+  const fx = Math.sin(bus.heading), fz = Math.cos(bus.heading);
+  const ahead = (agent.outer.position.x - bus.x) * fx + (agent.outer.position.z - bus.z) * fz;
+  const nearDistance = clamp(bus.speed * 2.5, 8, 16);
+  let gap = crossingGap(samples, bus, bus.x, bus.z, bus.heading, 0, nearDistance, speed);
+  if (ahead > 6 && path.getTangent) {
+    const [tx, tz] = path.getTangent(bus.s);
+    if (fx * tx + fz * tz > 0.96) {
+      // Include the route's bend ahead, while retaining the bus's present
+      // course above. Its long body cannot follow an abrupt lane tangent.
+      const forecastDistance = Math.min(ahead, bus.speed * 6, path.length - bus.s);
+      const s = bus.s + forecastDistance;
+      const [px, pz] = path.getPoint(s), [nx, nz] = path.getTangent(s);
+      const centerOffset = bus.halfLength - CFG.bus.rearOverhang;
+      const x = px + nx * centerOffset - nz * bus.lat;
+      const z = pz + nz * centerOffset + nx * bus.lat;
+      gap = Math.min(gap, crossingGap(samples, bus, x, z, Math.atan2(nx, nz), forecastDistance, Infinity, speed));
+    }
+  }
+  return Number.isFinite(gap) && (!following || gap < following.gap) ? { gap, leadSpeed: 0 } : following;
+}
 
 /** pure pursuit操舵。cursor.poseAt(Ld)の点を狙う。返り値-1..1。 */
 export function steerInput(phys, cursor) {

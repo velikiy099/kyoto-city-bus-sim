@@ -1,5 +1,6 @@
 import { CFG } from "./config.js";
 import { input } from "./input.js";
+import { autoSteerTargetS, autoSteeringAngle, laneCenterPoint } from "./bus/autoSteering.js";
 
 /**
  * デバッグ/自動運転。window.game に API を公開する。
@@ -20,32 +21,11 @@ export function autoDriveInput(
   targetLat = 0,
   vCap = Infinity,
   speedLimitAt = () => 40 / 3.6,
+  steerTargetS = autoSteerTargetS(bus, path, s),
 ) {
   const B = CFG.bus;
   const maxSteerRad = (B.maxSteerDeg * Math.PI) / 180;
-  // --- 操舵: 目標横位置を狙う pure pursuit ---
-  const kLocal = Math.max(
-    Math.abs(path.curvatureAt(s)),
-    Math.abs(path.curvatureAt(Math.min(s + 8, path.length - 0.1))),
-  );
-  const minLd = kLocal > 0.08 ? 4.2 : 6.0;
-  const Ld = Math.max(minLd, Math.min(30, 3.2 + bus.v * 1.8));
-  const sAhead = Math.min(s + Ld, path.length - 0.1);
-  const target = laneCenterPoint(
-    path,
-    sAhead,
-    targetLat,
-  );
-  const dx = target[0] - bus.x,
-    dz = target[1] - bus.z;
-  const distT = Math.hypot(dx, dz) || 1e-6;
-  const targetH = Math.atan2(dx, dz);
-  let alpha = targetH - bus.heading;
-  while (alpha > Math.PI) alpha -= 2 * Math.PI;
-  while (alpha < -Math.PI) alpha += 2 * Math.PI;
-  const curvature = (2 * Math.sin(alpha)) / distT;
-  const deltaDesired = Math.atan(curvature * B.wheelbase);
-  const steer = Math.max(-1, Math.min(1, -deltaDesired / bus.maxSteer));
+  const steer = -autoSteeringAngle(bus, path, steerTargetS, targetLat) / bus.maxSteer;
 
   // --- 速度: 制限速度・前方カーブ(横G + 舵角制限)・停止目標から目標速度を決定 ---
   let vTarget = speedLimitAt(s) * 0.92;
@@ -88,12 +68,6 @@ export function autoDriveInput(
   else if (vTarget > 0.1 && dv > 0.04) throttle = Math.min(1, 0.25 + dv * 0.85);
   else if (dv < -0.25) brake = Math.min(0.85, -dv * 0.45); // フル制動を避け急ブレーキ減点を防ぐ
   return { throttle, brake, steer };
-}
-
-function laneCenterPoint(path, s, lat = 0) {
-  const [px, pz] = path.getPoint(s);
-  const [tx, tz] = path.getTangent(s);
-  return [px + -tz * lat, pz + tx * lat];
 }
 
 export function setupDebug(ctx) {

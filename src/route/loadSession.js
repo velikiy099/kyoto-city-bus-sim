@@ -54,7 +54,7 @@ export async function loadSessionBundle(
     routeEntry.definitions.announcements(),
   ]);
 
-  const routeRuntime = createRouteRuntime(raw, drivingNetwork, semantics);
+  const routeRuntime = createRouteRuntime(raw, drivingNetwork, semantics, routeEntry.autoLaneGuides);
   setActiveRouteRuntime(routeRuntime);
   const internalRoute = routeRuntime.route;
 

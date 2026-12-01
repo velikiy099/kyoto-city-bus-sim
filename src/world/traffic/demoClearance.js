@@ -1,0 +1,120 @@
+import { CFG } from "../../config.js";
+import { BusPhysics } from "../../bus/busPhysics.js";
+import { autoSteerTargetS, autoSteeringAngle } from "../../bus/autoSteering.js";
+import { orientedBoxesOverlap } from "./dynamics.js";
+import { advanceNpcHeading, npcYawRate } from "./npcDriver.js";
+
+// Sample the rear axle's route, then place the full body ahead of the axle.
+// Predict with the same steering target, wheelbase and steering lock as the
+// driver, so the swinging front and rear corners are checked during merges.
+export function demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt) {
+  const [startX, startZ] = path.getPoint(busS);
+  const [tx, tz] = path.getTangent(busS);
+  const x = bus?.x ?? startX - tz * busLat;
+  const z = bus?.z ?? startZ + tx * busLat;
+  const heading = bus?.heading ?? Math.atan2(tx, tz);
+  const speed = Math.max(0, bus?.v ?? 0);
+  const centerOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang;
+  const height = CFG.bus.height;
+  const nearby = agents.filter(a => a.active &&
+    Math.abs(a.outer.position.x - x) < maxDist + 30 &&
+    Math.abs(a.outer.position.z - z) < maxDist + 30);
+  if (!nearby.length) return null;
+
+  const samples = [];
+  const predicted = new BusPhysics(x, z, heading);
+  predicted.v = speed;
+  predicted.delta = bus?.delta ?? 0;
+  let routeS = busS;
+  const stride = 1;
+  const dt = stride / Math.max(1, speed);
+  // Allow for small lateral changes by either vehicle during braking.
+  const sideMargin = Math.min(0.2, speed * 0.04);
+  for (let d = 0; d <= maxDist; d += stride) {
+    samples.push({
+      d, heading: predicted.heading, height, y: elevationAt(routeS) + height / 2,
+      x: predicted.x + Math.sin(predicted.heading) * centerOffset,
+      z: predicted.z + Math.cos(predicted.heading) * centerOffset,
+      halfLength: CFG.bus.length / 2, halfWidth: CFG.bus.width / 2 + sideMargin,
+    });
+    if (routeS >= path.length - stride) break;
+    const targetS = autoSteerTargetS(predicted, path, routeS);
+    const desired = autoSteeringAngle(predicted, path, targetS, lateralAt?.(targetS) ?? busLat);
+    const maxChange = CFG.bus.steerRate * dt;
+    predicted.delta += Math.max(-maxChange, Math.min(maxChange, desired - predicted.delta));
+    const yaw = stride * Math.tan(predicted.delta) / CFG.bus.wheelbase;
+    predicted.x += stride * Math.sin(predicted.heading + yaw / 2);
+    predicted.z += stride * Math.cos(predicted.heading + yaw / 2);
+    predicted.heading += yaw;
+    routeS = path.closestS([predicted.x, predicted.z], routeS, 6).s;
+  }
+
+  let best = Infinity;
+  for (const a of nearby) {
+    const position = a.outer.position;
+    const other = {
+      x: position.x, z: position.z, y: position.y + a.height / 2,
+      heading: a.outer.rotation.y, height: a.height,
+      halfLength: a.length / 2, halfWidth: a.width / 2,
+    };
+    const check = (min, max) => {
+      for (let i = Math.max(0, Math.floor(min / stride)); i < samples.length; i++) {
+        const sample = samples[i];
+        if (sample.d > max) break;
+        if (orientedBoxesOverlap(sample, other)) {
+          best = Math.min(best, sample.d);
+          return sample;
+        }
+      }
+      return null;
+    };
+    const blockedAt = check(0, maxDist);
+
+    // Look along the NPC's chosen route, including curved connectors. A car
+    // can start crossing from outside the bus lane during the braking distance.
+    // Compare arrival windows so traffic that clears first can proceed.
+    if (!a.cursor || best === 0) continue;
+    // If a cross-street vehicle already blocks the route, leave the space
+    // it needs to exit. Creeping right up to a stopped car can pin both noses
+    // in the junction. Parked traffic outside the route reserves no space.
+    const crossing = blockedAt && Math.cos(blockedAt.heading - other.heading) < 0.7;
+    if (a.v < 0.35 && !crossing) continue;
+    const forecastSpeed = crossing ? Math.max(1, a.v) : a.v;
+    const horizon = crossing ? Math.max(4, (a.length + CFG.bus.width) / forecastSpeed) : 4;
+    const step = Math.min(0.5, 2 / forecastSpeed);
+    const initialForward = (position.x - x) * Math.sin(heading) + (position.z - z) * Math.cos(heading);
+    const initialAcross = (position.x - x) * Math.cos(heading) - (position.z - z) * Math.sin(heading);
+    const followingInLane = initialForward < -CFG.bus.rearOverhang &&
+      Math.abs(initialAcross) < (CFG.bus.width + a.width) / 2;
+    const yawStep = a.wheelbase ? npcYawRate(a, forecastSpeed) * step : Math.PI;
+    const start = a.cursor.pose();
+    if (!start) continue;
+    for (let t = step; t <= horizon; t += step) {
+      const pose = a.cursor.poseAt(forecastSpeed * t);
+      if (!pose) break;
+      const blend = Math.exp(-8 * t);
+      other.x = pose.x + (position.x - start.x) * blend;
+      other.z = pose.z + (position.z - start.z) * blend;
+      other.y = pose.y + (position.y - start.y) + a.height / 2;
+      other.heading = advanceNpcHeading(other.heading, pose.heading, yawStep);
+      // A follower in our own lane keeps its gap. Traffic catching up in the
+      // neighbouring lane has priority when we intend to merge into it.
+      if (followingInLane && Math.cos(other.heading - heading) > 0.75) continue;
+      if (crossing) {
+        check(0, Math.min(best, blockedAt.d));
+        continue;
+      }
+      const travel = speed * t;
+      const earliest = travel - 0.5 * CFG.bus.maxBrake * t * t - stride;
+      let latest = travel + 0.5 * CFG.bus.maxAccel * t * t + stride;
+      // A vehicle turning across us might brake halfway through the turn.
+      // Reserve enough distance to stop before that lane, even when it
+      // would have cleared our path by maintaining its current speed.
+      if (Math.cos(other.heading - heading) < 0.7) {
+        latest = Math.max(latest, speed * speed / (2 * 1.5) + speed + 5);
+      }
+      check(earliest, Math.min(best, latest));
+    }
+  }
+  return Number.isFinite(best) ? Math.max(0, best - stride) : null;
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, Scene } from "three";
 import { CFG } from "../src/config.js";
+import { autoSteerTargetS } from "../src/bus/autoSteering.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
@@ -105,10 +106,10 @@ let s = lastStop.s - 100;
 const [startX, startZ] = path.getPoint(s), [startFx, startFz] = path.getTangent(s);
 const driver = new BusPhysics(startX, startZ, Math.atan2(startFx, startFz));
 for (let i = 0; i < 6000 && (s < target - 1 || driver.v > 0.01); i++) {
-  const lookahead = s + Math.max(8, Math.min(30, 6 + driver.v * 1.8));
+  const lookahead = autoSteerTargetS(driver, path, s);
   const t = Math.max(0, Math.min(1, lookahead <= target ? (lookahead - target + 60) / 60 : 1 - (lookahead - target) / 30));
   const lateral = lastStop.dockLateral * t * t * (3 - 2 * t);
-  driver.step(1 / 60, autoDriveInput(driver, path, s, target, lateral, Infinity, runtime.speedLimitAt));
+  driver.step(1 / 60, autoDriveInput(driver, path, s, target, lateral, Infinity, runtime.speedLimitAt, lookahead));
   s = path.closestS([driver.x, driver.z], s).s;
   const [fx, fz] = driver.forward;
   assert.equal(routeCollisions.intersects({

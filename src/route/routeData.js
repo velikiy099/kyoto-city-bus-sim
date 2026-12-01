@@ -9,7 +9,7 @@ let activeRuntime = null;
  * height, stop poses and traffic semantics. `raw` is retained solely for
  * non-driving OSM metadata (building/vegetation source records, rivers).
  */
-export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}) {
+export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}, laneGuideDefinitions) {
   const path = new RoutePath(drivingNetwork.path ?? []);
   const surfacePath = new RoutePath(
     drivingNetwork.surfacePath ?? drivingNetwork.path ?? [],
@@ -39,6 +39,9 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
   }));
   const excludedStops = semantics?.excludedStops ?? [];
   const shelteredStops = new Set(semantics?.shelteredStops ?? []);
+  const compiledGuides = drivingNetwork.autoLaneGuides ?? [];
+  // A local map may still contain a guide that has since been removed from the route.
+  const guideLabels = laneGuideDefinitions?.map(guide => guide.label ?? "guide");
 
   const route = {
     name: raw?.routeName ?? semantics?.routeTitle ?? "",
@@ -61,7 +64,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     intersections: drivingNetwork.intersections ?? [],
     turnIntersections: drivingNetwork.turnIntersections ?? [],
     signals: drivingNetwork.signals ?? [],
-    autoLaneGuides: drivingNetwork.autoLaneGuides ?? [],
+    autoLaneGuides: guideLabels ? compiledGuides.filter(guide => guideLabels.includes(guide.label)) : compiledGuides,
     osmVegetation,
     railStructures: drivingNetwork.railStructures ?? [],
     elevations: drivingNetwork.structures ?? [],

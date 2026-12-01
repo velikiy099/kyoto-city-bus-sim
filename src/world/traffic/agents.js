@@ -9,9 +9,10 @@ import {
   SIGNAL_STOP_LINE_OFFSET,
   SIGNAL_STOP_GAP,
 } from "./dynamics.js";
+import { demoTrafficGap } from "./demoClearance.js";
 import { RouteCursor } from "./graph.js";
 import { NpcPhysics } from "./npcPhysics.js";
-import { curveSpeedLimit, pedalsForAccel, steerInput } from "./npcDriver.js";
+import { advanceNpcHeading, curveSpeedLimit, npcYawRate, pedalsForAccel, playerBusObstacle, steerInput, wrapAngle } from "./npcDriver.js";
 import { createSpawner } from "./spawner.js";
 
 const DEFAULT_NPC_VEHICLES = [
@@ -32,11 +33,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     DEFAULT_NPC_VEHICLES;
 
   const PHYSICS_CONNECTOR_APPROACH = 6;
-  const wrapAngle = (angle) => {
-    while (angle > Math.PI) angle -= Math.PI * 2;
-    while (angle < -Math.PI) angle += Math.PI * 2;
-    return angle;
-  };
   const group = new THREE.Group();
   scene.add(group);
 
@@ -197,13 +193,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     );
     if (dt > 0 && agent.displayHeading != null) {
       if (agent.v > 0.05) {
-        const dh = wrapAngle(pose.heading - agent.displayHeading);
-        const effSteer = agent.maxSteerRad / (1 + agent.v / agent.steerSpeedFactor);
-        const kinematicYaw = (agent.v / agent.wheelbase) * Math.tan(effSteer) * 1.15;
-        const latCapYaw = 5.5 / Math.max(2.0, agent.v);
-        const maxYawRate = Math.min(1.2, Math.max(0.25, kinematicYaw), latCapYaw);
-        agent.displayHeading = wrapAngle(
-          agent.displayHeading + clamp(dh, -maxYawRate * dt, maxYawRate * dt),
+        agent.displayHeading = advanceNpcHeading(
+          agent.displayHeading, pose.heading, npcYawRate(agent, agent.v) * dt,
         );
       }
     } else {
@@ -815,94 +806,14 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         let yieldingToCrossNpc = false;
         let blockingNpc = null;
 
-        // 自車バスの前後端・中心・予測到達点を前方経路へ射影し、同方向・対向はみ出し・交差/右左折中のバスを回避する。
-        if (horizontalDistanceToBus(agent, busPoint) < 80
-          && Math.abs(agent.outer.position.y - (bus.y - 1.5)) < 3.0) {
-          const inConnector = Boolean(current.connector);
-          const fwd = [Math.sin(bus.heading), Math.cos(bus.heading)];
-          const busPts = [
-            { pt: [bus.x, bus.z], predictive: false },
-            { pt: [bus.x + fwd[0] * 4.8, bus.z + fwd[1] * 4.8], predictive: false },
-            { pt: [bus.x - fwd[0] * 4.8, bus.z - fwd[1] * 4.8], predictive: false },
-          ];
-          if (bus.speed > 2.0) {
-            busPts.push(
-              { pt: [bus.x + fwd[0] * (4.8 + bus.speed * 1.0), bus.z + fwd[1] * (4.8 + bus.speed * 1.0)], predictive: true },
-              { pt: [bus.x + fwd[0] * (4.8 + bus.speed * 2.0), bus.z + fwd[1] * (4.8 + bus.speed * 2.0)], predictive: true },
-            );
-          }
-          const oppClearance = bus.halfWidth + agent.width * 0.5 + 0.35;
-          for (const { pt: [bx, bz], predictive } of busPts) {
-            const busProj = agent.cursor.projectPoint(bx, bz, 55);
-            if (!busProj) continue;
-            const seg = [Math.sin(busProj.segmentHeading), Math.cos(busProj.segmentHeading)];
-            const dot = fwd[0] * seg[0] + fwd[1] * seg[1];
-            if (!predictive && dot > 0.7) {
-              if (busProj.lateral < 2.3) {
-                const busGap = busProj.arcAhead - (agent.length + 2.5) * 0.5;
-                if (busGap < gap) {
-                  gap = busGap;
-                  leadSpeed = Math.max(0, bus.speed);
-                  leadIsNpc = false;
-                  if (bus.speed < 0.5) stoppedForSignalOrBus = true;
-                }
-              }
-            } else if (inConnector) {
-              const connLookahead = Math.max(agent.length * 0.5 + 6.0, speed * 2.2 + agent.length * 0.5 + 3.0);
-              if (busProj.arcAhead > 0.2 && busProj.arcAhead < connLookahead && busProj.lateral < (predictive ? 3.4 : 3.0)) {
-                const busGap = Math.max(0, busProj.arcAhead - agent.length * 0.5 - 2.0);
-                if (busGap < gap) {
-                  gap = busGap;
-                  leadSpeed = 0;
-                  leadIsNpc = false;
-                  stoppedForSignalOrBus = true;
-                }
-              }
-            } else if (!predictive && dot < -0.7) {
-              if (busProj.arcAhead > 0.5 && busProj.arcAhead < 28 && busProj.lateral < oppClearance) {
-                const busGap = Math.max(0, busProj.arcAhead - agent.length * 0.5 - 5.0);
-                if (busGap < gap) {
-                  gap = busGap;
-                  leadSpeed = 0;
-                  leadIsNpc = false;
-                  stoppedForSignalOrBus = true;
-                }
-              }
-            } else if (Math.abs(dot) <= 0.7 && busProj.arcAhead > 0.5 && busProj.arcAhead < 32 && busProj.lateral < 3.6) {
-              const busGap = Math.max(0, busProj.arcAhead - agent.length * 0.5 - 3.6);
-              if (busGap < gap) {
-                gap = busGap;
-                leadSpeed = 0;
-                leadIsNpc = false;
-                stoppedForSignalOrBus = true;
-              }
-            }
-          }
-
-          // 対向車線から交差点へ右折進入する際、直進接近中の自車バスへ譲る(進入前のみ)。
-          const busRightTurn = findUpcomingRightTurn(agent.cursor, 28);
-          if (busRightTurn) {
-            const rightNode = runtime.nodeById.get(busRightTurn.connector.node);
-            if (rightNode?.point) {
-              const ownFromEdge = runtime.edgeById.get(busRightTurn.connector.from);
-              const ownApproachH = ownFromEdge
-                ? (runtime.edgeEndHeading.get(ownFromEdge.id) ?? agent.outer.rotation.y)
-                : agent.outer.rotation.y;
-              const oppDot = fwd[0] * Math.sin(ownApproachH) + fwd[1] * Math.cos(ownApproachH);
-              const busDistToNode = Math.hypot(bus.x - rightNode.point[0], bus.z - rightNode.point[1]);
-              const busAheadTowardNode = (rightNode.point[0] - bus.x) * fwd[0]
-                + (rightNode.point[1] - bus.z) * fwd[1];
-              const busYieldDist = bus.speed < 0.3 ? 14 : Math.max(36, bus.speed * 4.0 + 16);
-              if (oppDot < -0.5 && busDistToNode < busYieldDist && busAheadTowardNode > -6) {
-                const yieldGap = Math.max(0, busRightTurn.distToEntry - agent.length * 0.5 - 1.5);
-                if (yieldGap < gap) {
-                  gap = yieldGap;
-                  leadSpeed = 0;
-                  leadIsNpc = false;
-                  stoppedForSignalOrBus = true;
-                }
-              }
-            }
+        // 同行車として追従する場合と、曲がりながらバスの進路を横切る場合。
+        if (horizontalDistanceToBus(agent, busPoint) < 85
+          && Math.abs(agent.outer.position.y - (bus.y - bus.height / 2)) < 3.0) {
+          const obstacle = playerBusObstacle(agent, bus, speed, path);
+          if (obstacle && obstacle.gap < gap) {
+            gap = obstacle.gap;
+            leadSpeed = obstacle.leadSpeed;
+            stoppedForSignalOrBus = leadSpeed < 0.5;
           }
         }
 
@@ -980,27 +891,6 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
             }
           }
         }
-        if (!current.connector && node && !node.signal && node.point && remaining < 18
-          && Math.abs(agent.outer.position.y - (bus.y - 1.5)) < 3.0) {
-          const ownApproachH = runtime.edgeEndHeading.get(current.edge.id) ?? agent.outer.rotation.y;
-          const busFwdX = Math.sin(bus.heading), busFwdZ = Math.cos(bus.heading);
-          const crossDot = Math.abs(busFwdX * Math.sin(ownApproachH) + busFwdZ * Math.cos(ownApproachH));
-          if (crossDot < 0.72) {
-            const nodeDistToBus = Math.hypot(node.point[0] - bus.x, node.point[1] - bus.z);
-            const busAheadTowardNode = (node.point[0] - bus.x) * busFwdX + (node.point[1] - bus.z) * busFwdZ;
-            const holdDist = Math.max(28, bus.speed * 3.0 + 14);
-            if (nodeDistToBus < holdDist && busAheadTowardNode > -8) {
-              const holdGap = Math.max(0, remaining - agent.length * 0.5 - 1.5);
-              if (holdGap < gap) {
-                gap = holdGap;
-                leadSpeed = 0;
-                leadIsNpc = false;
-                stoppedForSignalOrBus = true;
-              }
-            }
-          }
-        }
-
         // 他NPCとの交差点内交差回避・右直譲り合い
         const ownPose = agent.cursor.pose();
         if (simulationTime >= agent.yieldBypassUntil && ownPose) {
@@ -1334,45 +1224,8 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         agent.active && orientedBoxesOverlap(agentPose(agent), bus));
     },
 
-    /**
-     * autoDrive用: グラフ上のNPCのうち、本線上で自車と同方向・同車線に近い車両、
-     * または前方交差点のコネクタ上で自車の進路を占有中の車両までの実車間を返す。
-     */
-    leadGapAhead(busS, busLat, maxDist = 80) {
-      let best = null;
-      const busY = elevationAt(busS);
-      for (const agent of agents) {
-        if (!agent.active) continue;
-        const current = agent.cursor?.current;
-        if (!current) continue;
-        // 高架とアンダーパスのように平面上で近くても高さが違う道路を除外する。
-        if (Math.abs(agent.outer.position.y - busY) > 2.5) continue;
-        const projection = path.closestS(
-          [agent.outer.position.x, agent.outer.position.z],
-          busS,
-          Math.max(150, maxDist + 50),
-        );
-        if (projection.s <= busS || projection.s - busS > maxDist || projection.dist > Math.max(9, Math.abs(busLat) + 5)) continue;
-        const tangent = path.getTangent(projection.s);
-        const heading = agent.outer.rotation.y;
-        const forward = [Math.sin(heading), Math.cos(heading)];
-        const dot = forward[0] * tangent[0] + forward[1] * tangent[1];
-        const latDiff = Math.abs(projection.lateral - busLat);
-        const sameLaneMatch = !current.connector && dot >= 0.8 && latDiff <= 2.5;
-        const sinCross = Math.sqrt(Math.max(0, 1 - dot * dot));
-        const occupyHalfW = 1.2 + Math.abs(dot) * (agent.width * 0.5) + sinCross * (agent.length * 0.5);
-        const corridorOccupy = (projection.s - busS) < Math.min(maxDist, 45)
-          && latDiff < occupyHalfW
-          && !(dot < -0.75 && latDiff > 2.25);
-        if (!sameLaneMatch && !corridorOccupy) continue;
-        const npcHalfAlong = Math.abs(dot) * (agent.length * 0.5) + sinCross * (agent.width * 0.5);
-        const rawGap = projection.s - busS - ((CFG.bus.length - CFG.bus.rearOverhang) + npcHalfAlong);
-        if (rawGap > -2.5 && rawGap < maxDist) {
-          const gap = Math.max(0, rawGap);
-          if (best == null || gap < best) best = gap;
-        }
-      }
-      return best;
+    leadGapAhead(busS, busLat, maxDist = 80, bus = null, lateralAt = null) {
+      return demoTrafficGap(agents, path, elevationAt, busS, busLat, maxDist, bus, lateralAt);
     },
   };
 }
