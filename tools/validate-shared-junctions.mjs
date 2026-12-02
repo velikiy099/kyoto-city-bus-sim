@@ -39,6 +39,44 @@ try {
     assert.equal(expected.size, 0);
   }
 
+  // Verify World laneMarkings (center & lane) match identically on every street segment
+  // whose underlying trafficGraph edges are identical between both services.
+  const segEdges = (graph) => {
+    const map = new Map();
+    for (const edge of graph.edges) {
+      const k = `${edge.wayId}:${edge.segmentIndex}`;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push({
+        id: edge.id, direction: edge.direction, lane: edge.lane, laneCount: edge.laneCount,
+        roadWidth: edge.roadWidth, from: edge.from, to: edge.to,
+        insideSignalJunction: edge.insideSignalJunction, points: edge.points,
+      });
+    }
+    for (const list of map.values()) list.sort((a, b) => a.id.localeCompare(b.id));
+    return map;
+  };
+  const origSegs = segEdges(original.trafficGraph);
+  const altSegs = segEdges(alternate.trafficGraph);
+  const identicalSegKeys = new Set();
+  for (const [k, altList] of altSegs) {
+    const origList = origSegs.get(k);
+    if (origList && JSON.stringify(origList) === JSON.stringify(altList)) {
+      identicalSegKeys.add(k);
+    }
+  }
+  const commonMarkings = (roads) => new Map(
+    (roads.laneMarkings ?? [])
+      .filter(m => !m.id.startsWith("bridge-") && (m.kind === "center" || m.kind === "lane") && identicalSegKeys.has(`${m.wayId}:${m.segmentIndex}`))
+      .map(m => [m.id, m]),
+  );
+  const origCommonMarks = commonMarkings(baseline);
+  const altCommonMarks = commonMarkings(actual);
+  assert.ok(identicalSegKeys.size > 0 && origCommonMarks.size > 0, "Expected common World laneMarkings on identical shared segments");
+  assert.equal(altCommonMarks.size, origCommonMarks.size, "Common World laneMarkings count mismatch");
+  for (const [id, item] of altCommonMarks) {
+    assert.deepEqual(item, origCommonMarks.get(id), `laneMarkings changed at ${id}`);
+  }
+
   const originalEdges = new Map(original.trafficGraph.edges.map(e => [e.id, e]));
   let matched = 0;
   for (const edge of alternate.trafficGraph.edges) {

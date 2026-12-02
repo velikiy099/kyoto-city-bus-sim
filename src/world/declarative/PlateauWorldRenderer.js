@@ -492,6 +492,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
 /** OSM supplies lane topology only. These thin overlays are rendered on the
  * PLATEAU transportation surface, never as a second OSM road plate. */
 function plateauRouteMarkingMeshes(path, routeData, routeHeightAtS) {
+  if (routeData?.drivingNetwork?.overlays?.roads?.laneMarkings?.length) return [];
   if (!path || !routeHeightAtS) return [];
   if (routeData?.drivingNetwork?.trafficPaths?.length) {
     return lanePathMarkingMeshes(routeData, routeHeightAtS);
@@ -1038,6 +1039,103 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       result.push(guideMesh);
     }
   }
+  const worldLaneMarkings = details.laneMarkings ?? [];
+  if (worldLaneMarkings.length) {
+    const appendSolidStrip = (target, pts, halfW, yLift) => {
+      if (!pts || pts.length < 2) return;
+      let prev = null;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+        const dx = b[0] - a[0], dz = b[2] - a[2];
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len, nz = dx / len;
+        const base = target.positions.length / 3;
+        target.positions.push(pt[0] - nx * halfW, pt[1] + yLift, pt[2] - nz * halfW);
+        target.positions.push(pt[0] + nx * halfW, pt[1] + yLift, pt[2] + nz * halfW);
+        if (prev != null) {
+          target.indices.push(base - 2, base - 1, base, base - 1, base + 1, base);
+        }
+        prev = base;
+      }
+    };
+    const appendDashedStrip = (target, pts, halfW, yLift, dashOn = 5.0, dashOff = 5.0) => {
+      if (!pts || pts.length < 2) return;
+      const period = dashOn + dashOff;
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum.at(-1) + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]));
+      }
+      const total = cum.at(-1);
+      if (total < 0.3) return;
+      const sampleAt = (d) => {
+        const clamped = Math.max(0, Math.min(total, d));
+        let idx = 0;
+        while (idx < cum.length - 2 && cum[idx + 1] < clamped) idx++;
+        const span = Math.max(1e-6, cum[idx + 1] - cum[idx]);
+        const t = (clamped - cum[idx]) / span;
+        const a = pts[idx], b = pts[Math.min(pts.length - 1, idx + 1)];
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      };
+      for (let d = 0; d < total; d += period) {
+        const d0 = d;
+        const d1 = Math.min(total, d + dashOn);
+        if (d1 - d0 < 0.2) continue;
+        const segSteps = Math.max(1, Math.ceil((d1 - d0) / 1.0));
+        let prevBase = null;
+        for (let s = 0; s <= segSteps; s++) {
+          const dist = d0 + (d1 - d0) * (s / segSteps);
+          const p = sampleAt(dist);
+          const pNext = sampleAt(Math.min(total, dist + 0.3));
+          const pPrev = sampleAt(Math.max(0, dist - 0.3));
+          const dx = pNext[0] - pPrev[0];
+          const dz = pNext[2] - pPrev[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len;
+          const nz = dx / len;
+          const base = target.positions.length / 3;
+          target.positions.push(p[0] - nx * halfW, p[1] + yLift, p[2] - nz * halfW);
+          target.positions.push(p[0] + nx * halfW, p[1] + yLift, p[2] + nz * halfW);
+          if (prevBase != null) {
+            target.indices.push(prevBase, prevBase + 1, base, prevBase + 1, base + 1, base);
+          }
+          prevBase = base;
+        }
+      }
+    };
+
+    const byKind = {
+      center: { positions: [], indices: [], color: 0xe5a817, halfW: 0.075, yLift: 0.052 },
+      lane: { positions: [], indices: [], color: 0xf4f4f0, halfW: 0.075, yLift: 0.052 },
+      edge: { positions: [], indices: [], color: 0xededeb, halfW: 0.060, yLift: 0.050 },
+    };
+    for (const line of worldLaneMarkings) {
+      const target = byKind[line.kind];
+      if (!target) continue;
+      if (line.style === "dashed") appendDashedStrip(target, line.points, target.halfW, target.yLift);
+      else appendSolidStrip(target, line.points, target.halfW, target.yLift);
+    }
+    for (const [kind, data] of Object.entries(byKind)) {
+      if (!data.indices.length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(data.positions, 3));
+      geo.setIndex(data.indices);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({
+          color: data.color,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        }),
+      );
+      mesh.name = `world-road-markings:${kind}`;
+      result.push(mesh);
+    }
+  }
+
   const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));
   const through = [...junctions.values()].flatMap(junction => junction.markings);
   for (const [kind, dividers] of [

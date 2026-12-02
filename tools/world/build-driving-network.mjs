@@ -27,6 +27,7 @@ import {
 import { RoutePath } from "../../src/route/path.js";
 import { bindPaintedStopSigns, projectRouteStopLines } from "../../src/world/traffic/stopLines.js";
 import { buildRoadStopLines, dividedSignalLinks } from "../../src/world/traffic/roadStopLines.js";
+import { buildRoadLaneMarkings } from "../../src/world/traffic/roadLaneMarkings.js";
 import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
@@ -4245,73 +4246,12 @@ const compiledSignals = (route.signals ?? [])
   .filter((item) => !withinAnyOverpass(item.s))
   .map(compileSignalHeads);
 
-function buildGraphLaneDividers() {
-  // Multi-lane divider polylines for opposite separated carriageways (e.g. Kujo-dori EB)
-  // and major cross streets not already covered by main trafficPaths.
-  const mainTpSections = compiledSections();
-  const sectionHasMainDivider = (s, dirSign) => {
-    const sec = mainTpSections.find((item) => s >= item.from && s < item.to) ?? mainTpSections.at(-1);
-    return dirSign > 0 ? (sec?.lanesF ?? 1) > 1 : (sec?.lanesB ?? 0) > 1;
-  };
-  const multiLaneGroups = new Map();
-  for (const edge of trafficGraph.edges ?? []) {
-    if ((edge.laneCount ?? 1) < 2 || edge.length < 12) continue;
-    const gk = `${edge.wayId}:${edge.segmentIndex}:${edge.direction}`;
-    if (!multiLaneGroups.has(gk)) multiLaneGroups.set(gk, []);
-    multiLaneGroups.get(gk).push(edge);
-  }
-  const graphLaneDividers = [];
-  for (const [gk, groupEdges] of multiLaneGroups) {
-    groupEdges.sort((a, b) => a.lane - b.lane);
-    if (groupEdges.length < 2) continue;
-    const refMid = groupEdges[0].points[Math.floor(groupEdges[0].points.length / 2)];
-    const refPrev = groupEdges[0].points[0], refLast = groupEdges[0].points.at(-1);
-    const rdx = refLast[0] - refPrev[0], rdz = refLast[2] - refPrev[2];
-    const rlen = Math.hypot(rdx, rdz) || 1;
-    // Check if this group overlaps the bus carriageway where main trafficPaths already draw its divider
-    let nearMain = false;
-    let bestD = Infinity, bestS = 0, bestDot = 0;
-    for (let i = 0; i < roadCenter.length; i += 2) {
-      const d = Math.hypot(roadCenter[i].x - refMid[0], roadCenter[i].z - refMid[2]);
-      if (d < bestD) {
-        bestD = d;
-        bestS = nodes[i].s;
-        bestDot = (rdx / rlen) * Math.sin(nodes[i].heading) + (rdz / rlen) * Math.cos(nodes[i].heading);
-      }
-    }
-    if (bestD < 7.5 && Math.abs(bestDot) > 0.75 && sectionHasMainDivider(bestS, bestDot > 0 ? 1 : -1)) {
-      nearMain = true;
-    }
-    if (nearMain) continue;
-    for (let l = 0; l < groupEdges.length - 1; l++) {
-      const ea = groupEdges[l], eb = groupEdges[l + 1];
-      if (eb.lane !== ea.lane + 1) continue;
-      const ca = graphCum(ea.points.map(([x, , z]) => [x, z]));
-      const cb = graphCum(eb.points.map(([x, , z]) => [x, z]));
-      const total = Math.min(ca.at(-1), cb.at(-1));
-      if (total < 10) continue;
-      const divPts = [];
-      for (let d = 0; ; d += 2) {
-        const dd = Math.min(d, total);
-        const pa = graphPointAt(ea.points.map(([x, , z]) => [x, z]), ca, dd);
-        const pb = graphPointAt(eb.points.map(([x, , z]) => [x, z]), cb, dd);
-        const mx = (pa[0] + pb[0]) / 2, mz = (pa[1] + pb[1]) / 2;
-        divPts.push([+mx.toFixed(3), +surfaceYAt(mx, mz).toFixed(3), +mz.toFixed(3)]);
-        if (dd >= total) break;
-      }
-      if (divPts.length >= 2) {
-        graphLaneDividers.push({ id: `div-${gk}-${l}`, from: ea.from, to: ea.to, points: divPts });
-      }
-    }
-  }
-  return graphLaneDividers;
-}
 const internalSignalLinks = dividedSignalLinks(junctionRoads);
 for (const edge of trafficGraph.edges) {
   if (internalSignalLinks.has(edge.id)) edge.insideSignalJunction = true;
 }
 roadOverlays.stopLines = buildRoadStopLines(junctionRoads, roadOverlays.crosswalks, LANE_WIDTH, internalSignalLinks);
-roadOverlays.graphLaneDividers = buildGraphLaneDividers();
+roadOverlays.graphLaneDividers = [];
 projectRouteStopLines(compiledSignals, new RoutePath(nodes.map(node => [node.x, node.z])),
   roadOverlays.stopLines, junctionRoads, nodes.map(node => node.y));
 // A PLATEAU seam may cut across a compiled NPC lane even when the adjacent
@@ -4432,5 +4372,9 @@ network.junctionMarkingVisits = routeMarkingVisits(roadOverlays.junctionMarkings
   new RoutePath(network.surfacePath, 2, network.surfaceS));
 bindApproachControls(junctionRoads, trafficGraph);
 bindPaintedStopSigns(trafficGraph, roadOverlays.stopLines);
+roadOverlays.laneMarkings = buildRoadLaneMarkings(trafficGraph, roadOverlays, {
+  surfaceExtent: corridorSurfaceExtent,
+  laneWidth: LANE_WIDTH,
+});
 writeJson(outputFile, network, { compact: true });
 console.log(JSON.stringify({ status: "driving-network-ok", output: outputFile, nodes: nodes.length, stops: stops.length, surfaces: network.selectedSurfaceIds.length, surfacePatches: surfacePatches.length }, null, 2));
