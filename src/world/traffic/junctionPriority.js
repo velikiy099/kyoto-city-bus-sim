@@ -160,8 +160,10 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         !signals.sameSignal?.(edge.from, a.m.node) ||
         runtime.paths.get(edge.id).length >= agent.length + 2 * yieldSetback) return null;
     const { x, y, z } = other.outer.position;
+    // The swept moving vehicle already carries a corner clearance. Enlarging
+    // the stationary body as well can close a physically clear median.
     const stopped = { x, z, y: y + other.height / 2, heading: other.outer.rotation.y, speed: 0,
-      halfLength: other.length / 2 + 0.12, halfWidth: other.width / 2 + 0.12, height: other.height };
+      halfLength: other.length / 2, halfWidth: other.width / 2, height: other.height };
     const obstacle = playerBusObstacle(agent, stopped, a.speed, path);
     return obstacle ? Math.max(0, obstacle.gap - 0.8) : Infinity;
   }

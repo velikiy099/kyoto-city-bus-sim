@@ -203,4 +203,31 @@ for (let t = 0; t < 60 && cleared.length < 3; t += dt) {
 }
 assert.deepEqual(cleared.map(car => car.id), [fleet[1].id, fleet[2].id, fleet[0].id],
   "Both through cars must clear the divided junction before the right turn");
+
+// At Senbon-Akaike a straight truck on the median can pass a right-turning
+// car waiting for the next through car. These are the actual stopped poses.
+const akaike = createJunctionPriority(rt, path, allGreen, world.elevationAt);
+const rightAtAkaike = ["way-968070101-0-r-lane-0", "way-968070100-5-r-lane-0"];
+const straightAtAkaike = ["way-27829718-3-f-lane-0", "way-27829718-4-f-lane-0", "way-968070101-0-f-lane-0"];
+const turningCar = place(103, rightAtAkaike, rt.paths.get(rightAtAkaike[0]).length + 5.2001, 0, divided);
+const leadTruck = place(107, straightAtAkaike.slice(1), 2.1233, 0, divided);
+const nextCar = place(93, straightAtAkaike, rt.paths.get(straightAtAkaike[0]).length + 3.4898, 0, divided);
+turningCar.outer.position.set(60.9603, -19.5844, 3142.0247);
+turningCar.outer.rotation.y = turningCar.displayHeading = 0.920924;
+leadTruck.outer.position.set(72.9488, -19.5698, 3145.2440);
+leadTruck.outer.rotation.y = leadTruck.displayHeading = -1.55904;
+const away = { x: -1000, z: -1000, s: 0, speed: 0, heading: 0 };
+for (const blocked of [false, true]) {
+  if (blocked) turningCar.outer.position.z += 0.25;
+  const fixed = box(turningCar);
+  let touches = false;
+  for (let d = 0; d <= 17; d += 0.025) {
+    const q = leadTruck.cursor.poseAt(d);
+    touches ||= orientedBoxesOverlap({ ...box(leadTruck), x: q.x, z: q.z, heading: q.heading }, fixed);
+  }
+  assert.equal(touches, blocked, "Verify the truck's full body independently along the crossing");
+  akaike.update([leadTruck, nextCar, turningCar], away, 0);
+  assert.equal(akaike.npc(leadTruck)?.stopDistance, blocked ? 0 : undefined);
+  assert.equal(akaike.npc(turningCar).stopDistance, 0, "The right turn must still give way to through traffic");
+}
 console.log("Divided-junction turn clearance, crossing priority and four 30-vehicle fleets passed.");
