@@ -29,7 +29,7 @@ try {
   const alternate = read(output);
   const baseline = original.overlays.roads, actual = alternate.overlays.roads;
   assert.ok(baseline.stopLines.length && baseline.junctionMarkings.some(j => j.markings.length));
-  for (const [field, key] of [["stopLines", "id"], ["junctionMarkings", "node"]]) {
+  for (const [field, key] of [["stopLines", "id"], ["junctionMarkings", "node"], ["channelizingIslands", "id"], ["junctionGuideLines", "id"]]) {
     const expected = new Map(baseline[field].map(item => [item[key], item]));
     assert.equal(actual[field].length, expected.size, field);
     for (const item of actual[field]) {

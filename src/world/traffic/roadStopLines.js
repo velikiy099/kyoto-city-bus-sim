@@ -82,7 +82,7 @@ function stopFrame(lanes, setback, laneWidth) {
     halfWidth: (high - low) / 2 };
 }
 
-function pedestrianSetback(frame, node, crossings) {
+function pedestrianSetback(frame, node, crossings, maxApproachLength = Infinity) {
   let setback = 0;
   for (const { stripes } of crossings) {
     if (!stripes?.length) continue;
@@ -101,7 +101,10 @@ function pedestrianSetback(frame, node, crossings) {
       }
     }
     const junction = (node.point[0] - frame.x) * frame.tx + (node.point[1] - frame.z) * frame.tz;
-    if ((low + high) / 2 < junction && high >= -24 && low < 2) setback = Math.max(setback, 2 - low);
+    const candidate = 2 - low;
+    if ((low + high) / 2 < junction && high >= -34 && low < 2 && candidate <= maxApproachLength - 0.5) {
+      setback = Math.max(setback, candidate);
+    }
   }
   return setback;
 }
@@ -149,22 +152,29 @@ export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal =
       if (!end) continue;
       const nodeDistance = (node.point[0] - end.x) * end.tx + (node.point[1] - end.z) * end.tz;
       const signSetback = node.signal ? 0 : edge.length - edge.junctionStopDistance;
-      let setback = Math.max(1.2, signSetback, 9 - nodeDistance);
-      const initial = stopFrame(lanes, 0, laneWidth);
-      setback = Math.max(setback, pedestrianSetback(initial, node, crossings));
+      let crossSetback = 0;
       const conflicts = [];
       for (const id of [...node.incoming, ...node.outgoing]) {
         const other = edges.get(id);
         if (!other || other.wayId === edge.wayId || (other.name && other.name === edge.name) || other.points.length < 2) continue;
         const from = other.to === node.id ? other.points.at(-2) : other.points[0];
         const to = other.to === node.id ? other.points.at(-1) : other.points[1];
-        const dx = to[0] - from[0], dz = to[2] - from[2];
-        if (Math.abs(dx * end.tx + dz * end.tz) > 0.985 * Math.hypot(dx, dz)) continue;
+        const dx = to[0] - from[0], dz = to[2] - from[2], len = Math.hypot(dx, dz) || 1;
+        const p = other.to === node.id ? other.points.at(-1) : other.points[0];
+        if (node.signal && Math.abs(p[1] - end.y) <= 2 && Math.abs(dx * end.tx + dz * end.tz) < 0.7 * len) {
+          const back = -((p[0] - end.x) * end.tx + (p[2] - end.z) * end.tz);
+          if (back > -2 && back < 20) crossSetback = Math.max(crossSetback, back + laneWidth / 2 + 1.5);
+        }
+        if (Math.abs(dx * end.tx + dz * end.tz) > 0.985 * len) continue;
         // On a skewed junction, this lane's last segment can already pass
         // through the crossing street before the graph connector starts.
         if (laneDistance(end, other) < 6) conflicts.push(other);
       }
-      const limit = Math.min(Math.max(30, setback), ...lanes.map(l => l.length - 0.2));
+      const minEdgeLength = Math.min(...lanes.map(l => l.length));
+      let setback = Math.max(1.2, signSetback, 9 - nodeDistance, crossSetback);
+      const initial = stopFrame(lanes, 0, laneWidth);
+      setback = Math.max(setback, pedestrianSetback(initial, node, crossings, minEdgeLength));
+      const limit = Math.min(Math.max(40, setback), ...lanes.map(l => l.length - 0.2));
       setback = Math.min(setback, limit);
       const ordinarySetback = setback;
       while (setback < limit && conflicts.some(other => laneDistance(approachPose(edge.points, setback), other) < 3.55)) {

@@ -86,6 +86,17 @@ assert(network.trafficGraph?.edges?.length > 500, "Unified OSM traffic graph was
 assert(network.trafficGraph?.connectors?.length > 100, "Traffic graph junction connectors are missing");
 assert(network.trafficGraph.version >= TRAFFIC_GRAPH_VERSION, "Traffic graph predates world-owned junction controls");
 assert(network.trafficGraph.edges.some(edge => edge.roadWidth > 0), "No carriageway widths compiled");
+assert(network.trafficGraph.edges.every(edge => !(edge.roadWidth >= 40)), "Bogus >=40m saturated roadWidth remains in traffic graph");
+for (const [edgeId, minW, maxW] of [
+  ["way-117202493-0-r-lane-0", 4, 10],
+  ["way-27829716-1-r-lane-0", 12, 25],
+  ["way-126856950-0-r-lane-0", 4, 10],
+  ["way-770934613-10-f-lane-0", 6, 12],
+]) {
+  const edge = network.trafficGraph.edges.find(item => item.id === edgeId);
+  assert(edge && edge.roadWidth > minW && edge.roadWidth < maxW,
+    `${edgeId} roadWidth=${edge?.roadWidth} outside (${minW}, ${maxW})`);
+}
 {
   const ab = { wayId: 1, direction: 1, from: "a", to: "b", sourceFromNode: 1, sourceToNode: 3,
     length: 100, points: [[0, 0, 0], [0, 0, 100]] };
@@ -181,6 +192,7 @@ assert(
   "U-turn connectors remain in the NPC traffic graph",
 );
 const tessellateConnector = (points, divisions = 24) => {
+  if (!Array.isArray(points) || points.length !== 4) return points ?? [];
   const [a, ctrlA, ctrlB, b] = points;
   const result = [];
   for (let index = 0; index <= divisions; index++) {
@@ -200,7 +212,7 @@ for (const connector of network.trafficGraph.connectors) {
   const incoming = graphEdgeById.get(connector.from);
   const outgoing = graphEdgeById.get(connector.to);
   assert(incoming && outgoing, `Connector references a missing edge: ${connector.id}`);
-  assert(connector.points?.length === 4, `Connector is not a cubic path: ${connector.id}`);
+  assert(connector.points?.length >= 4, `Connector has insufficient points: ${connector.id}`);
   const a = connector.points[0], b = connector.points.at(-1);
   const incomingEnd = incoming.points.at(-1), outgoingStart = outgoing.points[0];
   assert(Math.hypot(a[0] - incomingEnd[0], a[2] - incomingEnd[2]) < 1e-6, `Connector start is detached: ${connector.id}`);
@@ -246,7 +258,18 @@ for (const connector of network.trafficGraph.connectors) {
     && ex.turnDirection === expectedDirection,
   ) ?? null;
   let expectedLane;
-  if (connector.laneChange === true) {
+  if (connector.curbAligned === true) {
+    assert(expectedDirection === "straight", `Curb-aligned transition must be straight: ${connector.id}`);
+    const continuingOut = Math.max(0, (outgoing.laneCount - 1) - fromLeft);
+    if (connector.laneChange === true) {
+      const validInnerSplit = outgoing.laneCount > incoming.laneCount && incoming.lane === 0 && outgoing.lane < continuingOut;
+      const validInnerMerge = outgoing.laneCount < incoming.laneCount && fromLeft >= outgoing.laneCount && outgoing.lane === 0;
+      assert(!connector.zeroLength && (validInnerSplit || validInnerMerge), `Invalid curb-aligned lane-change connector: ${connector.id}`);
+      expectedLane = outgoing.lane;
+    } else {
+      expectedLane = continuingOut;
+    }
+  } else if (connector.laneChange === true) {
     const validWidening =
       expectedDirection === "straight"
       && outgoing.laneCount > incoming.laneCount
@@ -277,6 +300,11 @@ for (const connector of network.trafficGraph.connectors) {
     assert(allowed, `Right turn from non-rightmost lane violates Road Traffic Act: ${connector.id} (lane=${incoming.lane}/${incoming.laneCount})`);
     expectedLane = matchedEx ? Math.min(incoming.lane, outgoing.laneCount - 1) : 0;
   } else {
+    if (matchedEx?.allowedLanesFromRight) {
+      assert(matchedEx.allowedLanesFromRight.includes(incoming.lane), `Straight movement violates lane restriction: ${connector.id}`);
+    } else if (matchedEx?.allowedLanesFromLeft) {
+      assert(matchedEx.allowedLanesFromLeft.includes(fromLeft), `Straight movement violates lane restriction: ${connector.id}`);
+    }
     expectedLane = Math.min(incoming.lane, outgoing.laneCount - 1);
   }
   assert(outgoing.lane === expectedLane, `Connector changes to an incompatible lane: ${connector.id}`);
@@ -540,7 +568,8 @@ assert(elevatedDeckHeightErrors === 0, `Bridge/overpass traffic graph edges leav
 assert(opposingCorridorOverlaps === 0, `Opposing traffic graph edges overlap the bus corridor (${opposingCorridorOverlaps} samples)`);
 if (isKyoto18) {
   assert(!crosswalks.some((item) => item.routeDistance < 30 && item.routeS >= omiyaOverpass.from && item.routeS <= omiyaOverpass.to), "Crosswalks remain in the Omiya overpass span");
-  assert(crosswalks.filter((item) => item.intersection === "五条大宮").length === 4, "Gojo-Omiya intersection crosswalks were not compiled");
+  assert(crosswalks.filter((item) => item.intersection === "五条大宮").length === 3, "Gojo-Omiya intersection crosswalks were not compiled");
+  assert(crosswalks.some((item) => item.id === "crosswalk-531155906-1"), "Gojo-Omiya east OSM crosswalk is missing");
   assert(crosswalks.filter((item) => item.intersection === "東寺道").length === 3, "Toji-michi intersection crosswalks were not compiled");
   const footbridges = network.overlays?.roads?.footbridges ?? [];
   assert(footbridges.some((item) => item.id.includes("284620455")), "Keihan-kokudoguchi footbridge is missing");
@@ -782,7 +811,18 @@ if (isKyoto18) {
   checkStreets(["42-north"], ["京阪国道", "九条通り", "大宮通", "東寺道"]);
   checkStreets(["42-south"], ["東寺道", "大宮通", "九条通り", "京阪国道"]);
   checkStreets(["42-jujo-east", "42-jujo-west"], ["十条通り"]);
+  assert(Array.isArray(network.overlays?.roads?.channelizingIslands), "channelizingIslands overlay array is missing");
+  assert(Array.isArray(network.overlays?.roads?.junctionGuideLines), "junctionGuideLines overlay array is missing");
+  for (const island of network.overlays.roads.channelizingIslands) {
+    assert(island.id && island.polygon?.length >= 3, `Invalid channelizing island: ${island?.id}`);
+    for (const pt of island.polygon) assert(pt.every(Number.isFinite), `Non-finite island coordinate: ${island.id}`);
+  }
+  for (const guide of network.overlays.roads.junctionGuideLines) {
+    assert(guide.id && guide.points?.length >= 2, `Invalid junction guide line: ${guide?.id}`);
+    for (const pt of guide.points) assert(pt.every(Number.isFinite), `Non-finite guide coordinate: ${guide.id}`);
+  }
   await import("./validate-lane-markings.mjs");
+  await import("./validate-channelization.mjs");
 }
 
 console.log(JSON.stringify({

@@ -48,6 +48,53 @@ export function junctionMarkingGaps(network, elevationAt) {
   return gaps;
 }
 
+// Suppress the route's painted yellow centerline where the World provides a
+// physical center-zebra channelization island between opposing lanes.
+export function centerMarkingGaps(network, elevationAt) {
+  const islands = (network.overlays?.roads?.channelizingIslands ?? [])
+    .filter((island) => island?.kind === "center-zebra" && island.polygon?.length >= 3);
+  const surface = network.surfacePath ?? network.path ?? [];
+  const sValues = network.surfaceS ?? (network.nodes ?? []).map((n) => n.s);
+  if (!islands.length || surface.length < 2 || sValues.length !== surface.length) return [];
+
+  const nearestS = (x, z) => {
+    let bestD2 = Infinity;
+    let bestS = 0;
+    for (let i = 0; i < surface.length - 1; i++) {
+      const a = surface[i];
+      const b = surface[i + 1];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const len2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / len2));
+      const cx = a[0] + dx * t;
+      const cz = a[1] + dz * t;
+      const d2 = (x - cx) ** 2 + (z - cz) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestS = sValues[i] + (sValues[i + 1] - sValues[i]) * t;
+      }
+    }
+    return { s: bestS, dist: Math.sqrt(bestD2) };
+  };
+
+  const gaps = [];
+  for (const island of islands) {
+    let minS = Infinity;
+    let maxS = -Infinity;
+    for (const pt of island.polygon) {
+      const hit = nearestS(pt[0], pt[2]);
+      if (hit.dist > 10 || Math.abs(elevationAt(hit.s) - pt[1]) >= 2) continue;
+      if (hit.s < minS) minS = hit.s;
+      if (hit.s > maxS) maxS = hit.s;
+    }
+    if (maxS > minS) {
+      gaps.push({ from: minS - 0.5, to: maxS + 0.5 });
+    }
+  }
+  return gaps;
+}
+
 // Position the stripe outside the outermost running lane. Taper the shoulder
 // width, so a narrow road on the far side of a junction cannot pull the
 // edge line across several lanes of the approach.
@@ -97,7 +144,8 @@ export function routeBoundaryMarkings(network, sections = network.sections ?? []
     const to = Math.min(network.nodes.at(-1).s, Number(section.to) || network.nodes.at(-1).s);
     if (to - from < 1) continue;
     for (const [direction, count] of [[1, section.lanesF], [-1, section.lanesB]]) {
-      const side = Array.from({ length: count }, (_, lane) => lanes.get(`${direction}:${lane}`)).filter(Boolean);
+      if ((count ?? 0) <= 1) continue;
+      const side = paths.filter((lane) => lane.direction === direction);
       for (let i = 0; i < side.length - 1; i++) {
         for (let j = i + 1; j < side.length; j++) {
           const first = side[i], second = side[j];

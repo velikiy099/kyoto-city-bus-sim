@@ -214,7 +214,8 @@ const height = viewBounds.maxZ - viewBounds.minZ;
 const selectedIds = new Set(network.selectedSurfaceIds ?? []);
 const layers = {
   terrain: [], water: [], osmRoads: [], vegetation: [], roads: [], sidewalks: [],
-  footbridges: [], crosswalks: [], buildings: [], custom: [],
+  footbridges: [], crosswalks: [], channelizingIslands: [], junctionGuideLines: [],
+  buildings: [], custom: [],
   structures: [], patches: [], graph: [], bounds: [], lanes: [], grades: [], labels: [],
 };
 const number = (value) => Number(value).toFixed(2);
@@ -391,6 +392,28 @@ for (const crossing of network.overlays?.roads?.crosswalks ?? []) {
     const points = stripe.map(([x, , z]) => [x, z]);
     if (overlaps(boundsOfXZ(points), viewBounds)) layers.crosswalks.push(polygonSvg(points, 'fill="#fffdf1" stroke="#b9b8af" stroke-width="0.08"'));
   }
+}
+
+for (const island of network.overlays?.roads?.channelizingIslands ?? []) {
+  for (const quad of island.outlineQuads ?? []) {
+    if (quad.length < 3) continue;
+    const points = quad.map(([x, , z]) => [x, z]);
+    if (overlaps(boundsOfXZ(points), viewBounds)) layers.channelizingIslands.push(polygonSvg(points, 'fill="#fffdf1" stroke="none"'));
+  }
+  for (const stripe of island.stripes ?? []) {
+    if (stripe.length < 3) continue;
+    const points = stripe.map(([x, , z]) => [x, z]);
+    if (overlaps(boundsOfXZ(points), viewBounds)) layers.channelizingIslands.push(polygonSvg(points, 'fill="#fffdf1" stroke="#b9b8af" stroke-width="0.06"'));
+  }
+}
+
+for (const guide of network.overlays?.roads?.junctionGuideLines ?? []) {
+  const points = (guide.points ?? []).map(([x, , z]) => [x, z]);
+  if (points.length < 2 || !overlaps(boundsOfXZ(points), viewBounds)) continue;
+  layers.junctionGuideLines.push(polylineSvg(
+    points,
+    `stroke="#fffdf1" stroke-width="${guide.width ?? 0.15}" stroke-dasharray="${guide.dashOn ?? 1.5} ${guide.dashOff ?? 1.5}"`,
+  ));
 }
 
 for (const building of buildings.features ?? []) {
@@ -582,6 +605,8 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${number(viewBound
 <g id="structures">${layers.structures.join("\n")}</g>
 <g id="surface-patches">${layers.patches.join("\n")}</g>
 <g id="crosswalks">${layers.crosswalks.join("\n")}</g>
+<g id="channelizing-islands">${layers.channelizingIslands.join("\n")}</g>
+<g id="junction-guide-lines">${layers.junctionGuideLines.join("\n")}</g>
 <g id="npc-graph">${layers.graph.join("\n")}</g>
 <g id="drive-bounds">${layers.bounds.join("\n")}</g>
 <g id="lane-paths">${layers.lanes.join("\n")}</g>

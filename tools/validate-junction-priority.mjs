@@ -315,4 +315,42 @@ simulate(signTest, [signTest.car(north, outS, 6, 25)], 30, ([c]) => {
 });
 assert.equal(minimum, 0, "An NPC must come to a complete stop at the sign");
 assert.ok(finished, "An NPC must continue through an empty junction after stopping");
+
+// Non-transitive 3-way standstill: wide North right-turner yields to narrow
+// South straight, South yields to medium East, East yields to wide North.
+// Fallback breaks the cycle by releasing a non-right-turning cycle member.
+const nonTransRt = createGraphRuntime({
+  nodes: [{ ...node }],
+  edges: [{ ...north, roadWidth: 16 }, { ...east, roadWidth: 10 }, { ...south, roadWidth: 6 }, west, outS, outW, outN, outE],
+  connectors: [...links, connector(north, outW, "right")],
+});
+const nonTransRules = createJunctionPriority(nonTransRt, path, { shouldNpcStop: () => false });
+const ntCar = (edge, to) => {
+  const item = nonTransRt.paths.get(edge.id);
+  const cursor = new RouteCursor(nonTransRt, item, item.length - 4, [edge.id, to.id], 0, true);
+  cursor.ensureHorizon(50);
+  return { active: true, cursor, length: 4.5, width: 1.82, height: 1.8, v: 0 };
+};
+const ntFleet = [ntCar(north, outW), ntCar(south, outN), ntCar(east, outW)];
+nonTransRules.update(ntFleet, { x: 200, z: 200, heading: 0, speed: 0, s: 0 }, 0);
+assert.equal(Number.isFinite(nonTransRules.npc(ntFleet[2])?.stopDistance), false,
+  "Fallback must release the widest straight member of a non-transitive cycle");
+assert.equal(Number.isFinite(nonTransRules.npc(ntFleet[0])?.stopDistance), true,
+  "Do not force a right-turner across oncoming through traffic");
+const ntTraffic = createTrafficAgents(new Scene(), path, nonTransRt, {}, { shouldNpcStop: () => false },
+  { spawnPoints: [], seedInitial() {}, update() {} });
+const ntActors = ntFleet.map((origin, i) => {
+  const car = ntTraffic.agents[i], pose = origin.cursor.pose();
+  Object.assign(car, { active: true, cursor: origin.cursor, v: 0, displayHeading: pose.heading });
+  car.outer.position.set(pose.x, pose.y + 0.04, pose.z);
+  car.outer.rotation.y = pose.heading;
+  return car;
+});
+const ntCleared = new Set();
+for (let step = 0; step < 30 * 60; step++) {
+  ntTraffic.update(1 / 60, 0, [32, 32, 1.495], 0, 0, 32);
+  ntActors.forEach((c, i) => { if (c.cursor.current.edge?.from === "junction" && c.cursor.distance > 3) ntCleared.add(i); });
+}
+assert.equal(ntCleared.size, 3, "All three vehicles in a non-transitive cycle must clear the junction");
+
 console.log("Intersection signs, road widths, left-side precedence, signals and right turns passed.");

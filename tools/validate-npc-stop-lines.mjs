@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { Scene } from "three";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
 import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js";
 import { idmAcceleration, SIGNAL_STOP_GAP } from "../src/world/traffic/dynamics.js";
 import { bindPaintedStopSigns, bindTrafficStopLines, npcRedStopGap, projectRouteStopLines } from "../src/world/traffic/stopLines.js";
 import { buildRoadStopLines } from "../src/world/traffic/roadStopLines.js";
+import { buildSignals } from "../src/world/traffic/signals.js";
 import { RoutePath } from "../src/route/path.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
 
@@ -154,14 +156,88 @@ for (const item of runtime.paths.values()) {
 const service = runtime.paths.get("way-162566115-0-f-lane-0");
 assert.equal(service.signalStops[0].distance, service.length - 9);
 
-const approach = runtime.paths.get("way-117159107-0-f-lane-0");
-const choices = runtime.connectorsByEdge.get(approach.id).map(c => runtime.paths.get(c.id));
-const straight = choices.find(c => c.signalStops[0].distance > 0);
-const turning = choices.find(c => c.signalStops[0].distance < 0);
-assert.ok(straight && turning, "respect the real bar on the connector and the unmarked turning movement");
-const crossing = { entries: [{ item: approach }, { item: straight }], distance: approach.length - 10 };
-const gap = npcRedStopGap(crossing, 4, red, 0);
-assert.ok(Math.abs(gap - (8 + straight.signalStops[0].distance)) < 0.001);
-assert.ok(Math.abs(npcRedStopGap({ entries: [{ item: straight }], distance: 0 }, 4, red, 0) - (gap - 10)) < 1e-9);
+// Wide intersections must place approach stop bars on the approach edge upstream of
+// their crosswalks rather than spilling onto connectors inside the junction.
+for (const [edgeId, cwId] of [
+  ["way-117159107-0-f-lane-0", "crosswalk-907636921-1"],
+  ["way-64515548-8-f-lane-0", "crosswalk-466074121-1"],
+  ["way-531152683-4-f-lane-0", "crosswalk-五条大宮-2"],
+]) {
+  const approach = runtime.paths.get(edgeId);
+  const [stop] = approach.signalStops ?? [];
+  assert.ok(stop && stop.distance > 0 && stop.distance < approach.length, `${edgeId} stop must lie on approach edge`);
+  const barSample = runtime.sample(approach, stop.distance);
+  const cw = network.overlays.roads.crosswalks.find(c => c.id === cwId);
+  assert.ok(cw, `missing crosswalk ${cwId}`);
+  const aheadMin = Math.min(...cw.stripes.flat().map(([x, , z]) =>
+    (x - barSample.x) * Math.sin(stop.heading) + (z - barSample.z) * Math.cos(stop.heading)));
+  assert.ok(aheadMin > 1, `${edgeId} stop bar must precede ${cwId}`);
+}
+// Gojō-Ōmiya crosswalks must frame the outside of the intersection rather than
+// overlapping the Ōmiya-dōri median road surface.
+const gojoMedian = runtime.paths.get("way-531155903-0-f-lane-0");
+const [medXs, medZs] = [gojoMedian.points.map(p => p[0]), gojoMedian.points.map(p => p[2])];
+const [mx0, mx1, mz0, mz1] = [Math.min(...medXs) - 1.5, Math.max(...medXs) + 1.5, Math.min(...medZs), Math.max(...medZs)];
+for (const cw of network.overlays.roads.crosswalks) {
+  assert.equal(cw.stripes.flat().some(([x, , z]) => x >= mx0 && x <= mx1 && z >= mz0 && z <= mz1), false,
+    `${cw.id} overlaps Gojō-Ōmiya median`);
+}
+
+// Connector-bound stop bars: npcRedStopGap measures cleanly across the seam,
+// and junctionPriority treats a car stopped behind the bar as not yet inside.
+const connFixture = createGraphRuntime({
+  nodes: [
+    { id: "nS", point: [0, 60], incoming: [], outgoing: ["eS"] },
+    { id: "nN", point: [0, -60], incoming: ["eN"], outgoing: [] },
+    { id: "nW", point: [-60, 0], incoming: [], outgoing: ["eW"] },
+    { id: "nE", point: [60, 0], incoming: ["eE"], outgoing: [] },
+    { id: "nC", point: [0, 0], signal: true, incoming: ["eS", "eW"], outgoing: ["eN", "eE"] },
+  ],
+  edges: [
+    { id: "eS", wayId: "ns", direction: 1, lane: 0, laneCount: 1, from: "nS", to: "nC", points: [[0, 0, 60], [0, 0, 14]] },
+    { id: "eN", wayId: "ns", direction: 1, lane: 0, laneCount: 1, from: "nC", to: "nN", points: [[0, 0, -14], [0, 0, -60]] },
+    { id: "eW", wayId: "ew", direction: 1, lane: 0, laneCount: 1, from: "nW", to: "nC", points: [[-60, 0, 0], [-14, 0, 0]] },
+    { id: "eE", wayId: "ew", direction: 1, lane: 0, laneCount: 1, from: "nC", to: "nE", points: [[14, 0, 0], [60, 0, 0]] },
+  ],
+  connectors: [
+    { id: "cNS", node: "nC", from: "eS", to: "eN", turn: false, turnDirection: "straight", points: [[0, 0, 14], [0, 0, -14]] },
+    { id: "cWE", node: "nC", from: "eW", to: "eE", turn: false, turnDirection: "straight", points: [[-14, 0, 0], [14, 0, 0]] },
+  ],
+});
+const eSItem = connFixture.paths.get("eS"), cNSItem = connFixture.paths.get("cNS");
+cNSItem.signalStops = [{ distance: 4, node: "nC", heading: Math.PI }];
+const connGap = npcRedStopGap({ entries: [{ item: eSItem }, { item: cNSItem }], distance: eSItem.length - 10 }, 4, red, 0);
+assert.ok(Math.abs(connGap - 12) < 0.001);
+assert.ok(Math.abs(npcRedStopGap({ entries: [{ item: cNSItem }], distance: 0 }, 4, red, 0) - 2) < 1e-9);
+
+const ewPath = new RoutePath([[-60, 0], [60, 0]]);
+const connSignals = { shouldNpcStop: (nodeId, heading) => nodeId === "nC" && Math.abs(Math.cos(heading)) > 0.5 };
+const connPriority = createJunctionPriority(connFixture, ewPath, connSignals);
+const makeConnCar = dist => ({
+  active: true, v: 0, length: 4.5, width: 1.8, height: 1.8,
+  cursor: new RouteCursor(connFixture, cNSItem, dist, ["cNS", "eN"], 0, true),
+});
+connPriority.update([makeConnCar(1.0)], { x: -30, z: 0, s: 30, speed: 5, heading: Math.PI / 2 }, 0);
+assert.equal(connPriority.busTarget(30), null, "NPC stopped before connector red stop bar must not block green cross traffic");
+connPriority.update([makeConnCar(6.0)], { x: -30, z: 0, s: 30, speed: 5, heading: Math.PI / 2 }, 0);
+assert.ok(connPriority.busTarget(30) != null, "NPC past connector stop bar inside junction must still be cleared");
+
+// At Fushimi-Muko / Hishizuma-jinja-mae-higashi (osm:605450262), both opposing
+// cross-street approaches must share the cross signal phase and oppose the main road.
+const hishiSignals = buildSignals(new Scene(), path, { world: network, signals: network.signals });
+hishiSignals.attachNodes(runtime);
+const hishiSig = hishiSignals.signals.find(s => s.signalNodes?.includes("osm:605450262"));
+assert.ok(hishiSig, "osm:605450262 signal must be mapped");
+let hishiPhaseDiffs = 0;
+for (let t = 0; t < 42; t += 2) {
+  hishiSig.phase = 0;
+  hishiSignals.update(t === 0 ? 0.001 : t);
+  const c1 = hishiSignals.shouldNpcStop("osm:605450262", runtime.edgeEndHeading.get("way-770934613-10-f-lane-0"), t);
+  const c2 = hishiSignals.shouldNpcStop("osm:605450262", runtime.edgeEndHeading.get("way-770934613-11-r-lane-0"), t);
+  const m1 = hishiSignals.shouldNpcStop("osm:605450262", runtime.edgeEndHeading.get("way-118264772-10-f-lane-0"), t);
+  assert.equal(c1, c2, `Opposing cross approaches at osm:605450262 disagreed at t=${t}`);
+  if (c1 !== m1) hishiPhaseDiffs++;
+}
+assert.ok(hishiPhaseDiffs > 10, "Cross approaches at osm:605450262 must run on the cross phase");
 
 console.log("NPC stop-line alignment, divided intersections and unmarked approaches passed.");

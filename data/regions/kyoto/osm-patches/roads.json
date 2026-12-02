@@ -100,6 +100,21 @@
     "531155907": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
     "296206310": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 }
   },
+  "LANE_PROFILES": [
+    {
+      "id": "senbon-nijo-to-sanjo",
+      "wayId": 273254459,
+      "note": "千本通(二条駅東口〜千本三条): 5車線幅の中で北行3→2・南行2→3の中央ゼブラ変移",
+      "laneWidth": 3.15,
+      "baseLanes": { "forward": 2, "backward": 3 },
+      "transitions": [
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 54.75, "toOffsetM": 144.69, "easing": "linear" },
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 115, "toOffsetM": 191.13, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    }
+  ],
   "WAY_MAXSPEED_OVERRIDES": {
     "27427872": 50,
     "27427868": 50,
@@ -125,22 +140,17 @@
   "EXTRA_CROSSWALKS": [
     {
       "id": "crosswalk-五条大宮-0", "label": "五条大宮",
-      "a": [628.243, -2431.116], "b": [635.383, -2431.128],
+      "a": [622.5, -2433.9], "b": [635.5, -2434.0],
       "width": 4, "replacesSidewalkInference": true
     },
     {
       "id": "crosswalk-五条大宮-1", "label": "五条大宮",
-      "a": [627.038, -2389.822], "b": [634.178, -2389.833],
+      "a": [621.5, -2385.5], "b": [635.5, -2385.5],
       "width": 4, "replacesSidewalkInference": true
     },
     {
       "id": "crosswalk-五条大宮-2", "label": "五条大宮",
-      "a": [626.76, -2429.382], "b": [625.665, -2391.858],
-      "width": 4, "replacesSidewalkInference": true
-    },
-    {
-      "id": "crosswalk-五条大宮-3", "label": "五条大宮",
-      "a": [636.756, -2429.091], "b": [635.661, -2391.567],
+      "a": [604.6, -2431.4], "b": [605.4, -2387.1],
       "width": 4, "replacesSidewalkInference": true
     },
     {

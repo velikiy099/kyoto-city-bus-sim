@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Scene } from "three";
 import { createRouteRuntime } from "../src/route/routeData.js";
-import { junctionMarkingGaps, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
+import { centerMarkingGaps, junctionMarkingGaps, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
 import { PlateauWorldRenderer } from "../src/world/declarative/PlateauWorldRenderer.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
 
@@ -23,7 +23,7 @@ for (const [kind, s, nearbyJunction] of [
   assert.ok(network.overlays.roads.junctionMarkings.some(j => j.node === nearbyJunction));
   assert.ok(network.junctionMarkingVisits.every(j => j.node !== nearbyJunction));
   assert.ok(routeBoundaryMarkings(network).some(m => m.kind === kind && s >= m.from && s <= m.to &&
-    [...routeBoundaryRows(m, nodes, boundaryGaps)].some(row => row.paint && Math.abs(s - row.s) < 1)),
+    [...routeBoundaryRows(m, nodes, boundaryGaps)].some(row => row.marked && Math.abs(s - row.s) < 1)),
   `The service carriageway must retain its ${kind} marking beside ${nearbyJunction}`);
 }
 const scene = new Scene();
@@ -98,13 +98,23 @@ const areas = [
   { name: "城南宮道", range: [8340, 8585], minimum: [45, 35, 260] },
 ];
 
+const centerZebraGaps = centerMarkingGaps(network, s => {
+  const i = nodes.findIndex(node => node.s >= s);
+  return (nodes[i] ?? nodes.at(-1)).y;
+});
 for (const { name, range: [start, end], minimum, junction } of areas) {
   const light = network.signals.find(s => s.name === junction);
   const turn = light && network.turnIntersections.find(t => Math.abs(t.s - light.s) < 22);
   const junctionS = turn ? route.path.closestS([turn.x, turn.z], light.s, 50).s : light?.s;
   for (const [index, kind] of ["center", "lane", "edge"].entries()) {
     const segments = marks[kind].filter(row => row.from >= start && row.to <= end);
-    const length = segments.reduce((sum, { a, b }) => sum + Math.hypot(a[0] - b[0], a[1] - b[1]), 0);
+    let length = segments.reduce((sum, { a, b }) => sum + Math.hypot(a[0] - b[0], a[1] - b[1]), 0);
+    if (kind === "center") {
+      for (const gap of centerZebraGaps) {
+        const overlap = Math.min(end, gap.to) - Math.max(start, gap.from);
+        if (overlap > 0) length += overlap;
+      }
+    }
     assert.ok(length > minimum[index], `${name}: only ${length.toFixed(1)} m of visible ${kind} paint`);
     const maxAngle = Math.max(...segments.map(angleOnStraight));
     assert.ok(maxAngle < (kind === "edge" ? 22 : 10), `${name}: ${kind} deviates ${maxAngle.toFixed(1)}° on a straight road`);
@@ -193,15 +203,16 @@ for (const [i, node] of nodes.entries()) {
   }
   // Away from the crossing at Shijo the two active physical lanes are 0
   // and 2. A missing nominal lane 1 must not erase their common divider.
-  if (node.s < 1720 || node.s > 1754) continue;
+  const shijoShift = (network.signals.find(s => s.name === "四条大宮")?.s ?? 1706.951) - 1706.951;
+  if (node.s < 1720 + shijoShift || node.s > 1754 + shijoShift) continue;
   const dividers = crossSectionAt(node, marks.lane).paint;
   for (const direction of [1, -1]) {
     const side = active.filter(lane => lane.direction === direction);
-    if (node.s >= 1735 && node.s <= 1744 && side.length === 2) {
+    if (node.s >= 1735 + shijoShift && node.s <= 1744 + shijoShift && side.length === 2) {
       const midpoint = (lateral(side[0].points[i]) + lateral(side[1].points[i])) / 2;
       if (dividers.some(x => Math.abs(midpoint - x) < 0.20)) shijoDirections.add(direction);
     }
-    if (node.s < 1723 || node.s > 1750) {
+    if (node.s < 1723 + shijoShift || node.s > 1750 + shijoShift) {
       assert.equal(side.length, 1, "The Shijo approach and exit each return to one lane per direction");
       assert.equal(dividers.length, 0, "A lane divider should end where the adjacent lane ends");
     }

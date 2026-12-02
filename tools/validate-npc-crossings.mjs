@@ -303,9 +303,11 @@ const { autoDriveInput, limitTrafficApproach } = await import("../src/debug.js")
 delete globalThis.window;
 const world = createRouteRuntime({}, network);
 const curvePath = world.route.path;
+const koedaShift = (network.signals.find(s => s.name === "小枝橋南詰・千本通")?.s ?? 8512.051) - 8512.051;
+const hishiShift = (network.signals.find(s => s.name === "伏見向日線(菱妻神社前東)")?.s ?? 10406.419) - 10406.419;
 // In the Jonangumichi turn lane a stopped car alongside the rear is a real
 // obstruction: the rear corner swings into it after two metres of travel.
-const turnS = 8508.368, turnLat = 1.083;
+const turnS = 8508.368 + koedaShift, turnLat = 1.083;
 const [turnX, turnZ] = curvePath.getPoint(turnS), [tx, tz] = curvePath.getTangent(turnS);
 const turningDriver = new BusPhysics(turnX - tz * turnLat, turnZ + tx * turnLat, -4.435738);
 turningDriver.delta = -Math.PI / 4;
@@ -317,13 +319,13 @@ assert.ok(swingGap != null && swingGap <= 1, "Do not exclude a stopped adjacent 
 const closing = startNpc("way-621847405-1-f-lane-1", "way-621847403-0-f-lane-1", 48.917, 3);
 const [sx, sz] = turningDriver.forward;
 const swingBus = { x: turningDriver.x + sx * (axleToCenter - 1), z: turningDriver.z + sz * (axleToCenter - 1),
-  heading: turningDriver.heading, speed: 1, s: 8507.623, lat: 1.749, y: world.elevationAt(8507.623) + B.height / 2,
+  heading: turningDriver.heading, speed: 1, s: 8507.623 + koedaShift, lat: 1.749, y: world.elevationAt(8507.623 + koedaShift) + B.height / 2,
   height: B.height, halfWidth: B.width / 2, halfLength: B.length / 2 };
 const earlierGap = playerBusObstacle(closing, swingBus, closing.v, curvePath);
 assert.ok(earlierGap?.gap <= 6, "The car behind the turn must brake before entering the area swept by the rear");
 const curveTraffic = createTrafficAgents(new Scene(), curvePath, runtime, { npcVehicleDefs: vehicles, world }, signals, spawner);
 const opposingLane = runtime.paths.get("way-621847400-0-f-lane-0");
-for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "car"]]) {
+for (const [busStart, carStart, expectedFirst] of [[8570 + koedaShift, 0, "bus"], [8558 + koedaShift, 9, "car"]]) {
   curveTraffic.reset();
   const car = curveTraffic.agents[43];
   car.cursor = new RouteCursor(runtime, opposingLane, carStart);
@@ -335,7 +337,7 @@ for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "
   let s = busStart, first = null, carClear = false;
   const bus = new BusPhysics(...curvePath.getPoint(s), Math.atan2(...curvePath.getTangent(s)));
   bus.v = 4.2;
-  for (let i = 0; i < 45 / dt && !(s > 8599 && carClear); i++) {
+  for (let i = 0; i < 45 / dt && !(s > 8599 + koedaShift && carClear); i++) {
     const axes = autoDriveInput(bus, curvePath, s);
     const lead = curveTraffic.leadGapAhead(s, 0, 60, bus, () => 0, true);
     if (lead) limitTrafficApproach(bus, lead.gap, lead.speed, axes, dt);
@@ -346,12 +348,12 @@ for (const [busStart, carStart, expectedFirst] of [[8570, 0, "bus"], [8558, 9, "
     const hit = curveTraffic.update(dt, s, [bus.x + fx * center, bus.z + fz * center,
       world.elevationAt(s) + B.height / 2], bus.v, bus.heading, 0);
     assert.equal(hit, false, "Opposing traffic must pass the bend without contact");
-    if (s > 8585) first ??= "bus";
+    if (s > 8585 + koedaShift) first ??= "bus";
     if (car.cursor.current === opposingLane && car.cursor.distance > 25) first ??= "car";
     carClear ||= car.cursor.current === opposingLane && car.cursor.distance > 42;
   }
   assert.equal(first, expectedFirst, "The vehicle reaching the narrow bend first should clear it first");
-  assert.ok(s > 8599 && carClear, "Both vehicles should finish passing one another");
+  assert.ok(s > 8599 + koedaShift && carClear, "Both vehicles should finish passing one another");
 }
 // Outside Hishizuma-jinja-mae the same approach either stays opposite the
 // bus or crosses it on its sixth path segment, more than four seconds ahead.
@@ -366,7 +368,7 @@ function hishizumaGap(exit) {
   car.outer.rotation.y = pose.heading;
   car.active = true;
   car.v = 7.9;
-  const s = 10054.4;
+  const s = 10054.4 + hishiShift;
   const bus = new BusPhysics(...curvePath.getPoint(s), Math.atan2(...curvePath.getTangent(s)));
   bus.v = 9;
   return curveTraffic.leadGapAhead(s, 0, 80, bus, () => 0);
@@ -388,9 +390,45 @@ function approachLimits(sequence, distance, speed, s, busSpeed) {
   priority.update([car], { x, z, heading: Math.atan2(...path.getTangent(s)), s, speed: busSpeed, lat: 0 }, 0);
   return { speed: priority.busSpeed(), target: priority.busTarget(s) };
 }
-const earlyYield = approachLimits([approachBend.id, ...hishizumaApproach.slice(1)], 6.69, 3.25, 10030.3, 9.81);
+const earlyYield = approachLimits([approachBend.id, ...hishizumaApproach.slice(1)], 6.69, 3.25, 10030.3 + hishiShift, 9.81);
 assert.equal(earlyYield.target, null);
 assert.ok(earlyYield.speed > 2.5 && earlyYield.speed < 9, "Ease off while still 28 m from the eventual yield position");
-const imminentYield = approachLimits(hishizumaApproach.slice(1), 5.8, 4.79, 10049.5, 8.12);
-assert.ok(Math.abs(imminentYield.target - 10058.03) < 0.2, "Keep the mandatory stop for an imminent crossing");
+const imminentYield = approachLimits(hishizumaApproach.slice(1), 5.8, 4.79, 10049.5 + hishiShift, 8.12);
+assert.ok(Math.abs(imminentYield.target - (10058.03 + hishiShift)) < 0.2, "Keep the mandatory stop for an imminent crossing");
+
+// Four-way arrival past Kamitoba-Tonomori (osm:305554691) where the north stub
+// used to inflate to 47.8 m and deadlock against Fushimi-Muko-sen.
+traffic.reset();
+const [kamitobaX, kamitobaZ] = path.getPoint(9559);
+const kamitobaRoutes = [
+  { edges: ["way-117202493-1-r-lane-0", "way-117202493-0-r-lane-0", "way-27829716-1-f-lane-0", "way-27829715-0-r-lane-0"], dist: 325, exit: "way-27829715-0-r-lane-0" },
+  { edges: ["way-27829716-0-f-lane-0", "way-27829716-1-f-lane-0", "way-27829715-0-r-lane-0"], dist: 112, exit: "way-27829715-0-r-lane-0" },
+  { edges: ["way-27829694-0-r-lane-0", "way-27829716-1-f-lane-0", "way-27829715-0-r-lane-0"], dist: 285, exit: "way-27829715-0-r-lane-0" },
+  { edges: ["way-27829715-0-f-lane-0", "way-27829716-1-r-lane-0", "way-27829716-0-r-lane-0"], dist: 255, exit: "way-27829716-0-r-lane-0" },
+];
+const kamitobaCars = kamitobaRoutes.map((spec, idx) => {
+  const car = traffic.agents[idx];
+  car.cursor = new RouteCursor(runtime, runtime.paths.get(spec.edges[0]), 0, spec.edges, 0, true);
+  car.cursor.ensureHorizon(spec.dist + 50);
+  car.cursor.advance(spec.dist);
+  const pose = car.cursor.pose();
+  car.outer.position.set(pose.x, pose.y + 0.04, pose.z);
+  car.outer.rotation.y = car.displayHeading = pose.heading;
+  car.active = true;
+  car.v = 5;
+  return { car, exit: spec.exit };
+});
+for (let frame = 0; frame < 25 / dt; frame++) {
+  traffic.update(dt, 9559, [kamitobaX + 60, kamitobaZ + 60, 0], 0, 0, 0);
+  for (let i = 0; i < kamitobaCars.length; i++) {
+    for (let j = i + 1; j < kamitobaCars.length; j++) {
+      assert.equal(orientedBoxesOverlap(body(kamitobaCars[i].car), body(kamitobaCars[j].car)), false,
+        "4-way vehicles at osm:305554691 must not overlap");
+    }
+  }
+}
+for (const { car, exit } of kamitobaCars) {
+  assert.equal(car.cursor.current.id, exit, `Vehicle at osm:305554691 stalled on ${car.cursor.current.id}`);
+}
+
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");

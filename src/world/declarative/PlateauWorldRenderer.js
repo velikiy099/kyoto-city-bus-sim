@@ -1,4 +1,4 @@
-import { junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
+import { centerMarkingGaps, junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
@@ -377,6 +377,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
   const distances = network.nodes.map((node) => node.s);
   const markingGaps = roadMarkingGaps(network, routeData);
   const boundaryGaps = [...markingGaps, ...junctionMarkingGaps(network, routeHeightAtS)];
+  const centerGaps = [...boundaryGaps, ...centerMarkingGaps(network, routeHeightAtS)];
   const edgePaths = [-1, 1].map(side => roadEdgeMarking(network, paths, side));
   const segmentIndex = s => {
     let lo = 0, hi = distances.length - 1;
@@ -410,7 +411,8 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
     if (!groups.has(kind)) groups.set(kind, { positions: [], indices: [] });
     const target = groups.get(kind);
     let row = 0;
-    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, boundaryGaps)) {
+    const activeGaps = kind === "center" ? centerGaps : boundaryGaps;
+    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, activeGaps)) {
       if (!paint) {
         row = 0;
         continue;
@@ -949,6 +951,91 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       const stopMesh = new THREE.Mesh(stopGeo, white);
       stopMesh.name = "osm-stop-lines";
       result.push(stopMesh);
+    }
+  }
+  if (details.channelizingIslands?.length) {
+    const islandPositions = [];
+    const islandIndices = [];
+    const pushPolygon = (poly, yLift) => {
+      if (!poly || poly.length < 3) return;
+      const base = islandPositions.length / 3;
+      for (const [x, y, z] of poly) islandPositions.push(x, y + yLift, z);
+      for (let k = 1; k + 1 < poly.length; k++) {
+        islandIndices.push(base, base + k, base + k + 1);
+      }
+    };
+    for (const island of details.channelizingIslands) {
+      for (const quad of island.outlineQuads ?? []) pushPolygon(quad, 0.056);
+      for (const stripe of island.stripes ?? []) pushPolygon(stripe, 0.055);
+    }
+    if (islandIndices.length) {
+      const islandGeo = new THREE.BufferGeometry();
+      islandGeo.setAttribute("position", new THREE.Float32BufferAttribute(islandPositions, 3));
+      islandGeo.setIndex(islandIndices);
+      islandGeo.computeVertexNormals();
+      const islandMesh = new THREE.Mesh(islandGeo, white);
+      islandMesh.name = "osm-channelizing-islands";
+      result.push(islandMesh);
+    }
+  }
+  if (details.junctionGuideLines?.length) {
+    const guidePositions = [];
+    const guideIndices = [];
+    for (const guide of details.junctionGuideLines) {
+      const pts = guide.points ?? [];
+      if (pts.length < 2) continue;
+      const dashOn = Number(guide.dashOn) || 1.5;
+      const dashOff = Number(guide.dashOff) || 1.5;
+      const period = dashOn + dashOff;
+      const halfW = (Number(guide.width) || 0.15) * 0.5;
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum.at(-1) + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]));
+      }
+      const total = cum.at(-1);
+      const sampleAt = (d) => {
+        const clamped = Math.max(0, Math.min(total, d));
+        let idx = 0;
+        while (idx < cum.length - 2 && cum[idx + 1] < clamped) idx++;
+        const span = Math.max(1e-6, cum[idx + 1] - cum[idx]);
+        const t = (clamped - cum[idx]) / span;
+        const a = pts[idx], b = pts[Math.min(pts.length - 1, idx + 1)];
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      };
+      for (let d = 0; d < total; d += period) {
+        const d0 = d;
+        const d1 = Math.min(total, d + dashOn);
+        if (d1 - d0 < 0.15) continue;
+        const segSteps = Math.max(1, Math.ceil((d1 - d0) / 1.0));
+        let prevBase = null;
+        for (let s = 0; s <= segSteps; s++) {
+          const dist = d0 + (d1 - d0) * (s / segSteps);
+          const p = sampleAt(dist);
+          const pNext = sampleAt(Math.min(total, dist + 0.3));
+          const pPrev = sampleAt(Math.max(0, dist - 0.3));
+          const dx = pNext[0] - pPrev[0];
+          const dz = pNext[2] - pPrev[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len;
+          const nz = dx / len;
+          const base = guidePositions.length / 3;
+          guidePositions.push(p[0] - nx * halfW, p[1] + 0.054, p[2] - nz * halfW);
+          guidePositions.push(p[0] + nx * halfW, p[1] + 0.054, p[2] + nz * halfW);
+          if (prevBase != null) {
+            guideIndices.push(prevBase, prevBase + 1, base, prevBase + 1, base + 1, base);
+          }
+          prevBase = base;
+        }
+      }
+    }
+    if (guideIndices.length) {
+      const guideGeo = new THREE.BufferGeometry();
+      guideGeo.setAttribute("position", new THREE.Float32BufferAttribute(guidePositions, 3));
+      guideGeo.setIndex(guideIndices);
+      guideGeo.computeVertexNormals();
+      const guideMesh = new THREE.Mesh(guideGeo, white);
+      guideMesh.name = "osm-junction-guide-lines";
+      result.push(guideMesh);
     }
   }
   const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));

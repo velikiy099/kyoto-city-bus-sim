@@ -186,7 +186,11 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
         const setback = incoming.length - (m.edge.junctionStopDistance ?? incoming.length);
         const front = distance - agent.length / 2;
         const entry = front - (incoming.length - (incoming.junctionEntryDistance ?? incoming.length));
-        const inside = entry < -0.1 || item === cursor.current;
+        const connectorStop = item === cursor.current
+          ? item.signalStops?.find(stop => stop.node === m.node && stop.distance > 0)
+          : null;
+        const beforeConnectorStop = Boolean(connectorStop && cursor.distance + agent.length / 2 <= connectorStop.distance + 0.1);
+        const inside = (entry < -0.1 || item === cursor.current) && !beforeConnectorStop;
         entries.push({ m, distance: front, entry, toSign: front - setback, inside, speed: agent.v, waiting: agent.dwellingAtStop, actor: agent });
         if (!inside) break;
       }
@@ -302,15 +306,33 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     for (const a of group) {
       const visit = stopVisits.get(a.actor);
       if (!visit?.releasedAmong || !waits.has(a)) continue;
-      if (waits.get(a).every(b => visit.releasedAmong.has(b.actor) && canTakeTurns(a, b) && b.speed < 0.25)) {
+      if (waits.get(a).every(b => visit.releasedAmong.has(b.actor) && !b.inside && b.speed < 0.25 &&
+          (visit.releasedFallback || canTakeTurns(a, b)))) {
         release(a);
         return;
       }
       delete visit.releasedAmong;
+      delete visit.releasedFallback;
     }
     const waiting = group.filter(a => waits.has(a) && a.speed < 0.15 && a.distance < yieldSetback + 1 &&
       (a.m.edge.junctionControl !== "stop" || stopVisits.get(a.actor).served));
     if (waiting.length < 3) return;
+    const closedCycle = (start, edgeOk) => {
+      if (!waits.get(start).every(b => edgeOk(start, b))) return null;
+      const stack = [start], seen = new Set();
+      let returnsToStart = false;
+      while (stack.length) {
+        const a = stack.pop();
+        if (seen.has(a)) continue;
+        seen.add(a);
+        for (const b of waits.get(a)) {
+          if (!waiting.includes(b) || !edgeOk(a, b)) return null;
+          if (b === start) returnsToStart = true;
+          stack.push(b);
+        }
+      }
+      return returnsToStart ? seen : null;
+    };
     const priorityHolders = new Set();
     for (const a of waiting) {
       for (const b of waits.get(a)) if (!canTakeTurns(a, b)) priorityHolders.add(b);
@@ -318,22 +340,28 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     waiting.sort((a, b) => Number(priorityHolders.has(b)) - Number(priorityHolders.has(a)) ||
       stopVisits.get(a.actor).arrived - stopVisits.get(b.actor).arrived);
     for (const start of waiting) {
-      if (!waits.get(start).every(b => canTakeTurns(start, b))) continue;
-      const stack = [start], seen = new Set();
-      let returnsToStart = false, closed = true;
-      while (stack.length && closed) {
-        const a = stack.pop();
-        if (seen.has(a)) continue;
-        seen.add(a);
-        const blockers = waits.get(a);
-        for (const b of blockers) {
-          if (!waiting.includes(b)) { closed = false; break; }
-          if (b === start) returnsToStart = true;
-          stack.push(b);
-        }
+      const seen = closedCycle(start, canTakeTurns);
+      if (seen) {
+        const visit = stopVisits.get(start.actor);
+        visit.releasedAmong = new Set([...seen].map(e => e.actor));
+        delete visit.releasedFallback;
+        release(start);
+        return;
       }
-      if (closed && returnsToStart) {
-        stopVisits.get(start.actor).releasedAmong = new Set([...seen].map(e => e.actor));
+    }
+    // Fallback when non-transitive priorities or opposing turns lock every member of a cycle.
+    const fallbackOrder = [...waiting].sort((a, b) =>
+      ((b.m.edge.roadWidth ?? 0) - (a.m.edge.roadWidth ?? 0)) ||
+      stopVisits.get(a.actor).arrived - stopVisits.get(b.actor).arrived);
+    for (const start of fallbackOrder) {
+      if (start.m.right && waits.get(start).some(b => headingDot(start.m.heading, b.m.heading) < -0.7 && !b.m.right)) {
+        continue;
+      }
+      const seen = closedCycle(start, (_, b) => !b.inside);
+      if (seen) {
+        const visit = stopVisits.get(start.actor);
+        visit.releasedAmong = new Set([...seen].map(e => e.actor));
+        visit.releasedFallback = true;
         release(start);
         return;
       }
