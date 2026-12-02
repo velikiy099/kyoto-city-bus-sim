@@ -5,8 +5,8 @@ import { guideLateralAt } from "../src/route/autoLaneGuides.js";
 import { autoSteerTargetS, laneCenterPoint } from "../src/bus/autoSteering.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
 import { CFG } from "../src/config.js";
+import semantics from "../src/data/definitions/route-semantics.json" with { type: "json" };
 import { createRouteRuntime } from "../src/route/routeData.js";
-import { ROUTES } from "../src/route/routeRegistry.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
 import { createGraphRuntime } from "../src/world/traffic/graph.js";
 import { buildSignals } from "../src/world/traffic/signals.js";
@@ -20,24 +20,23 @@ const { autoDriveInput } = await import("../src/debug.js");
 if (priorWindow === undefined) delete globalThis.window;
 
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
-const { paths } = loadPipelineContext("kyoto-18");
+const { paths } = loadPipelineContext(semantics.routeId);
 const network = read(paths.drivingNetwork);
-// Simulate upgrading the game while retaining the previously generated local map.
-const staleGuide = { label: "千本御池右折", samples: [[508.397, 2.108], [514.695, 2.376]] };
-const cachedGuides = network.autoLaneGuides.map(guide => {
-  if (guide.label === "千本十条右折") return { ...guide, holdToS: 5820.059, toS: 5830.059 };
-  if (guide.label === "小枝橋東詰右折") return { ...guide, holdToS: 8501.657, toS: 8512.657 };
-  return guide;
-});
-const cached = { ...network, autoLaneGuides: [...cachedGuides, staleGuide] };
-const definitions = ROUTES["kyoto-18"].autoLaneGuides;
-const runtime = createRouteRuntime(read(paths.routeFile), cached, {}, definitions);
-assert.deepEqual(runtime.route.autoLaneGuides.map(guide => guide.label), definitions.map(guide => guide.label));
+const runtime = createRouteRuntime(read(paths.routeFile), network, semantics);
+assert.deepEqual(runtime.route.autoLaneGuides.map(g => g.label), semantics.autoLaneGuides.map(g => g.label));
 // 千本十条では白線の手前で右折車線を離れると、隣の直進車と互いに道を塞ぐ。
 const jujoLine = network.signals.find(signal => signal.name === "千本十条").stopLineS;
 const jujoGuide = runtime.route.autoLaneGuides.find(guide => guide.label === "千本十条右折");
 assert.ok(jujoGuide.holdToS >= jujoLine);
-assert.ok(jujoGuide.samples.some(([s, lat]) => s >= jujoLine && s < jujoLine + 2 && lat > 2));
+// The two lanes converge through the turn. At the painted bar compare with the
+// actual right-turn lane center, interpolated between the surrounding road nodes.
+const afterLine = network.nodes.findIndex(node => node.s >= jujoLine);
+const rightTurnLane = network.trafficPaths.find(p => p.role === "main" && p.direction === 1 && p.lane === 1);
+assert.ok(rightTurnLane.active[afterLine - 1] && rightTurnLane.active[afterLine]);
+const before = network.nodes[afterLine - 1].s, after = network.nodes[afterLine].s;
+const t = (jujoLine - before) / (after - before);
+const laneAtLine = (1 - t) * rightTurnLane.laterals[afterLine - 1] + t * rightTurnLane.laterals[afterLine];
+assert.ok(Math.abs(guideLateralAt(jujoGuide, jujoLine) - laneAtLine) < 0.01);
 const { path, stops } = runtime.route;
 const collisions = createCollisionWorld();
 const median = network.overlays.roads.medians.find(m => m.id === "median-968042876-968070115-0");
@@ -96,7 +95,7 @@ drive(stops[1], 450, 0, stopApproach);
 // At Kujō-Shinsenbon, even an oncoming bus stopped with its nose on the
 // northbound bar must leave the full body of the turning bus room to pass.
 const graph = createGraphRuntime(network.trafficGraph);
-bindTrafficStopLines(graph, cached, path);
+bindTrafficStopLines(graph, network, path);
 function addBusAtStopLine(edgeId) {
   const edge = graph.paths.get(edgeId);
   const pose = graph.sample(edge, edge.signalStops[0].distance - length / 2);

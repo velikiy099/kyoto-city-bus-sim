@@ -26,12 +26,12 @@ const connector = (from, to, turnDirection = "straight") => ({
 const links = [connector(north, outS), connector(east, outW), connector(south, outN), connector(south, outE, "right"), connector(west, outE)];
 const node = { id: "junction", point: [0, 0], incoming: ["north", "east", "south", "west"], outgoing: ["exitSouth", "exitWest", "exitNorth", "exitEast"] };
 const path = new RoutePath([[0, -65], [0, 65]]);
-function fixture(northTags = {}, eastTags = {}, nodeTags = {}) {
+function fixture(northTags = {}, eastTags = {}, nodeTags = {}, servicePath = path) {
   const rt = createGraphRuntime({ nodes: [{ ...node, ...nodeTags }], edges: [
     { ...north, ...northTags }, { ...east, ...eastTags }, south, west, outS, outW, outN, outE,
   ], connectors: links });
   let red = null;
-  const rules = createJunctionPriority(rt, path, { shouldNpcStop: (_, h) => red != null && Math.abs(red - h) < 0.1 });
+  const rules = createJunctionPriority(rt, servicePath, { shouldNpcStop: (_, h) => red != null && Math.abs(red - h) < 0.1 });
   function car(edge, to, v = 5, fromEnd = 12) {
     const item = rt.paths.get(edge.id);
     const cursor = new RouteCursor(rt, item, item.length - fromEnd, [edge.id, to.id], 0, true);
@@ -64,6 +64,32 @@ for (const [northTags, eastTags, busShouldYield] of [
   assert.equal(f.waiting(northCar), busShouldYield);
   assert.equal(f.waiting(eastCar), !busShouldYield);
 }
+// The same physical approach has two distinct visits on a loop. A stop
+// served on the first lap and an NPC's precedence apply afresh on the next.
+const loopPath = new RoutePath([[0, -65], [0, 65], [55, 65], [55, -65], [0, -65], [0, 65]]);
+const loop = fixture({ junctionControl: "stop", junctionStopDistance: 53 }, {}, {}, loopPath);
+const loopBus = loop.bus(7.6, 3);
+for (const lap of [0, 370]) {
+  loopBus.s = loop.bus(7.6, 3).s + lap;
+  loopBus.speed = 3;
+  loop.rules.update([], loopBus, lap);
+  assert.ok(Math.abs(loop.rules.busTarget(loopBus.s) - loopBus.s) < 0.02, "The stop sign applies on each lap");
+  loopBus.speed = 0;
+  loop.rules.update([], loopBus, lap + 0.1);
+  assert.equal(loop.rules.busTarget(loopBus.s), null);
+  loop.rules.update([loop.car(east, outW)], loopBus, lap + 0.2);
+  assert.notEqual(loop.rules.busTarget(loopBus.s), null, "An approaching priority vehicle is recognized on both laps");
+}
+const returnPath = new RoutePath([[0, -65], [0, 65], [3, 75], [-1.8, 65], [-1.8, -65]]);
+const returning = fixture({}, {}, {}, returnPath);
+const through = returning.bus(12, 5);
+returning.rules.update([returning.car(east, outW)], through, 0);
+assert.notEqual(returning.rules.busTarget(through.s), null);
+const returnS = returnPath.length - 80, [rx, rz] = returnPath.getPoint(returnS);
+returning.rules.update([returning.car(east, outW)], { x: rx, z: rz, heading: Math.PI, s: returnS, speed: 5 }, 1);
+assert.equal(returning.rules.busTarget(returnS), null, "Recompute left-side priority for the opposite approach");
+returning.rules.update([returning.car(west, outE)], { x: rx, z: rz, heading: Math.PI, s: returnS, speed: 5 }, 2);
+assert.notEqual(returning.rules.busTarget(returnS), null);
 const early = fixture(), movingBus = early.bus(35, 10);
 const priorityCar = early.car(east, outW, 4, 28);
 early.rules.update([priorityCar], movingBus, 1);

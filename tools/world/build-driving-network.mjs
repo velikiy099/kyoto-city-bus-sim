@@ -8,12 +8,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { valueAfter, writeJson } from "./lib.mjs";
 import { loadPipelineContext, routeIdFromArgv } from "../lib/pipeline-context.mjs";
-import { filterExtraCrosswalksForRoute } from "../lib/corridor-filter.mjs";
-import { setMarkedPriorityRoads } from "../lib/marked-priority-roads.mjs";
-import { setApproachControls } from "../lib/junction-controls.mjs";
+import { OSM_ROAD_SOURCE_VERSION, TRAFFIC_GRAPH_VERSION } from "../lib/road-data-versions.mjs";
+import { routeMarkingVisits, setMarkedPriorityRoads } from "../lib/marked-priority-roads.mjs";
+import { bindApproachControls, setApproachControls } from "../lib/junction-controls.mjs";
 import { RoutePath } from "../../src/route/path.js";
-import { resolveRoadStopLines } from "../../src/world/traffic/stopLines.js";
-import { compileAutoLaneGuides } from "../../src/route/autoLaneGuides.js";
+import { bindPaintedStopSigns, projectRouteStopLines } from "../../src/world/traffic/stopLines.js";
+import { buildRoadStopLines, dividedSignalLinks } from "../../src/world/traffic/roadStopLines.js";
 import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
@@ -38,6 +38,9 @@ const route = read(routeFile);
 const transport = read(transportFile);
 const terrain = read(terrainFile).grid;
 const osmSource = read(osmSourceFile);
+if (!(osmSource.version >= OSM_ROAD_SOURCE_VERSION) || !Array.isArray(osmSource.junctionControls)) {
+  throw new Error(`道路標識を含むOSM生成データが必要です。npm run build-data -- --route-id ${ctx.routeId}`);
+}
 const TRAFFIC_BRANCH_METERS = Number(cfg.osm.trafficBranchMeters ?? 250);
 
 const DN_DEFAULTS = PATCHES_STRUCTURES.DRIVING_NETWORK_DEFAULTS ?? {};
@@ -496,54 +499,47 @@ for (let index = 0; index < center.length; index++) {
   center[index].z = raw[index].point[1] + median(nearby.map((item) => item.z));
 }
 
-// Precompute matched OSM way + section per sample, applying WAY_LANE_OVERRIDES cleanly
+// Partial lane corrections are distances along a physical OSM way. Their
+// start and end do not depend on where a service enters or leaves the street.
+const sectionRanges = new Map();
+for (const { wayId, fromNodeId, toNodeId, fromOffsetM = 0, ...override } of PATCHES_ROADS.SECTION_RANGE_OVERRIDES ?? []) {
+  const road = osmSource.roads.find(w => w.id === wayId);
+  if (!road) continue;
+  const start = road.nodeIds.indexOf(fromNodeId), end = road.nodeIds.indexOf(toNodeId);
+  if (start < 0 || end <= start) throw new Error(`Invalid lane correction on OSM way ${wayId}`);
+  const cum = graphCum(road.points);
+  if (!sectionRanges.has(wayId)) sectionRanges.set(wayId, []);
+  sectionRanges.get(wayId).push({ from: cum[start] + fromOffsetM, to: cum[end], override });
+}
 const osmWayIndex = (osmSource.roads ?? [])
-  .filter((road) => road.points?.length >= 2 && PATCHES_ROADS.WAY_LANE_OVERRIDES?.[String(road.id)])
-  .map((road) => {
-    const xs = road.points.map((p) => p[0]);
-    const zs = road.points.map((p) => p[1]);
-    return {
-      road,
-      override: PATCHES_ROADS.WAY_LANE_OVERRIDES[String(road.id)],
-      minX: Math.min(...xs) - 20,
-      maxX: Math.max(...xs) + 20,
-      minZ: Math.min(...zs) - 20,
-      maxZ: Math.max(...zs) + 20,
-    };
+  .filter(road => road.points?.length >= 2 && (effectiveLaneOverride(road.id) || sectionRanges.has(road.id)))
+  .map(road => {
+    const xs = road.points.map(p => p[0]), zs = road.points.map(p => p[1]);
+    return { road, cum: graphCum(road.points), minX: Math.min(...xs) - 20, maxX: Math.max(...xs) + 20,
+      minZ: Math.min(...zs) - 20, maxZ: Math.max(...zs) + 20 };
   });
-function matchedOverrideAt(x, z, tx, tz) {
-  let best = null;
-  let bestScore = Infinity;
+function matchedOverrideAt(x, z, tx, tz, wayId) {
+  let best = null, bestScore = Infinity;
   for (const item of osmWayIndex) {
+    if (wayId != null && item.road.id !== wayId) continue;
     if (x < item.minX || x > item.maxX || z < item.minZ || z > item.maxZ) continue;
     const pts = item.road.points;
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
       const hit = nearestOnSegment(x, z, a, b);
       if (hit.distance > 16) continue;
-      const rdx = b[0] - a[0], rdz = b[1] - a[1];
-      const rlen = Math.hypot(rdx, rdz) || 1;
-      const dot = Math.abs((rdx / rlen) * tx + (rdz / rlen) * tz);
-      if (dot < 0.78) continue;
+      const length = item.cum[i] - item.cum[i - 1];
+      const dot = wayId == null ? Math.abs(((b[0] - a[0]) * tx + (b[1] - a[1]) * tz) / (length || 1)) : 1;
       const score = hit.distance + (1 - dot) * 10;
-      if (score < bestScore) {
-        bestScore = score;
-        best = { wayId: Number(item.road.id), override: item.override };
-      }
+      if (dot < 0.78 || score >= bestScore) continue;
+      const along = item.cum[i - 1] + length * hit.t;
+      const range = sectionRanges.get(item.road.id)?.find(r => along >= r.from && along <= r.to);
+      best = range?.override ?? effectiveLaneOverride(item.road.id);
+      bestScore = score;
     }
   }
   return best;
 }
-const resolvedSectionRanges = (PATCHES_ROADS.SECTION_RANGE_OVERRIDES ?? []).map((ov) => {
-  const afterStruct = (route.elevations ?? []).find((st) => st.name === ov.afterStructure);
-  const untilWay = (osmSource.roads ?? []).find((r) => Number(r.id) === Number(ov.untilWayId));
-  const afterRawS = afterStruct ? Number(afterStruct.to) : Number(ov.fromRawS ?? 0);
-  let untilRawS = Number(ov.toRawS ?? Infinity);
-  if (untilWay?.points?.length) {
-    untilRawS = nearestPointIndex(rawRoute, untilWay.points[0]).index * 2;
-  }
-  return { ...ov, afterRawS, untilRawS };
-}).filter((ov) => Number.isFinite(ov.afterRawS) && ov.untilRawS > ov.afterRawS);
 
 const sampleSections = center.map((point, index) => {
   const sample = raw[index];
@@ -575,20 +571,11 @@ const sampleSections = center.map((point, index) => {
     };
   }
   if (!onGradeSeparatedDeck) {
-    const rangeOv = resolvedSectionRanges.find((ov) => point.rawS > ov.afterRawS && point.rawS < ov.untilRawS);
-    if (rangeOv) {
-      return {
-        ...base,
-        ...rangeOv,
-        lanes: (Number(rangeOv.lanesF) || 1) + (Number(rangeOv.lanesB) || 0),
-      };
-    }
     const previous = center[Math.max(0, index - 1)], next = center[Math.min(center.length - 1, index + 1)];
     const dx = next.x - previous.x, dz = next.z - previous.z;
     const length = Math.hypot(dx, dz) || 1;
-    const match = matchedOverrideAt(point.x, point.z, dx / length, dz / length);
-    if (match) {
-      const ov = match.override;
+    const ov = matchedOverrideAt(point.x, point.z, dx / length, dz / length);
+    if (ov) {
       return {
         ...base,
         ...ov,
@@ -1349,7 +1336,7 @@ function graphNodeOnOverpass(point) {
 }
 function graphCum(points) {
   const out = [0];
-  for (let i = 1; i < points.length; i++) out.push(out.at(-1) + graphDistance(points[i - 1], points[i]));
+  for (let i = 1; i < points.length; i++) out.push(out.at(-1) + distance(points[i - 1], points[i]));
   return out;
 }
 function graphPointAt(points, cumulative, distance) {
@@ -1383,14 +1370,16 @@ function graphMaxHeadingJump(points) {
   return maximum;
 }
 function graphRoadAllowed(road) {
-  const tags = road.tags ?? {};
   if (ACTIVE_OVERPASS_SIDE_ROAD_WAY_IDS.has(Number(road.id))) return false;
-  // Expressways are grade-separated from the city street network.
-  if (["motorway", "motorway_link"].includes(tags.highway)) return false;
   // Roads crossing the bridge corridor are ground-level roads below the
   // elevated overpass carriageway. They must not become graph edges or junction
   // openings for the bridge route.
   if (graphRoadCrossesOverpass(road)) return false;
+  return isPublicStreet(road);
+}
+function isPublicStreet(road) {
+  const tags = road.tags ?? {};
+  if (["motorway", "motorway_link"].includes(tags.highway)) return false;
   if (!GRAPH_ROAD_TYPES.has(tags.highway) || tags.area === "yes") return false;
   if (["no", "private"].includes(tags.access) || ["no", "private"].includes(tags.motor_vehicle)) return false;
   if (["no", "private"].includes(tags.vehicle)) return false;
@@ -1398,20 +1387,12 @@ function graphRoadAllowed(road) {
   return (road.points?.length ?? 0) >= 2;
 }
 function graphLaneCounts(tags, direction, wayId = null, midPoint = null) {
-  const override = wayId != null ? effectiveLaneOverride(wayId) : null;
+  const override = midPoint && sectionRanges.has(wayId)
+    ? matchedOverrideAt(...midPoint, 0, 0, wayId)
+    : effectiveLaneOverride(wayId);
   if (override) {
     if (override.oneWay) return Math.max(1, Number(override.lanesF) || 1);
     return Math.max(1, Number(direction > 0 ? override.lanesF : override.lanesB) || 1);
-  }
-  if (midPoint && resolvedSectionRanges.length) {
-    const hit = rawHitAtPoint(midPoint);
-    if (hit.distance2 < 18 * 18) {
-      const rangeOv = resolvedSectionRanges.find((ov) => hit.rawS > ov.afterRawS && hit.rawS < ov.untilRawS);
-      if (rangeOv) {
-        if (rangeOv.oneWay) return Math.max(1, Number(rangeOv.lanesF) || 1);
-        return Math.max(1, Number(direction > 0 ? rangeOv.lanesF : rangeOv.lanesB) || 1);
-      }
-    }
   }
   const oneway = ["yes", "1", "true", "-1"].includes(String(tags.oneway));
   if (oneway) return Math.max(1, Math.round(numberTag(tags.lanes, 1)));
@@ -1842,6 +1823,56 @@ function graphConnectorGeometryValid(points, inVector, outVector, isTurn = false
   if (minRadius < (isTurn ? (netTurn > (100 * Math.PI) / 180 ? 0.55 : 0.95) : 1.1)) return false;
   return true;
 }
+// Build the physical approach of each street before route-specific lane
+// alignment and connector trimming. Distances here end at the OSM junction.
+function laneEdgeId(wayId, segment, direction, lane) {
+  return `way-${wayId}-${segment}-${direction > 0 ? "f" : "r"}-lane-${lane}`;
+}
+
+function buildJunctionRoads(segments) {
+  const nodes = new Map(), edges = [];
+  const signals = osmSource.trafficSignals ?? [];
+  function junction(id, point) {
+    if (!nodes.has(id)) nodes.set(id, {
+      id, point, signal: signals.some(signal => graphDistance(point, signal.point) < 14),
+      incoming: [], outgoing: [],
+    });
+    return nodes.get(id);
+  }
+  for (const { road, tags, segmentIndex, segmentPoints, directions, fromKey, toKey, startNodeId, endNodeId, roadWidth, laneCounts } of segments) {
+    const a = junction(fromKey, segmentPoints[0]), b = junction(toKey, segmentPoints.at(-1));
+    const oneway = directions.length === 1;
+    const totalLanes = laneCounts.reduce((n, count) => n + count, 0);
+    const laneWidth = roadWidth > 0 ? Math.min(LANE_WIDTH, roadWidth / totalLanes) : LANE_WIDTH;
+    for (const [i, direction] of directions.entries()) {
+      const laneCount = laneCounts[i];
+      const axis = direction > 0 ? segmentPoints : segmentPoints.slice().reverse();
+      const from = direction > 0 ? a : b, to = direction > 0 ? b : a;
+      for (let lane = 0; lane < laneCount; lane++) {
+        const offset = laneWidth * (oneway ? lane - (laneCount - 1) / 2 : lane + 0.5);
+        const points = axis.map(([x, z], index) => {
+          const prev = axis[Math.max(0, index - 1)], next = axis[Math.min(axis.length - 1, index + 1)];
+          const length = graphDistance(prev, next) || 1;
+          const px = x + offset * (next[1] - prev[1]) / length;
+          const pz = z - offset * (next[0] - prev[0]) / length;
+          return [+px.toFixed(3), +gridHeight(px, pz).toFixed(3), +pz.toFixed(3)];
+        });
+        const id = laneEdgeId(road.id, segmentIndex, direction, lane);
+        edges.push({ id, wayId: road.id, segmentIndex, direction, from: from.id, to: to.id, roadWidth,
+          lane, laneCount, oneway, name: tags.name ?? "", highway: tags.highway, points,
+          sourceFromNode: direction > 0 ? startNodeId : endNodeId,
+          sourceToNode: direction > 0 ? endNodeId : startNodeId,
+          length: graphCum(points.map(([x, , z]) => [x, z])).at(-1),
+        });
+        from.outgoing.push(id);
+        to.incoming.push(id);
+      }
+    }
+  }
+  const graph = { nodes: [...nodes.values()], edges };
+  setApproachControls(graph, osmSource);
+  return graph;
+}
 function buildTrafficGraph() {
   const mainForwardPaths = trafficPaths
     .filter((item) => item.role === "main" && item.direction === 1)
@@ -1931,10 +1962,11 @@ function buildTrafficGraph() {
   const bayPoints = bayNodes.map(({ x, z }) => [x, z]);
   const mergedNodes = new Map((PATCHES_ROADS.GRAPH_NODE_MERGES ?? []).map(({ from, into }) => [from, into]));
   const sourceRoads = (osmSource.roads ?? [])
-    .filter((road) => graphRoadAllowed(road) || busOnlyWays.has(road.id))
+    .filter((road) => isPublicStreet(road) || busOnlyWays.has(road.id))
     .map((road) => road.nodeIds?.some((id) => mergedNodes.has(id))
       ? { ...road, nodeIds: road.nodeIds.map((id) => mergedNodes.get(id) ?? id) }
       : road);
+  const trafficWays = new Set(sourceRoads.filter(road => busOnlyWays.has(road.id) || graphRoadAllowed(road)).map(road => road.id));
   const nodesByKey = new Map();
   let edges = [];
   const nodeUse = new Map();
@@ -2155,8 +2187,19 @@ function buildTrafficGraph() {
       clippedEnd: !pointSnapsToPlateau(points2d.at(-1)[0], points2d.at(-1)[1]),
     };
   };
-  for (const seg of splitSegments) {
-    const { road, tags, segmentIndex, segmentPoints, startNodeId, endNodeId, fromKey, toKey, directions } = seg;
+  // Junction controls use the same surveyed approaches for every service.
+  // Traffic edges below can be trimmed, shifted or omitted for vehicle clearance.
+  const streets = splitSegments.map(segment => {
+    const { segmentPoints, tags, directions, road } = segment;
+    const arc = graphCum(segmentPoints);
+    const midpoint = graphPointAt(segmentPoints, arc, arc.at(-1) / 2);
+    return { ...segment, roadWidth: approachWidth(segmentPoints, tags),
+      laneCounts: directions.map(direction => graphLaneCounts(tags, direction, road.id, midpoint)) };
+  });
+  const junctionRoads = buildJunctionRoads(streets);
+  for (const seg of streets) {
+    const { road, tags, segmentIndex, segmentPoints, startNodeId, endNodeId, fromKey, toKey, directions, roadWidth, laneCounts } = seg;
+    if (!seg.isExtraLink && !trafficWays.has(road.id)) continue;
     // The terminal bus bay has its own generated driving surface. Snapping its
     // two OSM service ways to the nearest public carriageway collapses the loop.
     let bayLane = null;
@@ -2182,10 +2225,8 @@ function buildTrafficGraph() {
         seg.isExtraLink ? 2.5 : (clipped.clippedEnd ? 0 : nodeTrimAmount(effToKey, effPoints.at(-1))),
       ),
     );
-    const midEffPt = trimmedSegmentPoints[Math.floor(trimmedSegmentPoints.length / 2)];
-    const roadWidth = approachWidth(trimmedSegmentPoints, tags);
-    for (const direction of directions) {
-      const laneCount = graphLaneCounts(tags, direction, road.id, midEffPt);
+    for (const [i, direction] of directions.entries()) {
+      const laneCount = laneCounts[i];
       const oriented = direction > 0 ? trimmedSegmentPoints : [...trimmedSegmentPoints].reverse();
       for (let lane = 0; lane < laneCount; lane++) {
         let laneResult;
@@ -2209,7 +2250,7 @@ function buildTrafficGraph() {
         const length = graphCum(samples.map(([x, , z]) => [x, z])).at(-1);
         if (!(length > 2)) continue;
         const maxJump = graphMaxHeadingJump(samples);
-        const id = `way-${road.id}-${segmentIndex}-${direction > 0 ? "f" : "r"}-lane-${lane}`;
+        const id = laneEdgeId(road.id, segmentIndex, direction, lane);
         const rawTurnLanes = directions.length === 1
           ? tags["turn:lanes"]
           : (direction > 0 ? tags["turn:lanes:forward"] : tags["turn:lanes:backward"]);
@@ -2340,7 +2381,6 @@ function buildTrafficGraph() {
         }
       }
     }
-    if (edge.routeAligned) routeAlignedEdges.add(edge.id);
     delete edge.routeAligned;
   }
 
@@ -2609,12 +2649,12 @@ function buildTrafficGraph() {
     }
   }
   for (const edge of edges) delete edge.turnTokens;
-  const graph = { version: 7, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
-  setApproachControls(graph, osmSource);
-  return graph;
+  const graph = { version: TRAFFIC_GRAPH_VERSION, branchMeters: TRAFFIC_BRANCH_METERS, nodes: [...nodesByKey.values()], edges, connectors };
+  return { trafficGraph: graph, junctionRoads, streets };
 }
 
-function buildRoadOverlays(graph, bridgeRanges = []) {
+function buildRoadOverlays(graph) {
+  const crosswalkRoads = (osmSource.roads ?? []).filter(isPublicStreet);
   const roads = (osmSource.roads ?? []).filter(graphRoadAllowed);
   const vegetation = osmSource.vegetation?.greenAreas ?? [];
   const hedges = osmSource.hedges ?? [];
@@ -2731,9 +2771,12 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
     }
     return best;
   };
-  const isBridgeCrosswalk = (routeHit) => bridgeRanges.some((range) =>
-    routeHit.distance < 30 && routeHit.s >= range.from && routeHit.s <= range.to,
-  );
+  const exclusionRuns = (PATCHES_STRUCTURES.OVERPASSES ?? []).map(bridge => bridge.crosswalkExclusion).filter(Boolean);
+  const isBridgeCrosswalk = ([x, z]) => exclusionRuns.some(({ axis, halfWidthM }) => axis.slice(1).some((b, i) => {
+    const a = axis[i], dx = b[0] - a[0], dz = b[1] - a[1];
+    const t = ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz);
+    return t >= 0 && t <= 1 && Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t) < halfWidthM;
+  }));
   const addCrosswalk = (id, a, b, crosswalkWidth, metadata = {}, checkRoadDirection = true) => {
     const dx = b[0] - a[0], dz = b[1] - a[1];
     const length = Math.hypot(dx, dz);
@@ -2741,11 +2784,11 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
     const ux = dx / length, uz = dz / length, vx = -uz, vz = ux;
     const midpoint = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const routeHit = nearestRoutePoint(midpoint[0], midpoint[1]);
-    if (isBridgeCrosswalk(routeHit)) return false;
+    if (isBridgeCrosswalk(midpoint)) return false;
     if (checkRoadDirection) {
       let nearestRoad = null;
       let nearestNonServiceDist = Infinity;
-      for (const road of roads) {
+      for (const road of crosswalkRoads) {
         const isService = road.tags?.highway === "service";
         for (let segment = 1; segment < road.points.length; segment++) {
           const ra = road.points[segment - 1], rb = road.points[segment];
@@ -2784,7 +2827,7 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
         [center[0] + vx * halfLong + ux * stripeHalfWidth, center[1] + vz * halfLong + uz * stripeHalfWidth],
         [center[0] - vx * halfLong + ux * stripeHalfWidth, center[1] - vz * halfLong + uz * stripeHalfWidth],
       ];
-      strips.push(polygon.map(([x, z]) => [x, surfaceYAt(x, z), z]));
+      strips.push(polygon.map(([x, z]) => [x, gridHeight(x, z), z]));
     }
     crosswalks.push({
       id,
@@ -2814,106 +2857,17 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
     const ccw = (p1, p2, p3) => (p3[1] - p1[1]) * (p2[0] - p1[0]) > (p2[1] - p1[1]) * (p3[0] - p1[0]);
     return ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d);
   };
-  const nonServiceRoads = roads.filter((road) => road.tags?.highway !== "service");
-  const routePointAt = (s) => {
-    let index = 0;
-    while (index < nodes.length - 2 && nodes[index + 1].s < s) index++;
-    const a = nodes[index], b = nodes[index + 1];
-    const t = clamp((s - a.s) / Math.max(1e-6, b.s - a.s), 0, 1);
-    const heading = a.heading + (b.heading - a.heading) * t;
-    const left = driveBounds[index].left + (driveBounds[index + 1].left - driveBounds[index].left) * t;
-    const right = driveBounds[index].right + (driveBounds[index + 1].right - driveBounds[index].right) * t;
-    return {
-      x: a.x + (b.x - a.x) * t,
-      z: a.z + (b.z - a.z) * t,
-      tx: Math.sin(heading),
-      tz: Math.cos(heading),
-      nx: -Math.cos(heading),
-      nz: Math.sin(heading),
-      left,
-      right,
-    };
-  };
-  const namedIntersections = [
-    { name: "五条通", label: "五条大宮" },
-    { name: "東寺道", label: "東寺道" },
-  ];
-  for (const target of namedIntersections) {
-    const intersection = (route.intersections ?? []).find((item) => item.name === target.name);
-    if (!intersection) continue;
-    const baseS = compiledS(intersection.s);
-    let frame = routePointAt(baseS);
-    const section = sectionAt(intersection.s);
-    const leftWidth = Number(section?.wL) || 7.2;
-    const rightWidth = Number(section?.wR) || 7.2;
-    const routeWidth = leftWidth + rightWidth;
-    let crossroadWidth = Math.max(8, Number(intersection.width) || 8);
-    let crossroadHalf = crossroadWidth / 2;
-    // Detect divided (dual-carriageway) cross streets and span the full box across all carriageways.
-    const carriageways = [];
-    for (const road of nonServiceRoads) {
-      if (road.tags?.name !== intersection.name) continue;
-      const rpts = road.points ?? [];
-      const halfW = Math.max(4, Math.min(14, numberTag(road.tags?.lanes, 2) * 1.75));
-      for (let j = 1; j < rpts.length; j++) {
-        const ra = rpts[j - 1], rb = rpts[j];
-        const rdx = rb[0] - ra[0], rdz = rb[1] - ra[1];
-        const rlen = Math.hypot(rdx, rdz);
-        if (rlen < 0.5) continue;
-        const dot = Math.abs(frame.tx * (rdx / rlen) + frame.tz * (rdz / rlen));
-        if (dot >= 0.5) continue;
-        const mx = (ra[0] + rb[0]) / 2 - frame.x;
-        const mz = (ra[1] + rb[1]) / 2 - frame.z;
-        const along = mx * frame.tx + mz * frame.tz;
-        const lateral = mx * frame.nx + mz * frame.nz;
-        if (Math.abs(along) <= 40 && Math.abs(lateral) <= 25) {
-          carriageways.push({ along, halfW });
-        }
-      }
-    }
-    if (carriageways.length > 0) {
-      const centerMin = Math.min(...carriageways.map((c) => c.along));
-      const centerMax = Math.max(...carriageways.map((c) => c.along));
-      if (centerMax - centerMin >= 8) {
-        const minOff = Math.min(...carriageways.map((c) => c.along - c.halfW));
-        const maxOff = Math.max(...carriageways.map((c) => c.along + c.halfW));
-        frame = routePointAt(baseS + (minOff + maxOff) / 2);
-        crossroadHalf = Math.max(crossroadHalf, (maxOff - minOff) / 2);
-      }
-    }
-    const crossTx = Math.sin(intersection.heading ?? 0);
-    const crossTz = Math.cos(intersection.heading ?? 0);
-    let index = 0;
-    // Crosswalks across the main road, on both edges of the cross street.
-    for (const side of [-1, 1]) {
-      const cx = frame.x + frame.tx * side * (crossroadHalf + 1.8);
-      const cz = frame.z + frame.tz * side * (crossroadHalf + 1.8);
-      addCrosswalk(
-        `crosswalk-${target.label}-${index++}`,
-        [cx - crossTx * routeWidth / 2, cz - crossTz * routeWidth / 2],
-        [cx + crossTx * routeWidth / 2, cz + crossTz * routeWidth / 2],
-        4,
-        { source: "intersection", intersection: target.label },
-        false,
-      );
-    }
-    // Crosswalks across the cross street. A T-junction only gets the arm
-    // that actually exists in the compiled intersection topology.
-    const sides = (intersection.arms ?? []).filter((arm) => arm.exists).map((arm) => arm.side);
-    for (const side of sides.length ? sides : [-1, 1]) {
-      const lateral = side > 0 ? rightWidth + 1.0 : -(leftWidth + 1.0);
-      const cx = frame.x + frame.nx * lateral;
-      const cz = frame.z + frame.nz * lateral;
-      addCrosswalk(
-        `crosswalk-${target.label}-${index++}`,
-        [cx - frame.tx * crossroadHalf, cz - frame.tz * crossroadHalf],
-        [cx + frame.tx * crossroadHalf, cz + frame.tz * crossroadHalf],
-        4,
-        { source: "intersection", intersection: target.label },
-        false,
-      );
-    }
-  }
+  const nonServiceRoads = crosswalkRoads.filter((road) => road.tags?.highway !== "service");
+  // Fixed regional crosswalks are selected by roads in the World extract.
+  // They never rotate or shift with the active service's approach.
+  const extraCrosswalks = (PATCHES_ROADS.EXTRA_CROSSWALKS ?? []).filter(crossing => {
+    const x = (crossing.a[0] + crossing.b[0]) / 2, z = (crossing.a[1] + crossing.b[1]) / 2;
+    return nonServiceRoads.some(road => road.points.some((p, i) =>
+      i > 0 && nearestOnSegment(x, z, road.points[i - 1], p).distance < 20));
+  });
+  const addCatalogCrosswalk = patch => addCrosswalk(patch.id, patch.a, patch.b, Number(patch.width) || 4,
+    { source: patch.replacesSidewalkInference ? "intersection" : "patch", intersection: patch.label }, false);
+  for (const patch of extraCrosswalks.filter(p => p.replacesSidewalkInference)) addCatalogCrosswalk(patch);
   for (const sidewalk of osmSource.sidewalks ?? []) {
     const points = sidewalk.points ?? [];
     for (let i = 1; i < points.length; i++) {
@@ -2959,20 +2913,7 @@ function buildRoadOverlays(graph, bridgeRanges = []) {
       );
     }
   }
-  const activeExtraCrosswalks = filterExtraCrosswalksForRoute(
-    PATCHES_ROADS.EXTRA_CROSSWALKS ?? [],
-    nodes.map((n) => [n.x, n.z]),
-  );
-  for (const patch of activeExtraCrosswalks) {
-    addCrosswalk(
-      patch.id,
-      patch.a,
-      patch.b,
-      Number(patch.width) || 4.0,
-      { source: "patch", intersection: patch.label },
-      false,
-    );
-  }
+  for (const patch of extraCrosswalks.filter(p => !p.replacesSidewalkInference)) addCatalogCrosswalk(patch);
   const pedestrianWays = osmSource.pedestrianWays ?? [];
   const nearCrosswalkMargin = (x, z, margin = 0.4) => {
     for (const cw of crosswalks) {
@@ -3169,13 +3110,8 @@ for (const [i, node] of nodes.entries()) {
     if (supported) bounds[field] = +(outer + 1.25).toFixed(3);
   }
 }
-const routeAlignedEdges = new Set();
-const trafficGraph = buildTrafficGraph();
-const overpassNames = new Set(OVERPASS_CONFIGS.map((ov) => ov.name));
-const crosswalkExclusions = (route.elevations ?? [])
-  .filter((structure) => overpassNames.has(structure.name))
-  .map((structure) => ({ from: compiledS(structure.from), to: compiledS(structure.to) }));
-const roadOverlays = buildRoadOverlays(trafficGraph, crosswalkExclusions);
+const { trafficGraph, junctionRoads, streets } = buildTrafficGraph();
+const roadOverlays = buildRoadOverlays(trafficGraph);
 
 function compiledBridge(bridge) {
   const result = { ...compiledRouteObject(bridge) };
@@ -3910,161 +3846,7 @@ const compiledSignals = (route.signals ?? [])
   .filter((item) => !withinAnyOverpass(item.s))
   .map(compileSignalHeads);
 
-// Build generic painted white stop lines (main route, opposing lanes, and
-// signalized graph approaches) and multi-lane divider polylines for opposite or
-// cross-street graph carriageways not covered by main trafficPaths.
-function buildStopLinesAndDividers() {
-  const stopLines = [];
-  const mainStopLines = [];
-  const routeCws = (roadOverlays.crosswalks ?? []).filter((cw) => cw.routeDistance < 12);
-  const stopBarHalfThick = 0.225;
-  const surfaceCenterAt = (s) => {
-    const clamped = clamp(s, 0, nodes.at(-1)?.s ?? 0);
-    let i = 0;
-    while (i < nodes.length - 2 && nodes[i + 1].s < clamped) i++;
-    const a = nodes[i], b = nodes[i + 1] ?? a;
-    const t = clamp((clamped - a.s) / Math.max(1e-6, b.s - a.s), 0, 1);
-    const spA = roadCenter[i], spB = roadCenter[i + 1] ?? spA;
-    let dh = b.heading - a.heading;
-    while (dh > Math.PI) dh -= 2 * Math.PI;
-    while (dh < -Math.PI) dh += 2 * Math.PI;
-    const heading = a.heading + dh * t;
-    const tx = Math.sin(heading), tz = Math.cos(heading);
-    const nx = -tz, nz = tx;
-    const nodeFrame = routeStateAt(clamped);
-    // Lateral bounds expressed relative to surfacePath (sp)
-    const busLatFromSp = (nodeFrame.x - (spA.x + (spB.x - spA.x) * t)) * nx
-      + (nodeFrame.z - (spA.z + (spB.z - spA.z) * t)) * nz;
-    return {
-      cx: spA.x + (spB.x - spA.x) * t,
-      cz: spA.z + (spB.z - spA.z) * t,
-      y: a.y + (b.y - a.y) * t,
-      tx,
-      tz,
-      nx,
-      nz,
-      minLatSp: busLatFromSp - nodeFrame.left,
-      maxLatSp: busLatFromSp + nodeFrame.right,
-      section: nodeFrame.section,
-    };
-  };
-  const makeBarQuad = (cx, cz, tx, tz, nx, nz, latA, latB) => {
-    const [la, lb] = latA < latB ? [latA, latB] : [latB, latA];
-    if (lb - la < 1.2) return null;
-    const pts = [
-      [cx + nx * la - tx * stopBarHalfThick, cz + nz * la - tz * stopBarHalfThick],
-      [cx + nx * lb - tx * stopBarHalfThick, cz + nz * lb - tz * stopBarHalfThick],
-      [cx + nx * lb + tx * stopBarHalfThick, cz + nz * lb + tz * stopBarHalfThick],
-      [cx + nx * la + tx * stopBarHalfThick, cz + nz * la + tz * stopBarHalfThick],
-    ];
-    return pts.map(([x, z]) => [+x.toFixed(3), +surfaceYAt(x, z).toFixed(3), +z.toFixed(3)]);
-  };
-
-  for (let i = 0; i < compiledSignals.length; i++) {
-    const sig = compiledSignals[i];
-    const matchedInt = compiledIntersections
-      .filter((item) => Math.abs(item.s - sig.s) <= 18)
-      .sort((a, b) => Math.abs(a.s - sig.s) - Math.abs(b.s - sig.s))[0] ?? null;
-    const matchedTurn = compiledTurnIntersections
-      .filter((item) => Math.abs(item.s - sig.s) <= 22)
-      .sort((a, b) => Math.abs(a.s - sig.s) - Math.abs(b.s - sig.s))[0] ?? null;
-    const halfCross = Math.max(4.0, Math.min(18.0, Number(matchedInt?.width ?? matchedTurn?.crossWidth ?? 8) / 2));
-    const approachCws = routeCws
-      .filter((cw) => cw.routeS < sig.s - 1.5 && cw.routeS >= sig.s - 28)
-      .sort((a, b) => b.routeS - a.routeS);
-    let stopS = sig.s - 9.0;
-    if (approachCws.length) {
-      stopS = Math.min(stopS, approachCws[0].routeS - 3.6);
-    } else if (halfCross > 5.5) {
-      stopS = Math.min(stopS, sig.s - (halfCross + 3.5));
-    }
-    stopS = clamp(stopS, Math.max(2, sig.s - 26), Math.max(2, sig.s - 5.5));
-    sig.stopLineS = +stopS.toFixed(3);
-
-    const frame = surfaceCenterAt(stopS);
-    const twoWay = !frame.section?.oneWay && (frame.section?.lanesB ?? 0) > 0;
-    const fwdLeft = Math.max(frame.minLatSp + 0.25, -Math.max(Number(frame.section?.wL) || 4, frame.minLatSp * -1) + 0.25);
-    const fwdRight = twoWay ? -0.18 : frame.maxLatSp - 0.25;
-    const fwdQuad = makeBarQuad(frame.cx, frame.cz, frame.tx, frame.tz, frame.nx, frame.nz, fwdLeft, fwdRight);
-    if (fwdQuad) {
-      const barCenter = [
-        (fwdQuad[0][0] + fwdQuad[2][0]) / 2,
-        (fwdQuad[0][2] + fwdQuad[2][2]) / 2,
-      ];
-      stopLines.push({ id: `stop-line-route-${i}`, kind: "route", routeS: +stopS.toFixed(3), quad: fwdQuad });
-      mainStopLines.push({ pt: barCenter, dir: [frame.tx, frame.tz] });
-    }
-
-    if (twoWay) {
-      const farCws = routeCws
-        .filter((cw) => cw.routeS > sig.s + 1.5 && cw.routeS <= sig.s + 28)
-        .sort((a, b) => a.routeS - b.routeS);
-      let oppS = sig.s + 9.0;
-      if (farCws.length) oppS = Math.max(oppS, farCws[0].routeS + 3.6);
-      else if (halfCross > 5.5) oppS = Math.max(oppS, sig.s + (halfCross + 3.5));
-      oppS = clamp(oppS, sig.s + 5.5, Math.min(nodes.at(-1).s - 2, sig.s + 26));
-      const oppFrame = surfaceCenterAt(oppS);
-      if (!oppFrame.section?.oneWay && (oppFrame.section?.lanesB ?? 0) > 0) {
-        const oppQuad = makeBarQuad(oppFrame.cx, oppFrame.cz, oppFrame.tx, oppFrame.tz, oppFrame.nx, oppFrame.nz, 0.18, oppFrame.maxLatSp - 0.25);
-        if (oppQuad) {
-          const oppCenter = [
-            (oppQuad[0][0] + oppQuad[2][0]) / 2,
-            (oppQuad[0][2] + oppQuad[2][2]) / 2,
-          ];
-          stopLines.push({ id: `stop-line-opp-${i}`, kind: "route-opposing", routeS: +oppS.toFixed(3), quad: oppQuad });
-          mainStopLines.push({ pt: oppCenter, dir: [-oppFrame.tx, -oppFrame.tz] });
-        }
-      }
-    }
-  }
-
-  // Signalized graph edge stop lines (cross streets & separated carriageways)
-  const graphNodeById = new Map((trafficGraph.nodes ?? []).map((n) => [n.id, n]));
-  const sigEdgeGroups = new Map();
-  for (const edge of trafficGraph.edges ?? []) {
-    const toNode = graphNodeById.get(edge.to);
-    if (!toNode?.signal || edge.length < 8 || edge.highway === "service") continue;
-    const gk = `${edge.wayId}:${edge.segmentIndex}:${edge.direction}:${edge.to}`;
-    if (!sigEdgeGroups.has(gk)) sigEdgeGroups.set(gk, []);
-    sigEdgeGroups.get(gk).push(edge);
-  }
-  let gIdx = 0;
-  for (const groupEdges of sigEdgeGroups.values()) {
-    groupEdges.sort((a, b) => a.lane - b.lane);
-    const refEdge = groupEdges[Math.floor(groupEdges.length / 2)];
-    const pts = refEdge.points ?? [];
-    if (pts.length < 2) continue;
-    const pPrev = pts.at(-2), pEnd = pts.at(-1);
-    const edx = pEnd[0] - pPrev[0], edz = pEnd[2] - pPrev[2];
-    const elen = Math.hypot(edx, edz) || 1;
-    const tx = edx / elen, tz = edz / elen;
-    const nx = -tz, nz = tx;
-    const cx = pEnd[0] - tx * 1.2, cz = pEnd[2] - tz * 1.2;
-    let bestStopD = Infinity, bestStopS = 0;
-    for (let i = 0; i < roadCenter.length; i += 2) {
-      const d = Math.hypot(roadCenter[i].x - cx, roadCenter[i].z - cz);
-      if (d < bestStopD) {
-        bestStopD = d;
-        bestStopS = nodes[i].s;
-      }
-    }
-    if (bestStopD < 14 && withinAnyOverpass(bestStopS)) continue;
-    if (mainStopLines.some((m) =>
-      Math.hypot(m.pt[0] - cx, m.pt[1] - cz) < 12
-      && m.dir[0] * tx + m.dir[1] * tz > 0.7
-    )) continue;
-    const lats = groupEdges.map((e) => {
-      const ep = e.points.at(-1);
-      return (ep[0] - cx) * nx + (ep[2] - cz) * nz;
-    });
-    const latA = Math.min(...lats) - LANE_WIDTH * 0.44;
-    const latB = Math.max(...lats) + LANE_WIDTH * 0.44;
-    const quad = makeBarQuad(cx, cz, tx, tz, nx, nz, latA, latB);
-    if (quad) {
-      stopLines.push({ id: `stop-line-graph-${gIdx++}`, kind: "graph", quad });
-    }
-  }
-
+function buildGraphLaneDividers() {
   // Multi-lane divider polylines for opposite separated carriageways (e.g. Kujo-dori EB)
   // and major cross streets not already covered by main trafficPaths.
   const mainTpSections = compiledSections();
@@ -4119,15 +3901,20 @@ function buildStopLinesAndDividers() {
         if (dd >= total) break;
       }
       if (divPts.length >= 2) {
-        graphLaneDividers.push({ id: `div-${gk}-${l}`, points: divPts });
+        graphLaneDividers.push({ id: `div-${gk}-${l}`, from: ea.from, to: ea.to, points: divPts });
       }
     }
   }
-  return { stopLines, graphLaneDividers };
+  return graphLaneDividers;
 }
-const extraMarkings = buildStopLinesAndDividers();
-roadOverlays.stopLines = extraMarkings.stopLines;
-roadOverlays.graphLaneDividers = extraMarkings.graphLaneDividers;
+const internalSignalLinks = dividedSignalLinks(junctionRoads);
+for (const edge of trafficGraph.edges) {
+  if (internalSignalLinks.has(edge.id)) edge.insideSignalJunction = true;
+}
+roadOverlays.stopLines = buildRoadStopLines(junctionRoads, roadOverlays.crosswalks, LANE_WIDTH, internalSignalLinks);
+roadOverlays.graphLaneDividers = buildGraphLaneDividers();
+projectRouteStopLines(compiledSignals, new RoutePath(nodes.map(node => [node.x, node.z])),
+  roadOverlays.stopLines, junctionRoads, nodes.map(node => node.y));
 // A PLATEAU seam may cut across a compiled NPC lane even when the adjacent
 // polygons describe one physical carriageway.  Emit the same narrow visible
 // asphalt patch used for the bus footprint; never collapse two lane centres
@@ -4184,11 +3971,6 @@ function compiledStructure(structure) {
   return result;
 }
 
-const autoLaneGuides = compileAutoLaneGuides(
-  route.autoLaneGuides ?? ctx.route.autoLaneGuides ?? [],
-  { stops, nodes, trafficPaths },
-);
-
 const network = {
   version: 2,
   generatedAt: new Date().toISOString(),
@@ -4208,7 +3990,6 @@ const network = {
   intersections: compiledIntersections,
   turnIntersections: compiledTurnIntersections,
   stops,
-  autoLaneGuides,
   structures: (route.elevations ?? []).map(compiledStructure),
   bridges: (route.bridges ?? []).map(railEdgesForBridge),
   railStructures: (route.railStructures ?? []).map(compiledRouteObject),
@@ -4234,7 +4015,11 @@ const network = {
 
 // The bus path and both lateral corners must be covered by selected PLATEAU
 // traffic surfaces.  This is intentionally a build failure, never a runtime fallback.
-setMarkedPriorityRoads(network, routeAlignedEdges, projectToRouteCenter);
-roadOverlays.stopLines = resolveRoadStopLines(network, new RoutePath(network.path));
+roadOverlays.junctionMarkings = setMarkedPriorityRoads(junctionRoads, osmSource);
+network.junctionMarkingVisits = routeMarkingVisits(roadOverlays.junctionMarkings, streets,
+  new RoutePath(raw.map(sample => sample.point), 2, network.surfaceS),
+  new RoutePath(network.surfacePath, 2, network.surfaceS));
+bindApproachControls(junctionRoads, trafficGraph);
+bindPaintedStopSigns(trafficGraph, roadOverlays.stopLines);
 writeJson(outputFile, network, { compact: true });
 console.log(JSON.stringify({ status: "driving-network-ok", output: outputFile, nodes: nodes.length, stops: stops.length, surfaces: network.selectedSurfaceIds.length, surfacePatches: surfacePatches.length }, null, 2));

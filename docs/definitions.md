@@ -5,7 +5,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 配置ルール:
 
 - `data/regions/<regionId>/` — 地域共通のデータ生成定義(`region.json`: PLATEAU設定・`projOrigin`・パイプライン既定値、`osm-patches/`: コリドー自動フィルタで路線に適用されるOSM補正カタログ)
-- `data/routes/<routeId>/route.json` — 路線固有の生成入力(OSMリレーションID、区間差し替え、停留所順/位置補正、制限速度ゾーン、車線誘導)
+- `data/routes/<routeId>/route.json` — 路線固有の生成入力(OSMリレーションID、区間差し替え、停留所順/位置補正、制限速度ゾーン)
 - `data/definitions/rivers.json` — 河川幅フォールバック定義(パイプラインとランタイム共用)
 - `src/data/definitions/` — ランタイム専用の定義(`regionRegistry.js` / `routeRegistry.js` 経由でロード)
 
@@ -41,7 +41,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 
 ### data/routes/<routeId>/route.json
 
-路線ごとの固有定義(`id`, `aliases`, `regionId`, `routeName`, `osm.relationId` / `southboundRelationId` / `segmentReplacements` / `extraQueryBboxes`, `stops`, `speedZones`, `autoLaneGuides`)。
+路線ごとの固有定義(`id`, `aliases`, `regionId`, `routeName`, `osm.relationId` / `southboundRelationId` / `segmentReplacements` / `extraQueryBboxes`, `stops`, `speedZones`)。
 
 ### data/definitions/rivers.json
 
@@ -50,6 +50,8 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 ## src/data/definitions/(ランタイム定義)
 
 ランタイム起動時は `src/route/routeRegistry.js` と `src/world/regionRegistry.js` を起点に `src/route/loadSession.js` (`loadSessionBundle`) が **Region（地域共通カタログ）**・**World（地図・道路網・自然・交通）**・**Route（路線・停留所・ダイヤ・放送・方向幕）** の3層に分離してロードします。地域共通のランドマーク・公園定義は `src/route/corridor.js` により路線コリドー距離で自動フィルタされます。
+
+停止線と交差点の優先関係は、Worldの生成時にOSMの進入路・標識、PLATEAUの道路幅、Regionの地図補正から決めます。バスも一般車も同じ物理停止線を使います。Routeは自系統が通る進入路の停止線を経路上の距離に換算し、停留所を基準に車線を移る位置を指定します。`npm run validate:shared-junctions` で、四条大宮を異なる道路から通過する2つの経路を比較できます。
 
 | ファイル | スコープ | 内容 | 主な消費者 |
 | --- | --- | --- | --- |
@@ -60,7 +62,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 | signals.json | Region | 信号位相(周期42s/青22s/黄3s)、フォールバック信号設定 | src/world/traffic/signals.js |
 | npc-vehicles.json | Region | NPC車5種(車種・塗色・寸法・最高速・物理クラス) | src/world/traffic/agents.js |
 | bus-routes.json | Region | 京都市バス実在運行系統カタログ(`SERVICES[]`: 系統番号・運賃種別色・方向幕・ウェイポイント・時刻表`schedule`) | src/world/traffic/busRoutes.js / agents.js |
-| route-semantics.json | Route | 系統番号、タイトルUIメタデータ、起終点、除外停留所、屋根付き停留所(`shelteredStops[]`)、汎用方向幕配列(`headsignPhases[]`)・対向車幕(`oncomingHeadsign`) | loadSession.js / destinationDisplay.js / screens.js / minimap.js |
+| route-semantics.json | Route | 系統番号、タイトルUIメタデータ、起終点、除外停留所、屋根付き停留所(`shelteredStops[]`)、停留所を起点とする自動運転の車線誘導(`autoLaneGuides[]`)、汎用方向幕配列(`headsignPhases[]`)・対向車幕(`oncomingHeadsign`) | loadSession.js / routeData.js / destinationDisplay.js / screens.js / minimap.js |
 | timetable.json | Route | 固定時刻表29エントリ(9:56二条駅西口発〜10:44久我石原町着) | src/game/timetable.js |
 | announcements.json | Route | 車内放送文言4種(`{stop}` は停留所名に置換) | src/audio/announcements.js |
 

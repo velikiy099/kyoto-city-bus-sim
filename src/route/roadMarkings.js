@@ -35,6 +35,19 @@ export function roadMarkingGaps(network, routeData = network) {
   ];
 }
 
+// The World owns the paint through every physical junction. End the
+// route's longitudinal lines on both sides, including on each later visit.
+export function junctionMarkingGaps(network, elevationAt) {
+  const junctions = new Map((network.overlays?.roads?.junctionMarkings ?? []).map(j => [j.node, j]));
+  const gaps = [];
+  for (const { node, s } of network.junctionMarkingVisits ?? []) {
+    const junction = junctions.get(node);
+    if (!junction || Math.abs(elevationAt(s) - junction.point[1]) >= 2) continue;
+    gaps.push({ from: s - junction.radius, to: s + junction.radius });
+  }
+  return gaps;
+}
+
 // Position the stripe outside the outermost running lane. Taper the shoulder
 // width, so a narrow road on the far side of a junction cannot pull the
 // edge line across several lanes of the approach.

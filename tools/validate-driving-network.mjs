@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { setApproachControls } from "./lib/junction-controls.mjs";
+import { TRAFFIC_GRAPH_VERSION } from "./lib/road-data-versions.mjs";
 import { compileBusRoutes } from "../src/world/traffic/busRoutes.js";
 import { createGraphRuntime, RouteCursor } from "../src/world/traffic/graph.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
@@ -83,7 +84,7 @@ assert(mainTrafficPaths.some((item) => item.laterals?.some((lateral) => Math.abs
 assert(network.trafficPaths?.some((item) => item.role === "merge"), "Connecting-road traffic paths were not compiled");
 assert(network.trafficGraph?.edges?.length > 500, "Unified OSM traffic graph was not compiled");
 assert(network.trafficGraph?.connectors?.length > 100, "Traffic graph junction connectors are missing");
-assert(network.trafficGraph.version >= 6, "Traffic graph predates junction approach widths and controls");
+assert(network.trafficGraph.version >= TRAFFIC_GRAPH_VERSION, "Traffic graph predates world-owned junction controls");
 assert(network.trafficGraph.edges.some(edge => edge.roadWidth > 0), "No carriageway widths compiled");
 {
   const ab = { wayId: 1, direction: 1, from: "a", to: "b", sourceFromNode: 1, sourceToNode: 3,

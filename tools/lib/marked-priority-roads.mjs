@@ -1,85 +1,188 @@
-import { roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../src/route/roadMarkings.js";
+// Use the physical OSM arms, before trimming lanes or choosing a bus service.
+// Model through-paint conservatively. Comparable roads (or uncertain markings)
+// leave an unpainted junction. Explicitly signed priority is independent of paint.
+const rank = { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, unclassified: 1 };
+const midpoint = (a, b) => a.map((v, i) => (v + b[i]) / 2);
+const dot = (a, b) => a.tx * b.tx + a.tz * b.tz;
 
-function markingCoverage(network) {
-  const gaps = roadMarkingGaps(network);
-  const markings = new Map();
-  for (const m of routeBoundaryMarkings(network)) {
-    const key = m.kind === "center" ? "center" : `${m.direction}:${m.first.lane}:${m.second.lane}`;
-    if (!markings.has(key)) markings.set(key, { direction: m.direction, runs: [], paint: [] });
-    const { runs, paint } = markings.get(key);
-    let previous = null, wasPaint = false;
-    for (const { s, marked, paint: painted } of routeBoundaryRows(m, network.nodes, gaps)) {
-      if (marked && previous != null) {
-        addInterval(runs, previous, s);
-        if (wasPaint && painted) addInterval(paint, previous, s);
+function fromJunction(lane, distance) {
+  const { points } = lane.edge, step = lane.incoming ? -1 : 1;
+  let i = lane.incoming ? points.length - 1 : 0;
+  while (i + step >= 0 && i + step < points.length) {
+    const a = points[i], b = points[i + step];
+    const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
+    if (length > 0 && distance <= length) return a.map((v, k) => v + (b[k] - v) * distance / length);
+    distance -= length;
+    i += step;
+  }
+  return points[i];
+}
+
+function allowsPaint(arm, direction) {
+  const tag = arm.tags[`lane_markings:${direction === 1 ? "forward" : "backward"}`] ?? arm.tags.lane_markings;
+  if (tag === "no") return false;
+  // A two-way street without mapped lanes is not evidence of a centre stripe.
+  return tag === "yes" || Number(arm.tags.lanes) >= 2 ||
+    Number(arm.tags["lanes:forward"] ?? 0) + Number(arm.tags["lanes:backward"] ?? 0) >= 2;
+}
+
+function roadArms(node, edges, roads) {
+  const arms = new Map();
+  for (const [ids, incoming] of [[node.incoming, true], [node.outgoing, false]]) {
+    for (const id of ids ?? []) {
+      const edge = edges.get(id);
+      if (!edge || edge.points.length < 2) continue;
+      const key = `${edge.wayId}:${edge.segmentIndex}`;
+      if (!arms.has(key)) {
+        const lane = { edge, incoming }, a = fromJunction(lane, 0), b = fromJunction(lane, 6);
+        const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
+        if (length < 0.1) continue;
+        arms.set(key, { tx: (b[0] - a[0]) / length, tz: (b[2] - a[2]) / length, y: a[1],
+          wayId: edge.wayId, name: edge.name, rank: rank[edge.highway] ?? 0, width: edge.roadWidth,
+          tags: roads.get(edge.wayId)?.tags ?? {}, incoming: [], outgoing: [] });
       }
-      previous = marked ? s : null;
-      wasPaint = painted;
+      arms.get(key)[incoming ? "incoming" : "outgoing"].push({ edge, incoming });
     }
   }
-  return [...markings.values()];
+  return [...arms.values()];
 }
 
-function addInterval(intervals, from, to) {
-  const last = intervals.at(-1);
-  if (last && last.to >= from) last.to = Math.max(last.to, to);
-  else intervals.push({ from, to });
+const signedYield = arm => arm.incoming.length > 0 && arm.incoming.every(lane => lane.edge.junctionControl);
+
+function dominant(main, side) {
+  return signedYield(side) ||
+    (main.rank > side.rank && (!main.width || !side.width || main.width >= side.width)) ||
+    (main.width > 0 && side.width > 0 && main.width >= side.width * 1.5 && main.width - side.width >= 2);
 }
 
-// Graph dividers on side streets stop at their trimmed lane ends. The main
-// road's centerline and lane boundaries are the markings drawn across nodes.
-export function setMarkedPriorityRoads(network, alignedEdges, projectToRouteCenter) {
-  const graph = network.trafficGraph;
-  const edges = new Map(graph.edges.map(edge => [edge.id, edge]));
-  const markings = markingCoverage(network);
-  const lanes = network.trafficPaths.filter(lane => lane.role === "main");
-  function arm(edge, incoming) {
-    const end = incoming ? edge.points.at(-1) : edge.points[0];
-    const next = incoming ? edge.points.at(-2) : edge.points[1];
-    const dx = (end[0] - next[0]) * (incoming ? 1 : -1);
-    const dz = (end[2] - next[2]) * (incoming ? 1 : -1);
-    const length = Math.hypot(dx, dz);
-    const tx = dx / length, tz = dz / length;
-    const result = { edge, tx, tz, y: end[1] };
-    if (!alignedEdges.has(edge.id) || !length) return result;
-    const p = projectToRouteCenter(end[0], end[2]);
-    const dot = tx * p.tx + tz * p.tz;
-    if (Math.abs(dot) < 0.85 || Math.abs(p.y - end[1]) > 1.5) return result;
-    const direction = Math.sign(dot);
-    // A parallel service road, or the other deck of a bridge, gets no
-    // priority from a stripe on the nearby route.
-    const followsLane = lanes.some(lane => {
-      if (lane.direction !== direction || (lane.active && (!lane.active[p.idx] || !lane.active[p.idx + 1]))) return false;
-      const [ax, az] = lane.points[p.idx], [bx, bz] = lane.points[p.idx + 1];
-      return Math.hypot(end[0] - ax - (bx - ax) * p.t, end[2] - az - (bz - az) * p.t) <= 2.2;
+// Each lane row is sorted from the road centre toward the curb. For an
+// undivided road, lane 0 is the innermost lane in the physical World graph.
+function throughMarkings(first, second, radius) {
+  const markings = [];
+  function add(kind, a, b, lanes) {
+    if (!lanes.length || [...a, ...b].some(lane => lane.edge.length < radius)) return;
+    const approaches = lanes.map(lane => lane.edge).filter(edge => !edge.junctionControl);
+    if (!approaches.length) return;
+    const steps = Math.ceil(radius);
+    const points = Array.from({ length: steps * 2 + 1 }, (_, i) => {
+      const d = radius * (i - steps) / steps;
+      const pair = d < 0 ? a : b;
+      if (i === steps) return midpoint(midpoint(fromJunction(a[0], 0), fromJunction(a[1], 0)),
+        midpoint(fromJunction(b[0], 0), fromJunction(b[1], 0)));
+      return midpoint(fromJunction(pair[0], Math.abs(d)), fromJunction(pair[1], Math.abs(d)));
     });
-    if (followsLane) Object.assign(result, { s: p.s, direction });
-    return result;
+    if (Math.hypot(points.at(-1)[0] - points[0][0], points.at(-1)[2] - points[0][2]) < radius) return;
+    markings.push({ kind, points, approachEdges: approaches.map(e => e.id).sort() });
   }
+  for (const arm of [first, second]) {
+    arm.incoming.sort((a, b) => a.edge.lane - b.edge.lane);
+    arm.outgoing.sort((a, b) => a.edge.lane - b.edge.lane);
+  }
+  const noDivider = arm => ["no", "median", "kerb", "barrier"].includes(arm.tags.divider);
+  if (first.incoming.length && first.outgoing.length && second.incoming.length && second.outgoing.length &&
+      [first, second].every(arm => !noDivider(arm) && allowsPaint(arm, 1) && allowsPaint(arm, -1))) {
+    add("center", [first.incoming[0], first.outgoing[0]], [second.incoming[0], second.outgoing[0]],
+      [...first.incoming, ...second.incoming]);
+  }
+  for (const [a, b] of [[first, second], [second, first]]) {
+    if (!a.incoming.length || !b.outgoing.length || !allowsPaint(a, a.incoming[0].edge.direction) ||
+        !allowsPaint(b, b.outgoing[0].edge.direction)) continue;
+    for (let i = 1; i < Math.min(a.incoming.length, b.outgoing.length); i++) {
+      add("lane", [a.incoming[i - 1], a.incoming[i]], [b.outgoing[i - 1], b.outgoing[i]], a.incoming);
+    }
+  }
+  return markings;
+}
+
+function hasCrosswalk(source, node, radius) {
+  const [x, z] = node.point;
+  return (source.crossings ?? []).some(crossing => {
+    if (crossing.tags?.crossing === "unmarked") return false;
+    return crossing.points?.some(([bx, bz], i, points) => {
+      const [ax, az] = points[Math.max(0, i - 1)];
+      const dx = bx - ax, dz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      return Math.hypot(ax + t * dx - x, az + t * dz - z) < radius + 2;
+    });
+  });
+}
+
+export function setMarkedPriorityRoads(graph, source) {
+  const edges = new Map(graph.edges.map(edge => [edge.id, edge]));
+  const roads = new Map((source.roads ?? []).map(way => [way.id, way]));
+  const junctions = [];
   for (const node of graph.nodes) {
-    const incoming = node.incoming.map(id => edges.get(id)).filter(Boolean);
-    if (!incoming.some(edge => alignedEdges.has(edge.id))) continue;
-    const entries = incoming.map(edge => arm(edge, true));
-    const exits = node.outgoing.map(id => edges.get(id)).filter(Boolean).map(edge => arm(edge, false));
-    const centerS = projectToRouteCenter(...node.point).s;
-    for (const entry of entries) {
-      if (!entry.direction || entry.edge.priorityRoad || entry.edge.junctionControl) continue;
-      const crossing = [...entries, ...exits].filter(other =>
-        Math.abs(entry.tx * other.tx + entry.tz * other.tz) < 0.85 && Math.abs(other.y - entry.y) < 1.5);
-      if (!crossing.length) continue;
-      const halfWidth = Math.max(2, ...crossing.map(other =>
-        (other.edge.roadWidth ?? 4) / (2 * Math.abs(entry.tx * other.tz - entry.tz * other.tx))));
-      for (const exit of exits) {
-        if (exit.direction !== entry.direction || (exit.s - entry.s) * entry.direction < -0.5) continue;
-        if (entry.tx * exit.tx + entry.tz * exit.tz < 0.85) continue;
-        const from = Math.min(entry.s, exit.s, centerS - halfWidth);
-        const to = Math.max(entry.s, exit.s, centerS + halfWidth);
-        const crosses = markings.some(marking =>
-          (!marking.direction || marking.direction === entry.direction) &&
-          marking.runs.some(run => run.from <= from && run.to >= to) &&
-          marking.paint.some(stroke => stroke.from < to && stroke.to > from));
-        if (crosses) { entry.edge.priorityRoad = true; break; }
+    const arms = roadArms(node, edges, roads);
+    if (!arms.some((a, i) => arms.slice(i + 1).some(b => Math.abs(dot(a, b)) < 0.85 && Math.abs(a.y - b.y) < 2))) continue;
+    const radius = Math.max(3.5, ...arms.map(a => (a.width ?? 5) / 2 + 1));
+    const junction = { node: node.id, point: [node.point[0], arms[0].y, node.point[1]], radius, markings: [] };
+    junctions.push(junction);
+    // Leave the pedestrian crossing itself and signal-controlled junctions clear.
+    if (node.signal || hasCrosswalk(source, node, radius)) continue;
+    for (const [i, a] of arms.entries()) {
+      for (const b of arms.slice(i + 1)) {
+        if (dot(a, b) > -0.92 || Math.abs(a.y - b.y) >= 2 ||
+            (a.wayId !== b.wayId && (!a.name || a.name !== b.name))) continue;
+        const sides = arms.filter(side => Math.abs(dot(a, side)) < 0.85 && Math.abs(a.y - side.y) < 2);
+        if (!sides.length || !sides.every(side => dominant(a, side) && dominant(b, side))) continue;
+        // Lane counts establish paint along the street, but not its continuity
+        // across a four-arm junction. A signed minor approach or a designated
+        // through road provides that additional evidence.
+        if (sides.length > 1 && !sides.every(signedYield) &&
+            ![...a.incoming, ...b.incoming].some(lane => lane.edge.priorityRoad)) continue;
+        for (const marking of throughMarkings(a, b, radius)) {
+          junction.markings.push(marking);
+          for (const id of marking.approachEdges) edges.get(id).priorityRoad = true;
+        }
       }
     }
   }
+  return junctions;
+}
+
+// A junction can reach across a median or frontage road in plan view. Mask
+// the service's paint only when its source path switches between two OSM
+// segments joined at this node. Use the rendered surface to position the gap.
+export function routeMarkingVisits(junctions, streets, reference, surface) {
+  const segments = streets.flatMap(street => street.segmentPoints.slice(1).map(([bx, bz], i) => {
+    const [ax, az] = street.segmentPoints[i], dx = bx - ax, dz = bz - az;
+    return { street, ax, az, dx, dz, length: Math.hypot(dx, dz),
+      minX: Math.min(ax, bx), maxX: Math.max(ax, bx), minZ: Math.min(az, bz), maxZ: Math.max(az, bz) };
+  }));
+  const visits = [];
+  for (const { node, point: [x, , z], radius } of junctions) {
+    const passes = surface.nearbyPasses([x, z], radius);
+    if (!passes.length) continue;
+    const range = 2 * radius + 6;
+    const nearby = segments.filter(p => p.length && p.minX <= x + range && p.maxX >= x - range &&
+      p.minZ <= z + range && p.maxZ >= z - range);
+    const connected = street => street && (street.fromKey === node || street.toKey === node);
+    function streetAt(s) {
+      const [px, pz] = reference.getPoint(s), [tx, tz] = reference.getTangent(s);
+      let street = null, best = Infinity;
+      for (const p of nearby) {
+        const t = Math.max(0, Math.min(1, ((px - p.ax) * p.dx + (pz - p.az) * p.dz) / p.length ** 2));
+        const distance = Math.hypot(px - p.ax - t * p.dx, pz - p.az - t * p.dz);
+        // At a turn the original route may have a rounded corner. Prefer
+        // the road following the service's direction at a shared endpoint.
+        const alignment = Math.abs((tx * p.dx + tz * p.dz) / p.length);
+        const score = distance + 2 * (1 - alignment);
+        if (score < best) { street = p.street; best = score; }
+      }
+      return street;
+    }
+    for (const pass of passes) {
+      const from = Math.max(0, pass.s - radius), to = Math.min(reference.length, pass.s + radius);
+      let previous = streetAt(from);
+      for (let s = from; s < to; s += 1) {
+        const street = streetAt(Math.min(s + 1, to));
+        if (street !== previous && connected(previous) && connected(street)) {
+          visits.push({ node, s: +pass.s.toFixed(3) });
+          break;
+        }
+        previous = street;
+      }
+    }
+  }
+  return visits;
 }

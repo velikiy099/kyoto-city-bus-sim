@@ -1,5 +1,3 @@
-import kyoto18 from "../../data/routes/kyoto-18/route.json" with { type: "json" };
-
 export const DEFAULT_ROUTE_ID = "kyoto-18";
 
 export const ROUTES = {
@@ -8,7 +6,6 @@ export const ROUTES = {
     aliases: ["18"],
     regionId: "kyoto",
     label: "18号系統 (二条駅西口 → 久我石原町)",
-    autoLaneGuides: kyoto18.autoLaneGuides ?? [],
     loadRawRoute: () => import("../data/routes/kyoto-18/route.json").then((m) => m.default),
     drivingNetworkUrl: (base = "/") => `${base}world/routes/kyoto-18/generated/driving-network.json`,
     worldManifestUrl: (base = "/") => `${base}world/routes/kyoto-18/world-manifest.json`,

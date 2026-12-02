@@ -8,9 +8,10 @@
  *
  * データ出典: © OpenStreetMap contributors (ODbL)
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
+import { OSM_ROAD_SOURCE_VERSION } from "./lib/road-data-versions.mjs";
 import {
   computeLatLonBounds,
   filterBridgesForRoute,
@@ -109,6 +110,16 @@ const ALL_FORCE_PLAIN_CURVES = IX_PATCHES.FORCE_PLAIN_CURVE_ANCHORS ?? [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function writeGeneratedFile(path, contents) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, contents);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 // Overpass はレート制限(429)が頻発するためミラー横断+バックオフで再試行する
 async function fetchJson(_url, body) {
   let lastErr = null;
@@ -124,7 +135,12 @@ async function fetchJson(_url, body) {
         },
         body: body ? new URLSearchParams({ data: body }) : undefined,
       });
-      if (res.ok) return res.json();
+      if (res.ok) {
+        const data = await res.json();
+        // Overpass can return a partial result with HTTP 200 after a timeout.
+        if (data.remark || !Array.isArray(data.elements)) throw new Error(data.remark || "Missing OSM elements");
+        return data;
+      }
       const text = await res.text().catch(() => "");
       lastErr = new Error(
         `HTTP ${res.status} for ${url}${text ? `: ${text.slice(0, 300)}` : ""}`,
@@ -200,7 +216,7 @@ async function refreshRiverRelationCache(path, riverRel) {
   }
   const output = { ...cached, elements: [...merged.values()] };
   mkdirSync(CACHE, { recursive: true });
-  writeFileSync(path, JSON.stringify(output));
+  writeGeneratedFile(path, JSON.stringify(output));
   console.log(`  merged OSM relation ${relId} into tools/cache/${path.split("/cache/").at(-1)}`);
   return output;
 }
@@ -216,7 +232,7 @@ function loadCachedOrFetch(file, query) {
   console.log(`  fetching from Overpass: ${file} ...`);
   return fetchJson(null, query).then((data) => {
     mkdirSync(CACHE, { recursive: true });
-    writeFileSync(path, JSON.stringify(data));
+    writeGeneratedFile(path, JSON.stringify(data));
     return data;
   });
 }
@@ -414,6 +430,10 @@ const VISUAL_TAG_KEYS = [
   "lanes",
   "lanes:forward",
   "lanes:backward",
+  "lane_markings",
+  "lane_markings:forward",
+  "lane_markings:backward",
+  "divider",
   "width",
   "priority_road",
   "priority_road:forward",
@@ -1890,7 +1910,7 @@ ${routeNodesQuery}
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"="crossing"];
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"~"^(footway|steps|pedestrian)$"]["bridge"="yes"];
   way(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["barrier"="hedge"];
-  node(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"~"^(traffic_signals|stop|give_way)$"];
+  node(around.routeNodes:${OSM_VISUAL_CORRIDOR_METERS})["highway"="traffic_signals"];
   way["highway"~"${visualRoadPattern}"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["footway"="sidewalk"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["highway"] ["sidewalk"](${visualSouth},${visualWest},${visualNorth},${visualEast});
@@ -1898,7 +1918,7 @@ ${routeNodesQuery}
   way["highway"="crossing"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["highway"~"^(footway|steps|pedestrian)$"]["bridge"="yes"](${visualSouth},${visualWest},${visualNorth},${visualEast});
   way["barrier"="hedge"](${visualSouth},${visualWest},${visualNorth},${visualEast});
-  node["highway"~"^(traffic_signals|stop|give_way)$"](${visualSouth},${visualWest},${visualNorth},${visualEast});
+  node["highway"="traffic_signals"](${visualSouth},${visualWest},${visualNorth},${visualEast});
 );
 out body geom;`,
   );
@@ -2069,9 +2089,17 @@ out body geom;`,
       (e) => e.type === "way" && e.geometry?.length > 1,
     ),
   );
-  const visualNodes = byId(
-    visualData.elements.filter((e) => e.type === "node"),
-  );
+  // Older visual-road caches include the way geometry but only requested
+  // signal nodes. Fetch the stop/yield signs on those same physical ways.
+  const controlWays = visualWays.filter(way => VISUAL_ROAD_TYPES.includes(way.tags?.highway));
+  const signData = controlWays.length ? await loadCachedOrFetch(
+    `${CACHE_PREFIX}_junction_signs.json`,
+    `[out:json][timeout:90];way(id:${controlWays.map(way => way.id).join(",")});node(w)["highway"~"^(stop|give_way)$"];out body;`,
+  ) : { elements: [] };
+  const visualNodes = byId([
+    ...signData.elements,
+    ...visualData.elements.filter(e => e.type === "node" && e.tags?.highway === "traffic_signals"),
+  ]);
   const signalNodes = byId([
     ...roadData.elements.filter(
       (e) => e.type === "node" && e.tags?.highway === "traffic_signals",
@@ -2299,10 +2327,10 @@ async function main() {
   const osmVisual = buildOsmVisualSource(visualWays, visualNodes, origin);
   const osmVegetation = buildOsmVegetationSource(vegetationElements, origin);
   mkdirSync(dirname(OSM_VISUAL_OUT), { recursive: true });
-  writeFileSync(
+  writeGeneratedFile(
     OSM_VISUAL_OUT,
     JSON.stringify({
-      version: 2,
+      version: OSM_ROAD_SOURCE_VERSION,
       generatedAt: new Date().toISOString(),
       source: {
         provider: "OpenStreetMap",
@@ -2739,7 +2767,7 @@ async function main() {
     osmStationRoads: osmVisual.stationRoads,
   };
   mkdirSync(dirname(OUT), { recursive: true });
-  writeFileSync(OUT, JSON.stringify(out));
+  writeGeneratedFile(OUT, JSON.stringify(out));
 
   // ---- 検証ログ ----
   console.log("\n=== 生成結果 ===");

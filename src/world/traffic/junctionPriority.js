@@ -33,16 +33,18 @@ export function yieldsTo(own, other) {
   return order < 0 || (order === 0 && Math.sin(other.heading - own.heading) < 0);
 }
 
-function busRouteMovement(runtime, path, elevationAt, node, movements) {
-  const near = path.closestS(node.point);
-  if (near.dist > 15) return null;
+function busRouteMovement(runtime, path, elevationAt, node, movements, near, start, end) {
+  const project = (point, hint, range) => {
+    const lo = Math.max(start, hint - range), hi = Math.min(end, hint + range);
+    return path.closestS(point, (lo + hi) / 2, (hi - lo) / 2);
+  };
   // Match both the approach lane and exit lane. A parallel road, side street
   // or a road crossing on another level must not impose a stop on the bus.
   const match = (id, entering) => {
     const item = runtime.paths.get(id);
     if (!item) return null;
     const spot = runtime.sample(item, entering ? Math.max(0, item.length - 7) : Math.min(7, item.length));
-    const proj = path.closestS([spot.x, spot.z], near.s, 45);
+    const proj = project([spot.x, spot.z], near.s, 45);
     const [tx, tz] = path.getTangent(proj.s);
     const alignment = tx * Math.sin(spot.heading) + tz * Math.cos(spot.heading);
     if (proj.dist > 4.5 || alignment < 0.78 ||
@@ -57,11 +59,11 @@ function busRouteMovement(runtime, path, elevationAt, node, movements) {
     if (a == null || b == null || a + b >= bestScore) continue;
     const item = runtime.paths.get(movement.edge.id);
     const end = item.points.at(-1);
-    const entry = path.closestS([end[0], end[2]], near.s, 45).s;
+    const entry = project([end[0], end[2]], near.s, 45).s;
     const stop = runtime.sample(item, movement.edge.junctionStopDistance ?? item.length);
-    const line = path.closestS([stop.x, stop.z], entry, Math.max(45, item.length)).s;
+    const line = project([stop.x, stop.z], entry, Math.max(45, item.length)).s;
     const exit = runtime.paths.get(movement.connector.to).points[0];
-    const exitS = path.closestS([exit[0], exit[2]], near.s, 45).s;
+    const exitS = project([exit[0], exit[2]], near.s, 45).s;
     if (exitS + 1 < entry) continue;
     best = { movement, line, entry, exit: Math.max(entry + 1, exitS) };
     bestScore = a + b;
@@ -90,8 +92,13 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
       }
     }
     if (node.point && atNode.length && path.closestS) {
-      const approach = busRouteMovement(runtime, path, elevationAt, node, atNode);
-      if (approach) route.push(approach);
+      const passes = path.nearbyPasses(node.point, 15);
+      for (const [i, near] of passes.entries()) {
+        const start = i ? (passes[i - 1].s + near.s) / 2 : 0;
+        const end = i + 1 < passes.length ? (near.s + passes[i + 1].s) / 2 : path.length;
+        const approach = busRouteMovement(runtime, path, elevationAt, node, atNode, near, start, end);
+        if (approach) route.push(approach);
+      }
     }
   }
   route.sort((a, b) => a.line - b.line);
@@ -201,7 +208,8 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   const limits = new Map();
   function busEntries(bus) {
     const entries = [];
-    for (const { movement: m, line, entry, exit } of route) {
+    for (const visit of route) {
+      const { movement: m, line, entry, exit } = visit;
       const toLine = line - (bus.s + BUS_FRONT_OFFSET);
       if (toLine > horizon) break;
       if (bus.s - CFG.bus.rearOverhang >= exit) continue;
@@ -209,7 +217,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
       if (Math.hypot(bus.x - x, bus.z - z) > 9 || (toLine > 0 && headingDot(bus.heading, m.heading) < 0.55)) continue;
       const toEntry = entry - (bus.s + BUS_FRONT_OFFSET);
       const inside = toEntry < -0.1;
-      entries.push({ m, distance: toEntry, toSign: toLine, inside, speed: bus.speed, actor: busId });
+      entries.push({ m, visit, distance: toEntry, toSign: toLine, inside, speed: bus.speed, actor: busId });
       if (!inside) break;
     }
     return entries;
@@ -365,8 +373,8 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
     function add(entries, actor) {
       const pending = entries.find(e => !e.inside);
       if (!pending) stopVisits.delete(actor);
-      else if (stopVisits.get(actor)?.movement !== pending.m.id) {
-        stopVisits.set(actor, { movement: pending.m.id, arrived: time, served: false });
+      else if (stopVisits.get(actor)?.movement !== (pending.visit ?? pending.m.id)) {
+        stopVisits.set(actor, { movement: pending.visit ?? pending.m.id, arrived: time, served: false });
       }
       for (const entry of entries) {
         if (!groups.has(entry.m.node)) groups.set(entry.m.node, []);

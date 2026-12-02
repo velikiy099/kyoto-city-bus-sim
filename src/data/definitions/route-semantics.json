@@ -13,6 +13,35 @@
   "fareSummary": "後乗り・前降り・運賃230円均一。",
   "excludedStops": ["上鳥羽村山町"],
   "shelteredStops": ["二条駅西口"],
+  "autoLaneGuides": [
+    {
+      "label": "九条大宮右折",
+      "fromStop": "九条大宮",
+      "fromOffsetM": 2,
+      "holdFromOffsetM": 24,
+      "holdToOffsetM": 54,
+      "toOffsetM": 88,
+      "laneIndex": 1
+    },
+    {
+      "label": "千本十条右折",
+      "fromStop": "千本十条",
+      "fromOffsetM": 4,
+      "holdFromOffsetM": 26,
+      "holdToOffsetM": 57,
+      "toOffsetM": 68,
+      "target": "rightmost"
+    },
+    {
+      "label": "小枝橋東詰右折",
+      "fromStop": "小枝橋",
+      "fromOffsetM": 365,
+      "holdFromOffsetM": 405,
+      "holdToOffsetM": 464,
+      "toOffsetM": 491,
+      "target": "rightmost"
+    }
+  ],
   "headsignPhases": [
     {
       "id": "initial",

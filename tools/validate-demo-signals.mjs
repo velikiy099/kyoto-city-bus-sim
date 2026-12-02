@@ -69,6 +69,23 @@ const nearby = buildSignals(new Group(), path, { signals: [
   { s: 330, stopLineS: 310 },
   { s: 300, stopLineS: null },
 ] });
+// Shijō-Ōmiya has an oblique main head as well as the eastbound cross head.
+// A few degrees of curve between the bus and adjacent NPC lane must not
+// put vehicles using that same stop line on different phases.
+const east = new RoutePath([[0, 0], [600, 0]]);
+const heads = [["main", 45], ["main", 0], ["cross", 90]].map(([kind, degrees], i) => ({
+  kind, face: degrees * Math.PI / 180, pole: [i, 0], head: [i, 0],
+}));
+const shared = buildSignals(new Group(), east, { signals: [{ s: 320, stopLineS: 300, signalNodes: ["junction"], heads }] });
+shared.attachNodes({ nodeById: new Map([["junction", { id: "junction", signal: true, point: [320, 0] }]]) });
+for (const [seconds, red] of [[0, true], [28, false]]) {
+  shared.signals[0].phase = seconds;
+  shared.update(0, target - 20, 0);
+  assert.equal(shared.redStopTarget(target - 20, 0) != null, red);
+  assert.equal(shared.shouldNpcStop("junction", 88 * Math.PI / 180, seconds), red);
+  assert.equal(shared.shouldNpcStop("junction", 92 * Math.PI / 180, seconds), red);
+  assert.equal(shared.shouldNpcStop("junction", 0, seconds), !red);
+}
 for (const signal of nearby.signals) signal.phase = 26;
 nearby.update(0);
 assert.equal(nearby.redStopTarget(220, 8), signalStopLineS(300) - BUS_FRONT_OFFSET - SIGNAL_STOP_GAP,

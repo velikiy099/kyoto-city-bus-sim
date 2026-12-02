@@ -1,4 +1,3 @@
-import { resolveRoadStopLines } from "../world/traffic/stopLines.js";
 import { compileAutoLaneGuides } from "./autoLaneGuides.js";
 import { RoutePath } from "./path.js";
 
@@ -8,13 +7,11 @@ let activeRuntime = null;
 
 /**
  * Runtime reads only the compiled driving network for driving geometry, road
- * height, stop poses and traffic semantics. `raw` is retained solely for
- * non-driving OSM metadata (building/vegetation source records, rivers).
+ * height and stop poses. The selected service supplies its stop exclusions and
+ * lane guide definitions. `raw` contains route metadata and OSM scenery.
  */
-export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}, laneGuideDefinitions) {
+export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}) {
   const path = new RoutePath(drivingNetwork.path ?? []);
-  const roads = drivingNetwork.overlays?.roads;
-  if (roads?.stopLines?.length) roads.stopLines = resolveRoadStopLines(drivingNetwork, path);
   const surfacePath = new RoutePath(
     drivingNetwork.surfacePath ?? drivingNetwork.path ?? [],
     2,
@@ -43,15 +40,9 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
   }));
   const excludedStops = semantics?.excludedStops ?? [];
   const shelteredStops = new Set(semantics?.shelteredStops ?? []);
-  // Apply the current guide definitions to the lane geometry even when the
-  // local driving network was generated with an older version of the route.
-  let autoLaneGuides = drivingNetwork.autoLaneGuides ?? [];
-  if (laneGuideDefinitions) {
-    const { nodes, trafficPaths, stops } = drivingNetwork;
-    autoLaneGuides = nodes && trafficPaths && stops
-      ? compileAutoLaneGuides(laneGuideDefinitions, drivingNetwork)
-      : autoLaneGuides.filter(guide => laneGuideDefinitions.some(def => (def.label ?? "guide") === guide.label));
-  }
+  const stops = (drivingNetwork.stops ?? [])
+    .filter((stop) => !excludedStops.includes(stop.name))
+    .map((stop) => (shelteredStops.has(stop.name) ? { ...stop, shelter: true } : stop));
 
   const route = {
     name: raw?.routeName ?? semantics?.routeTitle ?? "",
@@ -60,9 +51,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     path,
     surfacePath,
     terminalStop: raw?.terminalStop ?? null,
-    stops: (drivingNetwork.stops ?? [])
-      .filter((stop) => !excludedStops.includes(stop.name))
-      .map((stop) => (shelteredStops.has(stop.name) ? { ...stop, shelter: true } : stop)),
+    stops,
     bridges: drivingNetwork.bridges ?? [],
     rivers: raw?.rivers ?? [],
     waterPolygons: raw?.waterPolygons ?? [],
@@ -74,7 +63,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     intersections: drivingNetwork.intersections ?? [],
     turnIntersections: drivingNetwork.turnIntersections ?? [],
     signals: drivingNetwork.signals ?? [],
-    autoLaneGuides,
+    autoLaneGuides: compileAutoLaneGuides(semantics?.autoLaneGuides ?? [], stops, drivingNetwork),
     osmVegetation,
     railStructures: drivingNetwork.railStructures ?? [],
     elevations: drivingNetwork.structures ?? [],

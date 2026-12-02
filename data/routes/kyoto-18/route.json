@@ -156,34 +156,5 @@
     { "fromStop": "羅城門", "toStop": "赤池", "limit": 40 },
     { "fromStop": "赤池", "toStop": "久我", "limit": 50 },
     { "fromStop": "久我", "toStop": null, "limit": 40 }
-  ],
-  "autoLaneGuides": [
-    {
-      "label": "九条大宮右折",
-      "fromStop": "九条大宮",
-      "fromOffsetM": 2,
-      "holdFromOffsetM": 24,
-      "holdToOffsetM": 54,
-      "toOffsetM": 88,
-      "laneIndex": 1
-    },
-    {
-      "label": "千本十条右折",
-      "fromStop": "千本十条",
-      "fromOffsetM": 4,
-      "holdFromOffsetM": 26,
-      "holdToOffsetM": 55,
-      "toOffsetM": 68,
-      "target": "rightmost"
-    },
-    {
-      "label": "小枝橋東詰右折",
-      "fromStop": "小枝橋",
-      "fromOffsetM": 365,
-      "holdFromOffsetM": 405,
-      "holdToOffsetM": 464,
-      "toOffsetM": 491,
-      "target": "rightmost"
-    }
   ]
 }

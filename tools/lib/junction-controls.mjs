@@ -43,6 +43,7 @@ export function setApproachControls(graph, source) {
       const hit = projectSign(edge.points, x, z);
       if (i !== end && hit.distance > 5 + (edge.roadWidth ?? 8) / 2) continue;
       edge.junctionControl = control;
+      edge.junctionSignPoint = sign.point;
       edge.junctionStopDistance = i === end ? edge.length : hit.arc;
       break;
     }
@@ -64,4 +65,19 @@ function projectSign(points, x, z) {
     arc += length;
   }
   return { arc: +stopDistance.toFixed(3), distance: closest };
+}
+
+// Map World signs and through-markings onto the trimmed navigation lanes.
+// A clipped road ending before the physical junction does not inherit its sign.
+export function bindApproachControls(physical, navigation) {
+  const edges = new Map(physical.edges.map(edge => [edge.id, edge]));
+  for (const edge of navigation.edges) {
+    const arm = edges.get(edge.id);
+    if (!arm || edge.to !== arm.to) continue;
+    if (arm.priorityRoad) edge.priorityRoad = true;
+    if (!arm.junctionControl) continue;
+    edge.junctionControl = arm.junctionControl;
+    const [x, z] = arm.junctionSignPoint;
+    edge.junctionStopDistance = arm.junctionStopDistance === arm.length ? edge.length : projectSign(edge.points, x, z).arc;
+  }
 }

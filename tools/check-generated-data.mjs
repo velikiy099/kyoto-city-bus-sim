@@ -1,76 +1,54 @@
 import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { ROUTES } from "../src/route/routeRegistry.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
+import { OSM_ROAD_SOURCE_VERSION, TRAFFIC_GRAPH_VERSION } from "./lib/road-data-versions.mjs";
 
-const REQUIRED_TRAFFIC_GRAPH_VERSION = 7;
-const ctx = loadPipelineContext(routeIdFromArgv());
-const requiredFiles = [
-  ctx.paths.routeFile,
-  ctx.paths.drivingNetwork,
-  ctx.paths.terrainGrid,
-  ctx.paths.routeElevation,
-  ctx.paths.osmVisualSource,
-  ctx.paths.worldManifest,
-  ctx.paths.plateauBuildings,
-  ctx.paths.plateauTransportation,
-  ctx.paths.plateauTerrain,
-  ctx.paths.plateauBridges,
-  ctx.paths.plateauWater,
-  ctx.paths.plateauVegetation,
-  ctx.paths.plateauFurniture,
-  ctx.paths.osmOverlays,
-];
+function checkRoute(routeId) {
+  const { paths } = loadPipelineContext(routeId);
+  const required = [
+    paths.routeFile, paths.drivingNetwork, paths.terrainGrid, paths.routeElevation,
+    paths.osmVisualSource, paths.worldManifest, paths.plateauBuildings, paths.plateauTransportation,
+    paths.plateauTerrain, paths.plateauBridges, paths.plateauWater, paths.plateauVegetation,
+    paths.plateauFurniture, paths.osmOverlays,
+  ];
+  const missing = required.filter(file => !existsSync(resolveRoot(file)));
+  if (missing.length) {
+    throw new Error(`生成データが不足しています (${routeId}):\n${missing.map(file => `- ${file}`).join("\n")}`
+      + `\nnpm run build-data -- --route-id ${routeId}、npm run world:download、npm run world:build -- --route-id ${routeId} を実行してください。`);
+  }
 
-const missingFiles = requiredFiles.filter((relPath) => !existsSync(resolveRoot(relPath)));
+  const output = resolveRoot(paths.drivingNetwork);
+  const network = JSON.parse(readFileSync(output, "utf8"));
+  const version = Number(network.trafficGraph?.version ?? 0);
+  if (version >= TRAFFIC_GRAPH_VERSION && Array.isArray(network.junctionMarkingVisits)) return;
+  if (!Number.isFinite(version) || version < 5) {
+    throw new Error(`古い走行地図です (${routeId}, v${version})。npm run build-data -- --route-id ${routeId} と npm run world:build -- --route-id ${routeId} を実行してください。`);
+  }
 
-if (missingFiles.length === 0) {
-  let network = null;
+  const run = (script, ...args) => execFileSync(process.execPath,
+    [resolveRoot(script), "--route-id", routeId, ...args], { stdio: "inherit" });
+  const source = JSON.parse(readFileSync(resolveRoot(paths.osmVisualSource), "utf8"));
+  if (!(source.version >= OSM_ROAD_SOURCE_VERSION) || !Array.isArray(source.junctionControls)) {
+    console.log(`${routeId} のOSM道路・標識データを更新します。`);
+    run("tools/build-route-data.mjs");
+  }
+  console.log(`${routeId} の停止線と交差点優先を再生成します。`);
+  const temporary = `${output}.${process.pid}.tmp`;
   try {
-    network = JSON.parse(readFileSync(resolveRoot(ctx.paths.drivingNetwork), "utf8"));
-  } catch (error) {
-    console.error(`生成データの読み込みに失敗しました (${ctx.paths.drivingNetwork}): ${error?.message ?? error}`);
-    process.exit(1);
+    run("tools/world/build-driving-network.mjs", "--output", temporary);
+    renameSync(temporary, output);
+  } finally {
+    rmSync(temporary, { force: true });
   }
-  const graphVersion = Number(network?.trafficGraph?.version ?? 0);
-  if (graphVersion >= REQUIRED_TRAFFIC_GRAPH_VERSION) {
-    process.exit(0);
-  }
-  if (graphVersion >= 5) {
-    // Recompile cached maps with the current lane geometry and controls.
-    const output = resolveRoot(ctx.paths.drivingNetwork);
-    const temporary = `${output}.${process.pid}.tmp`;
-    console.log("既存の地図から車線と交差点の走行データを更新します。");
-    try {
-      execFileSync(process.execPath, [resolveRoot("tools/world/build-driving-network.mjs"),
-        "--route-id", ctx.routeId, "--output", temporary], { stdio: "inherit" });
-      renameSync(temporary, output);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
-    process.exit(0);
-  }
-  console.error(
-    `生成データが古いバージョンです (${ctx.routeId}: trafficGraph v${graphVersion} < 必須 v${REQUIRED_TRAFFIC_GRAPH_VERSION})。`
-    + "交差点の進入路とNPC交通のデータを更新してください。",
-  );
-  console.error("\n次のコマンドで走行ネットワークを再生成してください:");
-  console.error(`- node tools/world/build-driving-network.mjs --route-id ${ctx.routeId}`);
-  console.error(`- または npm run world:build -- --route-id ${ctx.routeId}`);
-  process.exit(1);
 }
 
-console.error(`生成データが不足しています (${ctx.routeId})。次のファイルが見つかりません:`);
-for (const relPath of missingFiles) {
-  console.error(`- ${relPath}`);
+// A production build can launch every registered service via ?route=.
+// A targeted CLI check still only needs the requested route's assets.
+const targeted = process.argv.slice(2).some(arg => /^--route(?:-id)?(?:=|$)/.test(arg));
+try {
+  for (const id of targeted ? [routeIdFromArgv()] : Object.keys(ROUTES)) checkRoute(id);
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
 }
-
-console.error("\n次の手順でデータを再生成してください:");
-console.error(
-  `1. npm run build-data -- --route-id ${ctx.routeId} … OSM経路データ生成(初回はネットワーク必須、tools/cache があればオフライン可)`,
-);
-console.error("2. npm run world:download … PLATEAU CityGML ZIP取得(数GB、初回のみ)");
-console.error(
-  `3. npm run world:build -- --route-id ${ctx.routeId} … ワールドデータ生成(data/work/plateau/selected が既にあれば --skip-extract で選択展開を省略可)`,
-);
-
-process.exitCode = 1;

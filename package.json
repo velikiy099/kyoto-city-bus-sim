@@ -29,7 +29,8 @@
     "validate:scenery-collisions": "node tools/validate-scenery-collisions.mjs",
     "validate:game-checkpoints": "node tools/validate-game-checkpoints.mjs",
     "rebuild:route-elevation": "node tools/rebuild-route-elevation-from-grid.mjs",
-    "validate:bridge-water-alignment": "node tools/validate-bridge-water-alignment.mjs"
+    "validate:bridge-water-alignment": "node tools/validate-bridge-water-alignment.mjs",
+    "validate:shared-junctions": "node tools/validate-route-lane-guides.mjs && node tools/validate-shared-junctions.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

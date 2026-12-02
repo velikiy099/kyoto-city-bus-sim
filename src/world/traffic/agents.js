@@ -28,7 +28,7 @@ const DEFAULT_NPC_VEHICLES = [
  */
 export function createTrafficAgents(scene, path, runtime, events = {}, signalsApi, spawner) {
   const world = events?.world ?? {};
-  bindTrafficStopLines(runtime, world.drivingNetwork, path);
+  bindTrafficStopLines(runtime, world.drivingNetwork);
   const elevationAt = world.elevationAt ?? (() => 0);
   const laneCenterAt = world.laneCenterAt ?? (() => 0);
   const vehicleSpecs =

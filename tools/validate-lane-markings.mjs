@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Scene } from "three";
 import { createRouteRuntime } from "../src/route/routeData.js";
-import { roadMarkingGaps } from "../src/route/roadMarkings.js";
-import { routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
+import { junctionMarkingGaps, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
 import { PlateauWorldRenderer } from "../src/world/declarative/PlateauWorldRenderer.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
 
@@ -11,6 +10,22 @@ const { paths } = loadPipelineContext("kyoto-18");
 const network = JSON.parse(fs.readFileSync(paths.drivingNetwork, "utf8"));
 const { nodes, routeReferencePath } = network;
 const { route } = createRouteRuntime({}, network);
+// The frontage streets on both sides of Ōmiya-dōri and the eastbound
+// driveway on Kujō-dōri have their own junctions, beside this service.
+const boundaryGaps = [...roadMarkingGaps(network), ...junctionMarkingGaps(network, s => {
+  const i = nodes.findIndex(node => node.s >= s);
+  return (nodes[i] ?? nodes.at(-1)).y;
+})];
+for (const [kind, s, nearbyJunction] of [
+  ["center", 3991.1, "osm:2090717801"], ["center", 3997.7, "osm:306332352"],
+  ["lane", 4753.4, "osm:1712604651"],
+]) {
+  assert.ok(network.overlays.roads.junctionMarkings.some(j => j.node === nearbyJunction));
+  assert.ok(network.junctionMarkingVisits.every(j => j.node !== nearbyJunction));
+  assert.ok(routeBoundaryMarkings(network).some(m => m.kind === kind && s >= m.from && s <= m.to &&
+    [...routeBoundaryRows(m, nodes, boundaryGaps)].some(row => row.paint && Math.abs(s - row.s) < 1)),
+  `The service carriageway must retain its ${kind} marking beside ${nearbyJunction}`);
+}
 const scene = new Scene();
 // Encode route distance in the height of each vertex. The same renderer and
 // triangle indices as the game determine which strips actually have paint.

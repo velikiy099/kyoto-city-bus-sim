@@ -57,6 +57,32 @@ export class RoutePath {
     return Math.atan2(cross, dot) / (2 * lookahead);
   }
 
+  /** Return one nearest route distance for each separate pass within a physical radius. */
+  nearbyPasses([x, z], radius) {
+    const passes = [];
+    let active = null;
+    for (let i = 0; i + 1 < this.points.length; i++) {
+      const [ax, az] = this.points[i], [bx, bz] = this.points[i + 1];
+      if (x < Math.min(ax, bx) - radius || x > Math.max(ax, bx) + radius ||
+          z < Math.min(az, bz) - radius || z > Math.max(az, bz) + radius) {
+        active = null;
+        continue;
+      }
+      const dx = bx - ax, dz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      const distance = Math.hypot(ax + t * dx - x, az + t * dz - z);
+      if (distance <= radius) {
+        if (!active) { active = { dist: Infinity, s: 0 }; passes.push(active); }
+        if (distance < active.dist) {
+          active.dist = distance;
+          active.s = this.cum[i] + t * (this.cum[i + 1] - this.cum[i]);
+        }
+      }
+      if (Math.hypot(bx - x, bz - z) > radius) active = null;
+    }
+    return passes;
+  }
+
   /**
    * 位置 → 最近傍の弧長 s と横偏差(進行方向左が負/右が正)
    * hintS 近傍(±window)のみ探索。hintS=null なら全探索。

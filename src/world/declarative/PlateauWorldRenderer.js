@@ -1,4 +1,4 @@
-import { roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
+import { junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
@@ -376,6 +376,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
   if (!network?.nodes?.length || !paths.length) return [];
   const distances = network.nodes.map((node) => node.s);
   const markingGaps = roadMarkingGaps(network, routeData);
+  const boundaryGaps = [...markingGaps, ...junctionMarkingGaps(network, routeHeightAtS)];
   const edgePaths = [-1, 1].map(side => roadEdgeMarking(network, paths, side));
   const segmentIndex = s => {
     let lo = 0, hi = distances.length - 1;
@@ -409,7 +410,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
     if (!groups.has(kind)) groups.set(kind, { positions: [], indices: [] });
     const target = groups.get(kind);
     let row = 0;
-    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, markingGaps)) {
+    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, boundaryGaps)) {
       if (!paint) {
         row = 0;
         continue;
@@ -931,20 +932,11 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     }
   }
   if (details.stopLines?.length) {
-    const elevatedStructures = (network?.structures ?? []).filter((st) => Number(st.height) > 0);
     const stopPositions = [];
     const stopIndices = [];
     for (const stopLine of details.stopLines) {
       const quad = stopLine.quad ?? [];
       if (quad.length < 4) continue;
-      if (stopLine.kind === "graph" && routePath && elevatedStructures.length) {
-        const cx = (quad[0][0] + quad[2][0]) / 2;
-        const cz = (quad[0][2] + quad[2][2]) / 2;
-        const pr = routePath.closestS([cx, cz]);
-        if (elevatedStructures.some((st) => pr.s >= st.from && pr.s <= st.to && pr.dist < 14)) {
-          continue;
-        }
-      }
       const base = stopPositions.length / 3;
       for (const [x, y, z] of quad) stopPositions.push(x, y + 0.064, z);
       stopIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -959,11 +951,17 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       result.push(stopMesh);
     }
   }
-  if (details.graphLaneDividers?.length) {
+  const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));
+  const through = [...junctions.values()].flatMap(junction => junction.markings);
+  for (const [kind, dividers] of [
+    ["lane", [...(details.graphLaneDividers ?? []), ...through.filter(line => line.kind === "lane")]],
+    ["center", through.filter(line => line.kind === "center")],
+  ]) {
     const divPositions = [];
     const divIndices = [];
     const divHalfW = 0.075;
-    for (const divider of details.graphLaneDividers) {
+    for (const divider of dividers) {
+      const ends = [junctions.get(divider.from), junctions.get(divider.to)].filter(Boolean);
       const pts = divider.points ?? [];
       if (pts.length < 2) continue;
       let dist = 0;
@@ -971,7 +969,8 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       for (let i = 0; i < pts.length; i++) {
         const pt = pts[i];
         if (i > 0) dist += Math.hypot(pt[0] - pts[i - 1][0], pt[2] - pts[i - 1][2]);
-        const paintOn = (dist % 10) <= 5.0;
+        const paintOn = (kind === "center" || dist % 10 <= 5) && !ends.some(({ point, radius }) =>
+          Math.abs(point[1] - pt[1]) < 2 && Math.hypot(point[0] - pt[0], point[2] - pt[2]) < radius);
         const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
         const dx = b[0] - a[0], dz = b[2] - a[2];
         const len = Math.hypot(dx, dz) || 1;
@@ -995,14 +994,14 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       divGeo.setIndex(divIndices);
       divGeo.computeVertexNormals();
       const divMat = new THREE.MeshBasicMaterial({
-        color: 0xf4f4f0,
+        color: kind === "center" ? 0xe5a817 : 0xf4f4f0,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
       const divMesh = new THREE.Mesh(divGeo, divMat);
-      divMesh.name = "osm-graph-lane-dividers";
+      divMesh.name = kind === "center" ? "world-junction-centerlines" : "osm-graph-lane-dividers";
       result.push(divMesh);
     }
   }

@@ -1,7 +1,7 @@
-export function compileAutoLaneGuides(definitions, { stops, nodes, trafficPaths }) {
-  const mainForward = trafficPaths
-    .filter((item) => item.role === "main" && item.direction === 1)
-    .sort((a, b) => a.lane - b.lane);
+export function compileAutoLaneGuides(definitions, stops, { nodes = [], trafficPaths = [] }) {
+  if (!definitions.length || !nodes.length) return [];
+  const mainForward = trafficPaths.filter((item) => item.role === "main" && item.direction === 1);
+  if (!mainForward.length) return [];
   const guides = [];
   for (const cfgGuide of definitions) {
     const anchorStop = cfgGuide.fromStop ? stops.find((st) => st.name === cfgGuide.fromStop) : null;
