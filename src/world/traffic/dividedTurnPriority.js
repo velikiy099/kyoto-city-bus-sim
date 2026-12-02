@@ -115,6 +115,27 @@ export function createDividedTurnPriority(runtime, signals, turnConflict, route,
           limits.set(a.car, { stopDistance: 0, speed: 0 });
           continue;
         }
+        // Hold traffic approaching a divided junction before its first node when a
+        // crossing vehicle already inside the far side blocks the curved path.
+        if (front < 0) {
+          for (const b of group) {
+            if (a === b || (a.p.parts.length === 1 && b.p.parts.length === 1)) continue;
+            if (Math.abs(Math.cos(a.p.heading - b.p.heading)) >= 0.7) continue;
+            const theirFront = b.d + b.car.length / 2;
+            if (theirFront <= 0.1 || b.p.queuedPastLine) continue;
+            const bStop = b.p.parts[0].signalStops?.find(stop => stop.node === b.p.first.node && stop.distance > 0);
+            if (bStop && theirFront <= bStop.distance + 0.1 &&
+                signals.shouldNpcStop?.(b.p.first.node, b.p.heading, time)) continue;
+            const shared = turnConflict(a.p.first, a.car, b.p.first, b.car, a.p.parts, b.p.parts);
+            if (!shared) continue;
+            const theirs = turnConflict(b.p.first, b.car, a.p.first, a.car, b.p.parts, a.p.parts);
+            if (!theirs || b.d > theirs.last + 0.65 || a.d >= shared.first) continue;
+            const distance = Math.max(0, Math.min(-front - 3.2, shared.first - a.d - 0.75));
+            const old = limits.get(a.car);
+            if (old) old.stopDistance = Math.min(old.stopDistance, distance);
+            else limits.set(a.car, { stopDistance: distance, speed: Infinity });
+          }
+        }
         if (!Number.isFinite(a.p.turnStart)) continue;
         for (const b of group) {
           if (a === b || (a.p.parts.length === 1 && b.p.parts.length === 1) ||

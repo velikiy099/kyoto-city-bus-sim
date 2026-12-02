@@ -12,6 +12,7 @@ import { createJunctionPriority } from "../src/world/traffic/junctionPriority.js
 import { createJunctionQueue } from "../src/world/traffic/junctionQueue.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
+import { autoSteerTargetS } from "../src/bus/autoSteering.js";
 import { demoTrafficGap } from "../src/world/traffic/demoClearance.js";
 import { loadPipelineContext, resolveRoot } from "./lib/pipeline-context.mjs";
 
@@ -299,7 +300,7 @@ assert.equal(clearedKuga.size, 3, "All three approaches must drain after the thr
 // At Jonangumichi the two lanes of one 5.9 m road bend sharply. A bus
 // cannot clear the oncoming car once both have entered the tightest part.
 globalThis.window = { addEventListener() {} };
-const { autoDriveInput, limitTrafficApproach } = await import("../src/debug.js");
+const { autoDriveInput, limitSignalApproach, limitTrafficApproach } = await import("../src/debug.js");
 delete globalThis.window;
 const world = createRouteRuntime({}, network);
 const curvePath = world.route.path;
@@ -430,5 +431,58 @@ for (let frame = 0; frame < 25 / dt; frame++) {
 for (const { car, exit } of kamitobaCars) {
   assert.equal(car.cursor.current.id, exit, `Vehicle at osm:305554691 stalled on ${car.cursor.current.id}`);
 }
+
+// At 千本通(岩ノ本町付近) (osm:315739541 + osm:1315986172), a right-turning truck
+// committed inside the far node on a continuous turn must not deadlock against
+// the southbound bus receiving green on main.
+const iwaTraffic = createTrafficAgents(new Scene(), curvePath, runtime, { npcVehicleDefs: vehicles, world }, medianSignals, spawner);
+const iwaSig = medianSignals.signals.find(s => s.signalNodes?.includes("osm:315739541"));
+function verifyIwanomotochoClearance(truckOffset, startS, initialBusSpeed) {
+  iwaTraffic.reset();
+  if (iwaSig) iwaSig.phase = 0;
+  medianSignals.update(0.01, startS, initialBusSpeed);
+  const truck = iwaTraffic.agents.find(a => a.physics === "truck");
+  const entry = truckOffset >= 0 && runtime.connectorsByEdge.get(southbound[0]).find(m => m.to === southbound[1]);
+  const seq = entry ? [entry.id, ...southbound.slice(1)] : southbound;
+  const first = runtime.paths.get(seq[0]);
+  truck.cursor = new RouteCursor(runtime, first, entry ? 0 : first.length + truckOffset, seq, 0, true);
+  truck.cursor.ensureHorizon(60);
+  if (entry) truck.cursor.advance(truckOffset);
+  const tp = truck.cursor.pose();
+  truck.outer.position.set(tp.x, tp.y + 0.04, tp.z);
+  truck.outer.rotation.y = truck.displayHeading = tp.heading;
+  truck.active = true;
+  truck.v = 0;
+
+  let busS = startS;
+  const bus = new BusPhysics(...curvePath.getPoint(busS), Math.atan2(...curvePath.getTangent(busS)));
+  bus.v = initialBusSpeed;
+  const busAxleToCenter = B.length / 2 - B.rearOverhang;
+  let clearedTruck = false;
+  for (let frame = 0; frame < 30 / dt && !(busS > 7170 && clearedTruck); frame++) {
+    if (iwaSig && iwaSig.phase > 18) iwaSig.phase = 0;
+    medianSignals.update(dt, busS, bus.v);
+    const [fx, fz] = bus.forward;
+    const center = [bus.x + fx * busAxleToCenter, bus.z + fz * busAxleToCenter, world.elevationAt(busS) + B.height / 2];
+    const lat = world.laneCenterAt(busS);
+    const hit = iwaTraffic.update(dt, busS, center, bus.v, bus.heading, lat);
+    assert.equal(hit, false, "Bus and right-turning truck at Iwanomotocho must not collide");
+    const lookaheadS = autoSteerTargetS(bus, curvePath, busS);
+    const redS = medianSignals.redStopTarget(busS, bus.v);
+    const yieldS = iwaTraffic.junctionStopTarget(busS);
+    const junctionS = Math.min(redS ?? Infinity, yieldS ?? Infinity);
+    const leadInfo = iwaTraffic.leadGapAhead(busS, lat, 80, bus, world.laneCenterAt, true);
+    const axes = autoDriveInput(bus, curvePath, busS, null, lat, iwaTraffic.junctionSpeedLimit(), world.route.speedLimitAt, lookaheadS, dt);
+    if (Number.isFinite(junctionS)) limitSignalApproach(bus, junctionS - busS, axes, dt);
+    if (leadInfo != null) limitTrafficApproach(bus, leadInfo.gap, leadInfo.speed, axes, dt);
+    bus.step(dt, axes);
+    busS = curvePath.closestS([bus.x, bus.z], busS, 40).s;
+    if (truck.cursor.current.id === southbound[2] && truck.cursor.distance > 3) clearedTruck = true;
+  }
+  assert.ok(clearedTruck, "Right-turning truck inside Iwanomotocho must finish its turn");
+  assert.ok(busS > 7170, `Bus stalled at Iwanomotocho s=${busS.toFixed(2)}`);
+}
+verifyIwanomotochoClearance(-1.3, 7115, 5);
+verifyIwanomotochoClearance(0.3, 7138.5, 0);
 
 console.log("NPC crossing, turning clearance and diagonal merge checks passed");

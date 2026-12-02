@@ -371,11 +371,17 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
   // If a vehicle is already too far forward and pins a turning vehicle, both
   // drivers can end up waiting on each other. Allow the bus to clear only
   // when every priority holder is stopped for it, directly or via that queue.
-  function clearBlockedTurn(group, waits, stoppedForBus) {
+  function clearBlockedTurn(group, waits, stoppedForBus, time) {
     const self = group.find(a => a.actor === busId && waits.has(a));
-    if (!self || self.distance >= yieldSetback - 1 || self.m.signal) return;
+    if (!self) return;
+    if (self.m.signal) {
+      if (signals.shouldNpcStop(self.m.node, self.m.heading, time)) return;
+      if (self.distance >= yieldSetback + 0.5) return;
+    } else if (self.distance >= yieldSetback - 1) {
+      return;
+    }
     const visit = stopVisits.get(busId);
-    if (self.m.edge.junctionControl === "stop" && !visit.served) return;
+    if (!self.m.signal && self.m.edge.junctionControl === "stop" && !visit.served) return;
     const blockers = waits.get(self);
     if (visit.clearing && blockers.every(b => visit.clearing.has(b.actor) && b.speed < 0.4)) {
       self.limit.stopDistance = Infinity;
@@ -467,7 +473,7 @@ export function createJunctionPriority(runtime, path, signals, elevationAt) {
           speed: approachSpeed,
         };
       }
-      clearBlockedTurn(group, waits, stoppedForBus);
+      clearBlockedTurn(group, waits, stoppedForBus, time);
       resolveStandstill(group, waits);
       for (const a of group) {
         if (!a.limit) continue;
