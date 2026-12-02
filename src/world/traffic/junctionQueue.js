@@ -88,13 +88,24 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict, tur
     const sameDirection = [], fromMedian = [];
     const node = runtime.nodeById.get(move.node);
     if (node?.signal && runtime.edgeEndHeading) {
+      const dividedCrossing = sharedTurnNodes.has(move.node);
+      const approach = runtime.edgeById.get(move.from);
       const heading = runtime.edgeEndHeading.get(move.from);
       for (const id of node.incoming ?? []) {
+        // Green releases adjacent lanes together, including where their
+        // turns feed a single exit lane on an ordinary junction.
+        const otherEdge = runtime.edgeById.get(id);
+        if (!dividedCrossing && (id === move.from || approach?.wayId == null ||
+            otherEdge?.wayId !== approach.wayId || otherEdge.from !== approach.from)) continue;
         const median = medians.get(id);
         const alignment = Math.cos(runtime.edgeEndHeading.get(id) - heading);
         const parallel = alignment > 0.86;
         if (!parallel && (!median || medians.has(move.from))) continue;
         for (const other of runtime.connectorsByEdge.get(id) ?? []) {
+          if (!dividedCrossing) {
+            if (parallel && other.to === move.to) sameDirection.push(other);
+            continue;
+          }
           if (!sharesSpace(move, other)) continue;
           if (parallel) sameDirection.push(other);
           // An opposing right turn can be waiting on the median for this
@@ -137,7 +148,7 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict, tur
       if (distance > 40) break;
       const move = item.connector, median = medians.get(move?.to);
       const nose = distance - agent.length / 2;
-      if (sharedTurnNodes.has(move?.node) && distance > 0 && crossingOccupied(move, agent, nose, buckets)) return Math.max(0, nose - minGap);
+      if (move && distance > 0 && crossingOccupied(move, agent, nose, buckets)) return Math.max(0, nose - minGap);
       if (median && median.length < agent.length + 2 * minGap) {
         const turnsOnEntry = rightTurn(move);
         if (median.oncoming && distance > 0 && oncomingFirst(median, agent, nose, move, buckets, time)) {

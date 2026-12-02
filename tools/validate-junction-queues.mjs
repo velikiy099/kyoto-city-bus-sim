@@ -173,6 +173,36 @@ runFleet(3302955451, 34);
 // crossing before the phase changes. They must stay put on red, then clear.
 runFleet(735695361, 30, 30);
 runFleet(564208755, 40, 30);
+
+// At Jujo-Shin-Senbon parallel traffic gets the same green. A car changing
+// lanes across the junction and a truck staying in that lane share one exit.
+const approach = "way-378126065-2-f-lane-";
+const medianLane = "way-968070107-0-f-lane-";
+const mergeRoutes = [
+  [approach + 0, medianLane + 1, "way-968070110-8-r-lane-0"],
+  [approach + 1, medianLane + 1, "way-968070106-1-f-lane-0"],
+];
+const separate = place(1, [approach + 0, medianLane + 0], rt.paths.get(approach + 0).length - 7);
+const parallel = place(2, mergeRoutes[1], rt.paths.get(approach + 1).length - 6);
+assert.equal(gapAgainst(separate, parallel), Infinity, "Independent exit lanes may proceed on green together");
+traffic.reset();
+for (const sig of signals.signals) sig.phase = 0;
+const mergingPair = mergeRoutes.map((route, i) => place(i + 1, route, rt.paths.get(route[0]).length - 60, 3.5));
+const mergeCenter = rt.nodeById.get(rt.edgeById.get(approach + 0).to).point;
+const mergeS = path.closestS(mergeCenter).s;
+for (let t = 0; t < 65 && mergingPair.some(car => car.active); t += dt) {
+  signals.update(dt, mergeS, 0);
+  traffic.update(dt, mergeS, [mergeCenter[0] + 34, mergeCenter[1] + 13, 500], 0, 0, 65);
+  if (mergingPair.every(car => car.active)) {
+    assert.equal(orientedBoxesOverlap(box(mergingPair[0]), box(mergingPair[1])), false,
+      "Parallel approaches must enter the same exit lane one at a time");
+  }
+  for (const [i, car] of mergingPair.entries()) {
+    if (car.cursor.current.id === mergeRoutes[i].at(-1) && car.cursor.distance > 12) car.active = false;
+  }
+}
+assert.ok(mergingPair.every(car => !car.active), "Both vehicles must clear the shared exit");
+
 // At Kujo-Omiya the first connector crosses one carriageway straight, then
 // the right turn crosses the far one. A low-speed right turn must finish
 // braking while the second oncoming car still has the shared lane.
