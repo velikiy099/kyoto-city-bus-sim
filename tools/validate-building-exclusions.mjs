@@ -131,23 +131,29 @@ if (ctx.routeId === "kyoto-18") {
     "Shimotoba east housing must not be excluded by park/river masks",
   );
 
-  // Toji: exactly 5 buildings matching custom GLB models are excluded; Kodo/Jikido/Miedo/Kanjoin remain
+  // Toji: 5 custom GLB buildings + 1 east-north wall replacement are excluded; Kodo/Jikido/Miedo/Kanjoin remain
   const tojiPos = landmarkDefs.TOJI_POS;
+  const eastNorthWall = landmarkDefs.TOJI_REFS?.buildingExclusions?.eastNorthWall;
+  const tojiAnchors = [
+    ...Object.values(tojiPos),
+    ...(eastNorthWall ? [eastNorthWall] : []),
+  ];
   const tojiExclEntries = landmarkExcl.filter((e) =>
-    Object.values(tojiPos).some((p) => p.x === e.x && p.z === e.z),
+    tojiAnchors.some((p) => p.x === e.x && p.z === e.z),
   );
-  assert.equal(tojiExclEntries.length, 5, "Expected 5 individual Toji GLB exclusions");
+  assert.equal(tojiExclEntries.length, 6, "Expected 6 individual Toji exclusions (5 GLBs + east-north wall)");
   const excludedAtToji = buildings.filter((b) => isBuildingExcluded(b, tojiExclEntries));
   assert.deepEqual(
     excludedAtToji.map((b) => b.id).sort(),
     [
       "bldg_05e0f78c-9115-4472-babb-0ba715460f02", // Pagoda
+      "bldg_08b8c6bd-f177-4f52-ac22-2e68b47d7493", // East north wall replacement
       "bldg_324e7112-55ff-49aa-90f8-e6a40c039892", // Kondo
       "bldg_53e44ed1-a558-4121-b476-9543f518d355", // Todaimon
       "bldg_b170a8f2-e19d-4806-87a7-d50193e8862c", // Keigamon
       "bldg_d6db3424-78ab-4a6a-994f-1c383846d977", // Nandaimon
     ],
-    "Toji must exclude only the 5 PLATEAU buildings replaced by custom GLB models",
+    "Toji must exclude only the 5 GLB buildings and the east-north wall building",
   );
   for (const preservedId of [
     "bldg_f1daae71-2f47-426c-84e1-5105ac280c70", // Kodo

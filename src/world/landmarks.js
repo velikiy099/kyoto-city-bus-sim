@@ -139,6 +139,7 @@ function buildToji(scene, path, defs, collisions) {
 
   const { nandaimon, todaimon, keigamon } = pos;
   const northZ = Math.min(refs.bounds.northRefZ, keigamon.z - keigamon.halfGap - 2);
+  const eastNorthZ = Math.min(northZ, refs.bounds.eastNorthZ ?? northZ);
   const eastX = todaimon.x;
   const southZ = nandaimon.z;
   const westX = refs.bounds.westX;
@@ -183,10 +184,8 @@ function buildToji(scene, path, defs, collisions) {
     const baseY = g.position.y;
     const localYAt = (wx, wz) => terrainHeightAtWorld(wx, wz) - baseY;
     const cornerTransforms = [
-      { x: westX - cx, y: localYAt(westX, northZ), z: northZ - cz, ry: 0 },
       { x: westX - cx, y: localYAt(westX, southZ), z: southZ - cz, ry: Math.PI / 2 },
       { x: eastX - cx, y: localYAt(eastX, southZ), z: southZ - cz, ry: Math.PI },
-      { x: eastX - cx, y: localYAt(eastX, northZ), z: northZ - cz, ry: -Math.PI / 2 },
     ];
     const bayTransforms = [];
     const buttressTransforms = [];
@@ -226,11 +225,10 @@ function buildToji(scene, path, defs, collisions) {
       }
     };
 
-    queueWallRun(true, northZ, westX, eastX, Math.PI, false, true, true);
-    queueWallRun(false, westX, northZ, southZ, -Math.PI / 2, false, true, true);
+    queueWallRun(false, westX, northZ, southZ, -Math.PI / 2, false, false, true);
     queueWallRun(true, southZ, westX, nandaimon.x - nandaimon.halfGap, 0, false, true, false);
     queueWallRun(true, southZ, nandaimon.x + nandaimon.halfGap, eastX, 0, false, false, true);
-    queueWallRun(false, eastX, northZ, keigamon.z - keigamon.halfGap, Math.PI / 2, true, true, false);
+    queueWallRun(false, eastX, eastNorthZ, keigamon.z - keigamon.halfGap, Math.PI / 2, true, false, false);
     queueWallRun(false, eastX, keigamon.z + keigamon.halfGap, todaimon.z - todaimon.halfGap, Math.PI / 2, true, false, false);
     queueWallRun(false, eastX, todaimon.z + todaimon.halfGap, southZ, Math.PI / 2, true, false, true);
 
@@ -251,13 +249,25 @@ function buildToji(scene, path, defs, collisions) {
     halfD: exclSizes[key]?.halfD ?? fallbackHalfD,
   });
   const keigamonRadius = refs.keigamonExclusion?.radius;
-  return [
+  const tojiExclusions = [
     tojiExcl(pos.pagoda, "pagoda", 14, 14),
     tojiExcl(pos.kondo, "kondo", 25, 17),
     tojiExcl(nandaimon, "nandaimon", 14, 11),
     tojiExcl(todaimon, "todaimon", 8, 10),
     tojiExcl(keigamon, "keigamon", keigamonRadius ?? 8, keigamonRadius ?? 10),
   ];
+  if (exclSizes.eastNorthWall || eastNorthZ < northZ) {
+    const enw = exclSizes.eastNorthWall;
+    const segEnd = keigamon.z - keigamon.halfGap;
+    tojiExclusions.push({
+      type: "obb",
+      x: enw?.x ?? eastX,
+      z: enw?.z ?? (eastNorthZ + segEnd) / 2,
+      halfW: enw?.halfW ?? 5,
+      halfD: enw?.halfD ?? Math.abs(segEnd - eastNorthZ) / 2 + 1,
+    });
+  }
+  return tojiExclusions;
 }
 
 /** 遠景タワー */

@@ -8,7 +8,7 @@
     "keigamon": { "x": 618.51, "z": -799.26, "halfGap": 6.07, "note": "慶賀門(外装側壁±6.07m, 屋根全長16.6m)" }
   },
   "TOJI_REFS": {
-    "bounds": { "northRefZ": -792.8, "westX": 361.04 },
+    "bounds": { "northRefZ": -792.8, "eastNorthZ": -815.0, "westX": 361.04 },
     "corridorRadiusM": 450,
     "keigamonExclusion": { "radius": 10, "note": "PLATEAU側の門建物 bldg_b170a8f2(高さ8.3m)をGLBと重ならないよう個別除外" },
     "buildingExclusions": {
@@ -16,7 +16,8 @@
       "kondo": { "halfW": 25, "halfD": 17 },
       "nandaimon": { "halfW": 14, "halfD": 11 },
       "todaimon": { "halfW": 8, "halfD": 10 },
-      "keigamon": { "halfW": 8, "halfD": 10 }
+      "keigamon": { "halfW": 8, "halfD": 10 },
+      "eastNorthWall": { "x": 618.1, "z": -811.6, "halfW": 5, "halfD": 5 }
     }
   },
   "TERMINUS_LOTS": [
