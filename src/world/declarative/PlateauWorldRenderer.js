@@ -1,6 +1,6 @@
 import { centerMarkingGaps, junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
-import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
+import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, distToPolyline, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
 
 const DEFAULT_MATERIALS = {
@@ -1875,17 +1875,103 @@ function appendBuilding(building, positions, indices, heightAt, collisions) {
   }
 }
 
-function buildingMeshes(document, exclusions, heightAt, collisions) {
-  const groups = new Map();
-  const excluded = (building) => exclusions.some((entry) => {
+function distToClosedPolygonEdge(x, z, polygon) {
+  let best = Infinity;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[j];
+    const b = polygon[i];
+    const abx = b[0] - a[0];
+    const abz = b[1] - a[1];
+    const ab2 = abx * abx + abz * abz || 1e-9;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * abx + (z - a[1]) * abz) / ab2));
+    best = Math.min(best, Math.hypot(x - (a[0] + abx * t), z - (a[1] + abz * t)));
+  }
+  return best;
+}
+
+export function prepareExclusions(exclusions) {
+  return (exclusions ?? []).map((entry) => {
+    if (!entry) return entry;
+    if (entry.type === "polygon" && Array.isArray(entry.polygon) && entry.polygon.length >= 3) {
+      const margin = Number(entry.margin ?? 0);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of entry.polygon) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      return {
+        ...entry,
+        margin,
+        _bounds: { minX: minX - margin, maxX: maxX + margin, minZ: minZ - margin, maxZ: maxZ + margin },
+      };
+    }
+    if (entry.type === "polyline" && Array.isArray(entry.points) && entry.points.length >= 2) {
+      const hw = Number(entry.halfWidth ?? 0);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, z] of entry.points) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      return {
+        ...entry,
+        halfWidth: hw,
+        _bounds: { minX: minX - hw, maxX: maxX + hw, minZ: minZ - hw, maxZ: maxZ + hw },
+      };
+    }
+    return entry;
+  });
+}
+
+export function isBuildingExcluded(building, exclusions) {
+  const center = building.center ?? [0, 0];
+  const cx = center[0];
+  const cz = center[1];
+  return (exclusions ?? []).some((entry) => {
+    if (!entry) return false;
     if (entry.buildingClass != null && building.attributes?.class !== entry.buildingClass) return false;
     if (entry.maxHeight != null && Number(building.height ?? Infinity) > entry.maxHeight) return false;
     if (entry.maxStoreys != null && Number(building.attributes?.storeysAboveGround ?? 0) > entry.maxStoreys) return false;
-    const center = building.center ?? [0, 0];
-    return (center[0] - entry.x) ** 2 + (center[1] - entry.z) ** 2 < entry.r ** 2;
+
+    if (entry.type === "obb") {
+      const dx = cx - entry.x;
+      const dz = cz - entry.z;
+      const ry = entry.rotationY ?? 0;
+      const c = Math.cos(ry);
+      const s = Math.sin(ry);
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+      return Math.abs(lx) <= entry.halfW && Math.abs(lz) <= entry.halfD;
+    }
+
+    if (entry.type === "polygon") {
+      if (!Array.isArray(entry.polygon) || entry.polygon.length < 3) return false;
+      const b = entry._bounds;
+      if (b && (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ)) return false;
+      if (pointInPolygon(center, entry.polygon)) return true;
+      const margin = Number(entry.margin ?? 0);
+      return margin > 0 && distToClosedPolygonEdge(cx, cz, entry.polygon) < margin;
+    }
+
+    if (entry.type === "polyline") {
+      if (!Array.isArray(entry.points) || entry.points.length < 2) return false;
+      const b = entry._bounds;
+      if (b && (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ)) return false;
+      return distToPolyline(cx, cz, entry.points) < Number(entry.halfWidth ?? 0);
+    }
+
+    return (cx - entry.x) ** 2 + (cz - entry.z) ** 2 < entry.r ** 2;
   });
+}
+
+function buildingMeshes(document, exclusions, heightAt, collisions) {
+  const groups = new Map();
+  const preparedExclusions = prepareExclusions(exclusions);
   for (const building of document.features ?? []) {
-    if (excluded(building)) continue;
+    if (isBuildingExcluded(building, preparedExclusions)) continue;
     const name = building.material ?? "lowrise";
     if (!groups.has(name)) groups.set(name, { positions: [], indices: [] });
     const target = groups.get(name);

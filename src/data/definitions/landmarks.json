@@ -10,7 +10,14 @@
   "TOJI_REFS": {
     "bounds": { "northRefZ": -792.8, "westX": 361.04 },
     "corridorRadiusM": 450,
-    "keigamonExclusion": { "radius": 10, "note": "PLATEAU側の門建物 bldg_b170a8f2(高さ8.3m)をGLBと重ならないよう個別除外" }
+    "keigamonExclusion": { "radius": 10, "note": "PLATEAU側の門建物 bldg_b170a8f2(高さ8.3m)をGLBと重ならないよう個別除外" },
+    "buildingExclusions": {
+      "pagoda": { "halfW": 14, "halfD": 14 },
+      "kondo": { "halfW": 25, "halfD": 17 },
+      "nandaimon": { "halfW": 14, "halfD": 11 },
+      "todaimon": { "halfW": 8, "halfD": 10 },
+      "keigamon": { "halfW": 8, "halfD": 10 }
+    }
   },
   "TERMINUS_LOTS": [
     {

@@ -236,7 +236,11 @@ function boundsFor(object) {
 /** Compatibility helper for hand-authored landmarks. It moves compact roots as a
  * unit and descends into large groups, preserving bridge/deck relative geometry. */
 export function snapHierarchyToTerrain(object, heightAt = terrainHeightAtWorld) {
+  const hasConformingDescendant = (node) =>
+    node.children.some((child) => child.userData?.terrainConforming || hasConformingDescendant(child));
+
   const snap = (node) => {
+    if (node.userData?.terrainConforming) return;
     const box = boundsFor(node);
     if (!box) return;
     const size = new THREE.Vector3();
@@ -244,7 +248,7 @@ export function snapHierarchyToTerrain(object, heightAt = terrainHeightAtWorld) 
     box.getSize(size);
     box.getCenter(center);
     const compact = size.x <= 220 && size.z <= 220;
-    if (!compact && node.children.length) {
+    if ((!compact || hasConformingDescendant(node)) && node.children.length) {
       for (const child of node.children) snap(child);
       return;
     }

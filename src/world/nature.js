@@ -215,6 +215,38 @@ export function buildNature(scene, path, options = {}) {
     }
   }
 
+  const cleanPolygon = (polygon) => {
+    const points = (polygon ?? []).filter(
+      (point) => Array.isArray(point) && point.length >= 2,
+    ).map(([x, z]) => [Number(x), Number(z)]);
+    if (points.length > 1) {
+      const first = points[0];
+      const last = points.at(-1);
+      if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.2)
+        points.pop();
+    }
+    return points.length >= 3 ? points : null;
+  };
+  const polygonArea = (pts) => {
+    let area = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      area += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(area / 2);
+  };
+  const pointInPolygon = (x, z, pts) => {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, zi] = pts[i];
+      const [xj, zj] = pts[j];
+      const intersects = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi || 1e-9) + xi;
+      if (intersects) inside = !inside;
+    }
+    return inside;
+  };
+
   const waterPolygonsByName = new Set(
     (world.waterPolygons ?? []).map((polygon) => polygon.name).filter(Boolean),
   );
@@ -226,6 +258,7 @@ export function buildNature(scene, path, options = {}) {
     ));
   }
 
+  const addedRiverWaterExclusions = new Set();
   for (const br of world.bridges ?? []) {
     const riverLine = (world.rivers ?? []).find((river) => river.bridgeName === br.name);
     const w = riverWidthMeters(br, riverLine);
@@ -268,9 +301,19 @@ export function buildNature(scene, path, options = {}) {
         distFromWater += tier.w;
       }
     }
-    // 川沿いには建物を置かない(ポリライン各点に沿って除外円を並べる)
-    for (const [rx, rz] of points)
-      exclusions.push({ x: rx, z: rz, r: halfW + 24 });
+    // 水面上のみ建物を除外し、堤防沿い住宅を巻き込まないようにする
+    if (hasSourceWaterPolygon) {
+      if (!addedRiverWaterExclusions.has(br.river)) {
+        addedRiverWaterExclusions.add(br.river);
+        for (const wp of world.waterPolygons ?? []) {
+          if (wp.name !== br.river) continue;
+          const cleaned = cleanPolygon(wp.polygon);
+          if (cleaned) exclusions.push({ type: "polygon", polygon: cleaned, margin: 0 });
+        }
+      }
+    } else if (points.length >= 2) {
+      exclusions.push({ type: "polyline", points, halfWidth: halfW + 4 });
+    }
 
     // 可視路面は elevationAt(s) を使う道路レイヤーだけが描く。
     // 別の灰色デッキを重ねると道路勾配との差で路面を覆うため生成しない。
@@ -377,43 +420,39 @@ export function buildNature(scene, path, options = {}) {
     const bounds = driveBoundsAt(ts);
     return tlat < -bounds.left - 1.5 || tlat > bounds.right + 1.5;
   };
-  const cleanPolygon = (polygon) => {
-    const points = (polygon ?? []).filter(
-      (point) => Array.isArray(point) && point.length >= 2,
-    ).map(([x, z]) => [Number(x), Number(z)]);
-    if (points.length > 1) {
-      const first = points[0];
-      const last = points.at(-1);
-      if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.2)
-        points.pop();
-    }
-    return points.length >= 3 ? points : null;
-  };
-  const polygonArea = (pts) => {
-    let area = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      area += a[0] * b[1] - b[0] * a[1];
-    }
-    return Math.abs(area / 2);
-  };
-  const pointInPolygon = (x, z, pts) => {
-    let inside = false;
-    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-      const [xi, zi] = pts[i];
-      const [xj, zj] = pts[j];
-      const intersects = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi || 1e-9) + xi;
-      if (intersects) inside = !inside;
-    }
-    return inside;
-  };
 
   // OSM green areas remain visible even when the selected PLATEAU vegetation
   // layer is empty. In particular, these polygons form the islands and
   // planted edges of station rotaries.
   const greenPositions = [];
   const greenIndices = [];
+  const greenYAt = (x, z) => terrainHeightAtWorld(x, z) + 0.08;
+  const addGreenTriangle = (a, b, c, depth = 0) => {
+    const ya = greenYAt(a[0], a[1]);
+    const yb = greenYAt(b[0], b[1]);
+    const yc = greenYAt(c[0], c[1]);
+    const maxEdge = Math.max(
+      Math.hypot(b[0] - a[0], b[1] - a[1]),
+      Math.hypot(c[0] - b[0], c[1] - b[1]),
+      Math.hypot(a[0] - c[0], a[1] - c[1]),
+    );
+    const center = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
+    const planarY = (ya + yb + yc) / 3;
+    const targetY = greenYAt(center[0], center[1]);
+    if (depth < 5 && (maxEdge > 20 || Math.abs(targetY - planarY) > 0.015)) {
+      const ab = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const bc = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2];
+      const ca = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2];
+      addGreenTriangle(a, ab, ca, depth + 1);
+      addGreenTriangle(ab, b, bc, depth + 1);
+      addGreenTriangle(ca, bc, c, depth + 1);
+      addGreenTriangle(ab, bc, ca, depth + 1);
+      return;
+    }
+    const base = greenPositions.length / 3;
+    greenPositions.push(a[0], ya, a[1], b[0], yb, b[1], c[0], yc, c[1]);
+    greenIndices.push(base, base + 1, base + 2);
+  };
   for (const area of world.osmVegetation?.greenAreas ?? []) {
     const polygon = cleanPolygon(area.polygon);
     if (!polygon) continue;
@@ -421,11 +460,9 @@ export function buildNature(scene, path, options = {}) {
       polygon.map(([x, z]) => new THREE.Vector2(x, z)),
       [],
     );
-    const base = greenPositions.length / 3;
-    for (const [x, z] of polygon)
-      greenPositions.push(x, terrainHeightAtWorld(x, z) + 0.08, z);
-    for (const face of faces)
-      greenIndices.push(base + face[0], base + face[1], base + face[2]);
+    for (const face of faces) {
+      addGreenTriangle(polygon[face[0]], polygon[face[1]], polygon[face[2]]);
+    }
   }
   if (greenIndices.length) {
     const geometry = new THREE.BufferGeometry();
@@ -434,7 +471,12 @@ export function buildNature(scene, path, options = {}) {
     geometry.computeVertexNormals();
     const green = new THREE.Mesh(
       geometry,
-      mat(0x739660, { side: THREE.DoubleSide }),
+      mat(0x739660, {
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
     );
     green.name = "osm-planted-green-areas";
     g.add(green);
@@ -504,27 +546,54 @@ export function buildNature(scene, path, options = {}) {
       .filter((e) => e.profile === "flat-deck" || Number(e.height) > 0)
       .map((e) => ({ from: Number(e.from) - 4, to: Number(e.to) + 4 })),
   ];
-  // ---- 地域定義公園(経路コリドー内の公園のみ樹木を配置し建物除外円を返す) ----
+  // ---- 地域定義公園(経路コリドー内の公園のみ樹木を配置し実測ポリゴン/OBBで建物を除外する) ----
   for (const park of defs.PARKS ?? []) {
     if (!park?.worldPos) continue;
     const { x: cx, z: cz } = park.worldPos;
     if (!isNearRouteCorridor(path, cx, cz, park.corridorRadiusM ?? 400)) continue;
     const halfW = park.halfW ?? 60;
     const halfD = park.halfD ?? 60;
-    exclusions.push({ x: cx, z: cz, r: Math.hypot(halfW, halfD) + (park.exclusionMarginM ?? 5) });
+    const margin = park.exclusionMarginM ?? 0;
+    const osmArea = park.osmWayId != null
+      ? (world.osmVegetation?.greenAreas ?? []).find((area) => String(area.id) === String(park.osmWayId))
+      : null;
+    const parkPolygon = cleanPolygon(park.polygon) ?? cleanPolygon(osmArea?.polygon);
     let seed = park.seed ?? 9001;
     const rndSeeded = () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed / 0x7fffffff;
     };
     const treeCount = park.treeCount ?? 0;
-    for (let i = 0; i < treeCount; i++) {
-      const x = cx + (rndSeeded() - 0.5) * 2 * halfW;
-      const z = cz + (rndSeeded() - 0.5) * 2 * halfD;
-      if (turnZones.some((e) => (x - e.x) ** 2 + (z - e.z) ** 2 < e.r * e.r))
-        continue;
-      if (!isValidTreePos(x, z)) continue;
-      addTree(x, z);
+    if (parkPolygon) {
+      exclusions.push({ type: "polygon", polygon: parkPolygon, margin });
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [px, pz] of parkPolygon) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+      let placed = 0;
+      for (let attempt = 0; attempt < treeCount * 12 && placed < treeCount; attempt++) {
+        const x = minX + rndSeeded() * (maxX - minX);
+        const z = minZ + rndSeeded() * (maxZ - minZ);
+        if (!pointInPolygon(x, z, parkPolygon)) continue;
+        if (!isValidTreePos(x, z)) continue;
+        if (addTree(x, z)) placed++;
+      }
+    } else {
+      const rotationY = park.rotationY ?? 0;
+      exclusions.push({ type: "obb", x: cx, z: cz, halfW: halfW + margin, halfD: halfD + margin, rotationY });
+      const cosR = Math.cos(rotationY);
+      const sinR = Math.sin(rotationY);
+      for (let i = 0; i < treeCount; i++) {
+        const lx = (rndSeeded() - 0.5) * 2 * halfW;
+        const lz = (rndSeeded() - 0.5) * 2 * halfD;
+        const x = cx + lx * cosR + lz * sinR;
+        const z = cz - lx * sinR + lz * cosR;
+        if (!isValidTreePos(x, z)) continue;
+        addTree(x, z);
+      }
     }
   }
 
