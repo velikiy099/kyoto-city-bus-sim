@@ -74,6 +74,11 @@ const routeCollisions = createCollisionWorld();
 buildRailways(new Scene(), surfacePath, railStructures, [], {
   drivePath: path, world: runtime, collisions: routeCollisions,
 });
+const fullRailwayDefs = read("src/data/definitions/railways.json");
+const fullCollisions = createCollisionWorld();
+buildRailways(new Scene(), surfacePath, railStructures, runtime.route.osmExpressways, {
+  drivePath: path, world: runtime, collisions: fullCollisions, defs: fullRailwayDefs,
+});
 const terminal = new Scene();
 const { TERMINUS_LOTS } = read("src/data/definitions/landmarks.json");
 buildLandmarks(terminal, surfacePath, { defs: { TERMINUS_LOTS } });
@@ -88,14 +93,17 @@ for (const lot of terminal.children) {
   body.position.y = CFG.bus.height / 2;
   parked.add(body);
   routeCollisions.addStaticObject(lot);
+  fullCollisions.addStaticObject(lot);
 }
 const centerOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang;
 for (let s = 0; s < runtime.route.stops.at(-1).s; s += 0.25) {
   const [x, z] = path.getPoint(s), [fx, fz] = path.getTangent(s);
-  assert.equal(routeCollisions.intersects({
+  const busPose = {
     x: x + fx * centerOffset, z: z + fz * centerOffset, y: runtime.surfaceElevationAt(s) + CFG.bus.height / 2,
     heading: Math.atan2(fx, fz), halfWidth: CFG.bus.width / 2, halfLength: CFG.bus.length / 2, height: CFG.bus.height,
-  }), false, `Blocked nominal route at ${s} m`);
+  };
+  assert.equal(routeCollisions.intersects(busPose), false, `Blocked nominal route at ${s} m`);
+  assert.equal(fullCollisions.intersects(busPose), false, `Blocked nominal route (full railways/expressways) at ${s} m`);
 }
 
 // The demo rounds the entry corner differently from the ideal path tangent.
@@ -115,10 +123,12 @@ for (let i = 0; i < 6000 && (s < target - 1 || driver.v > 0.01); i++) {
   driver.step(1 / 60, autoDriveInput(driver, path, s, target, lateral, Infinity, runtime.speedLimitAt, lookahead));
   s = path.closestS([driver.x, driver.z], s).s;
   const [fx, fz] = driver.forward;
-  assert.equal(routeCollisions.intersects({
+  const busPose = {
     x: driver.x + fx * centerOffset, z: driver.z + fz * centerOffset, y: runtime.surfaceElevationAt(s) + CFG.bus.height / 2,
     heading: driver.heading, halfWidth: CFG.bus.width / 2, halfLength: CFG.bus.length / 2, height: CFG.bus.height,
-  }), false, `Blocked terminal approach at ${s} m`);
+  };
+  assert.equal(routeCollisions.intersects(busPose), false, `Blocked terminal approach at ${s} m`);
+  assert.equal(fullCollisions.intersects(busPose), false, `Blocked terminal approach (full railways/expressways) at ${s} m`);
 }
 assert.ok(Math.abs(target - s) < 1 && driver.v <= 0.01, "Demo did not dock at the terminal");
 
