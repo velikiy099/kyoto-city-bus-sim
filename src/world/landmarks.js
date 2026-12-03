@@ -99,6 +99,35 @@ function addInstancedTemplate(parent, templateRoot, transforms) {
   });
 }
 
+function buildTerrainConformingRectGeometry(cx, cz, w, d, stepM = 8, yOffset = 0.08) {
+  const segX = Math.max(1, Math.ceil(w / stepM));
+  const segZ = Math.max(1, Math.ceil(d / stepM));
+  const cols = segX + 1;
+  const positions = [];
+  const indices = [];
+  for (let iz = 0; iz <= segZ; iz++) {
+    const lz = -d / 2 + (iz / segZ) * d;
+    for (let ix = 0; ix <= segX; ix++) {
+      const lx = -w / 2 + (ix / segX) * w;
+      positions.push(lx, terrainHeightAtWorld(cx + lx, cz + lz) + yOffset, lz);
+    }
+  }
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iz * cols + ix;
+      const b = a + 1;
+      const c = a + cols;
+      const dIdx = c + 1;
+      indices.push(a, c, b, b, c, dIdx);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 /**
  * 寺院ランドマーク(境内・五重塔・金堂・三門)。
  * 地域共通ワールド座標と境界定義から配置し、経路コリドー外では生成しない。
@@ -110,13 +139,17 @@ function buildToji(scene, path, defs, collisions) {
 
   const { nandaimon, todaimon, keigamon } = pos;
   const northZ = Math.min(refs.bounds.northRefZ, keigamon.z - keigamon.halfGap - 2);
+  const eastNorthZ = Math.min(northZ, refs.bounds.eastNorthZ ?? northZ);
+  const gravelNorthZ = refs.bounds.gravelNorthZ ?? northZ;
   const eastX = todaimon.x;
   const southZ = nandaimon.z;
   const westX = refs.bounds.westX;
   const w = eastX - westX;
   const d = southZ - northZ;
+  const gravelD = southZ - gravelNorthZ;
   const cx = (eastX + westX) / 2;
   const cz = (northZ + southZ) / 2;
+  const gravelCz = (gravelNorthZ + southZ) / 2;
   if (!isNearRouteCorridor(path, cx, cz, refs.corridorRadiusM ?? 450)) {
     return [];
   }
@@ -124,11 +157,15 @@ function buildToji(scene, path, defs, collisions) {
   const g = new THREE.Group();
   g.position.set(cx, 0, cz);
 
-  // 境内(砂利色)
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0xcabfa5));
+  // 境内(砂利色: 地形メッシュに沿わせて北東側の埋没を防ぎ、庭園芝生(+0.08)の下に収める)
+  const ground = new THREE.Mesh(
+    buildTerrainConformingRectGeometry(cx, gravelCz, w, gravelD, 8, 0.04),
+    mat(0xcabfa5, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+  );
+  ground.position.set(0, 0, gravelCz - cz);
+  ground.name = "toji-gravel-ground";
   ground.userData.driveSurface = true;
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = 0.08;
+  ground.userData.terrainConforming = true;
   g.add(ground);
 
   // 五重塔・三門・金堂・築地塀(Blender製GLB)
@@ -151,10 +188,8 @@ function buildToji(scene, path, defs, collisions) {
     const baseY = g.position.y;
     const localYAt = (wx, wz) => terrainHeightAtWorld(wx, wz) - baseY;
     const cornerTransforms = [
-      { x: westX - cx, y: localYAt(westX, northZ), z: northZ - cz, ry: 0 },
       { x: westX - cx, y: localYAt(westX, southZ), z: southZ - cz, ry: Math.PI / 2 },
       { x: eastX - cx, y: localYAt(eastX, southZ), z: southZ - cz, ry: Math.PI },
-      { x: eastX - cx, y: localYAt(eastX, northZ), z: northZ - cz, ry: -Math.PI / 2 },
     ];
     const bayTransforms = [];
     const buttressTransforms = [];
@@ -194,11 +229,10 @@ function buildToji(scene, path, defs, collisions) {
       }
     };
 
-    queueWallRun(true, northZ, westX, eastX, Math.PI, false, true, true);
-    queueWallRun(false, westX, northZ, southZ, -Math.PI / 2, false, true, true);
+    queueWallRun(false, westX, northZ, southZ, -Math.PI / 2, false, false, true);
     queueWallRun(true, southZ, westX, nandaimon.x - nandaimon.halfGap, 0, false, true, false);
     queueWallRun(true, southZ, nandaimon.x + nandaimon.halfGap, eastX, 0, false, false, true);
-    queueWallRun(false, eastX, northZ, keigamon.z - keigamon.halfGap, Math.PI / 2, true, true, false);
+    queueWallRun(false, eastX, eastNorthZ, keigamon.z - keigamon.halfGap, Math.PI / 2, true, false, false);
     queueWallRun(false, eastX, keigamon.z + keigamon.halfGap, todaimon.z - todaimon.halfGap, Math.PI / 2, true, false, false);
     queueWallRun(false, eastX, todaimon.z + todaimon.halfGap, southZ, Math.PI / 2, true, false, true);
 
@@ -210,10 +244,34 @@ function buildToji(scene, path, defs, collisions) {
   });
 
   scene.add(g);
-  return [
-    { x: cx, z: cz, r: Math.max(w, d) / 2 + 15 },
-    { x: keigamon.x, z: keigamon.z, r: refs.keigamonExclusion?.radius ?? 10 },
+  const exclSizes = refs.buildingExclusions ?? {};
+  const tojiExcl = (itemPos, key, fallbackHalfW, fallbackHalfD) => ({
+    type: "obb",
+    x: itemPos.x,
+    z: itemPos.z,
+    halfW: exclSizes[key]?.halfW ?? fallbackHalfW,
+    halfD: exclSizes[key]?.halfD ?? fallbackHalfD,
+  });
+  const keigamonRadius = refs.keigamonExclusion?.radius;
+  const tojiExclusions = [
+    tojiExcl(pos.pagoda, "pagoda", 14, 14),
+    tojiExcl(pos.kondo, "kondo", 25, 17),
+    tojiExcl(nandaimon, "nandaimon", 14, 11),
+    tojiExcl(todaimon, "todaimon", 8, 10),
+    tojiExcl(keigamon, "keigamon", keigamonRadius ?? 8, keigamonRadius ?? 10),
   ];
+  if (exclSizes.eastNorthWall || eastNorthZ < northZ) {
+    const enw = exclSizes.eastNorthWall;
+    const segEnd = keigamon.z - keigamon.halfGap;
+    tojiExclusions.push({
+      type: "obb",
+      x: enw?.x ?? eastX,
+      z: enw?.z ?? (eastNorthZ + segEnd) / 2,
+      halfW: enw?.halfW ?? 5,
+      halfD: enw?.halfD ?? Math.abs(segEnd - eastNorthZ) / 2 + 1,
+    });
+  }
+  return tojiExclusions;
 }
 
 /** 遠景タワー */
