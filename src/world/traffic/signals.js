@@ -1,9 +1,9 @@
 import * as THREE from "three";
+import { CFG } from "../../config.js";
 import {
   BUS_FRONT_OFFSET,
   SIGNAL_STOP_GAP,
   signalStopLineS,
-  busSignalStopTargetS,
 } from "./dynamics.js";
 
 const DEFAULT_SIGNAL_TIMING = {
@@ -15,6 +15,10 @@ const DEFAULT_SIGNAL_TIMING = {
 };
 const mat = (color) => new THREE.MeshLambertMaterial({ color });
 const signalMat = (color) => new THREE.MeshBasicMaterial({ color });
+// Keep the light in view for a gentle stop even from maximum speed. A fixed
+// horizon also keeps it in view as the bus slows down.
+const BUS_SIGNAL_LOOKAHEAD = CFG.bus.maxSpeed * CFG.bus.throttleTau + CFG.bus.maxSpeed ** 2 / (2 * 0.9);
+const YELLOW_BRAKING = 2; // m/s², the strongest routine stop considered on yellow
 
 function makeCylinderBetween(a, b, radius, color) {
   const start = new THREE.Vector3(...a);
@@ -62,6 +66,19 @@ function fallbackSignalPositions(path, stops, fallbackDef) {
     const s0 = stops.find((st) => st.name === name)?.s ?? null;
     return s0 == null ? null : { s: s0 + (fallbackDef.offsetM ?? 32), name };
   }).filter((sig) => sig && sig.s <= path.length - (fallbackDef.endMarginM ?? 30));
+}
+
+function approachUsesCrossPhase(signal, heading) {
+  let alignment = 0.7;
+  let cross = Math.abs(Math.cos(heading - signal.mainHeading)) < 0.7;
+  for (const head of signal.faces) {
+    const dot = Math.cos(heading - head.face);
+    if (dot > alignment) {
+      alignment = dot;
+      cross = head.kind === "cross";
+    }
+  }
+  return cross;
 }
 
 export function buildSignals(group, path, options = {}) {
@@ -260,9 +277,13 @@ export function buildSignals(group, path, options = {}) {
       }
     }
 
+    const [tx, tz] = path.getTangent(Math.max(0, (def.stopLineS ?? s - 10) - 2));
+    const heading = Math.atan2(tx, tz);
+    const faces = (def.heads ?? []).filter(head => Number.isFinite(head.face));
+    const phases = { faces, mainHeading: faces.find(head => head.kind === "main")?.face ?? heading };
     signals.push({
-      s,
-      stopLineS: Number.isFinite(Number(def.stopLineS)) ? Number(def.stopLineS) : null,
+      s, signalNodes: def.signalNodes, ...phases, busCrossPhase: approachUsesCrossPhase(phases, heading),
+      stopLineS: def.stopLineS != null && Number.isFinite(Number(def.stopLineS)) ? Number(def.stopLineS) : null,
       phase: Math.random() * CYCLE,
       mainHeads,
       crossHeads,
@@ -281,25 +302,14 @@ export function buildSignals(group, path, options = {}) {
     for (const node of signalNodes) {
       const [nx, nz] = node.point ?? [];
       if (!Number.isFinite(nx) || !Number.isFinite(nz)) continue;
+      const candidates = signals.filter(sig => sig.signalNodes?.includes(node.id) || !sig.signalNodes);
       let best = null;
-      for (const sig of signals) {
+      for (const sig of candidates) {
         const [sx, sz] = path.getPoint(sig.s);
         const distance = Math.hypot(nx - sx, nz - sz);
-        if (distance <= 25 && (!best || distance < best.distance)) {
-          best = { sig, distance };
-        }
+        if ((sig.signalNodes || distance <= 25) && (!best || distance < best.distance)) best = { sig, distance };
       }
-      if (best) {
-        // 交差点中心(sig.s)は右左折カーブ途中の45°接線になり交差道路と誤判定しやすいため、
-        // 停止線手前(進入方向)の接線を本線軸として信号現示を割り当てる。
-        const approachS = best.sig.stopLineS != null
-          ? Math.max(0, best.sig.stopLineS - 2)
-          : Math.max(0, best.sig.s - 12);
-        nodeSignalMap.set(node.id, {
-          sig: best.sig,
-          mainTangent: path.getTangent(approachS),
-        });
-      }
+      if (best) nodeSignalMap.set(node.id, best.sig);
     }
     console.debug("signal nodes mapped:", nodeSignalMap.size, "/", signalNodes.length);
   };
@@ -311,64 +321,83 @@ export function buildSignals(group, path, options = {}) {
       const isMainAxis = Math.abs(Math.cos(approachHeading ?? 0)) > 0.7;
       return (isMainAxis ? mainStateOf(ph) : crossStateOf(ph)) !== "green";
     }
-    const forward = [Math.sin(approachHeading), Math.cos(approachHeading)];
-    const [tx, tz] = mapping.mainTangent;
-    const mainDot = forward[0] * tx + forward[1] * tz;
-    const state = Math.abs(mainDot) > 0.7
-      ? mapping.sig.state
-      : mapping.sig.crossState;
-    return state !== "green";
+    return (approachUsesCrossPhase(mapping, approachHeading) ? mapping.crossState : mapping.state) !== "green";
   };
 
-  let lastBusS = null;
+  const clearOnYellow = new Map();
+  let lastBusFrontS = null;
   const update = (dt, busS = 0, busV = 0, onRedLight) => {
+    const busFrontS = busS + BUS_FRONT_OFFSET;
     for (const sig of signals) {
-      sig.phase = (sig.phase + dt) % CYCLE;
+      const startPhase = sig.phase;
+      sig.phase = (startPhase + dt) % CYCLE;
       const state = mainStateOf(sig.phase);
       if (state !== sig.state) {
+        if (!sig.busCrossPhase) clearOnYellow.delete(sig);
         sig.state = state;
         for (const head of sig.mainHeads) paintHead(head, state);
       }
       const crossState = crossStateOf(sig.phase);
       if (crossState !== sig.crossState) {
+        if (sig.busCrossPhase) clearOnYellow.delete(sig);
         sig.crossState = crossState;
         for (const head of sig.crossHeads) paintHead(head, crossState);
       }
       const lineS = sig.stopLineS ?? signalStopLineS(sig.s);
-      if (state === "red" && lastBusS != null && lastBusS < lineS && busS >= lineS && busV > 1.5) {
-        onRedLight?.();
+      if (lastBusFrontS != null && lastBusFrontS <= lineS && busFrontS > lineS && busV > 1.5) {
+        const crossing = (lineS - lastBusFrontS) / (busFrontS - lastBusFrontS);
+        if ((sig.busCrossPhase ? crossStateOf : mainStateOf)((startPhase + crossing * dt) % CYCLE) === "red") onRedLight?.();
       }
     }
-    lastBusS = busS;
+    lastBusFrontS = busFrontS;
   };
 
   const nextSignal = (busS) => {
     let best = null;
     for (const sig of signals) {
       const d = sig.s - busS;
-      if (d > -5 && (!best || d < best.d)) best = { d, state: sig.state };
+      if (d > -5 && (!best || d < best.d)) best = { d, state: sig.busCrossPhase ? sig.crossState : sig.state };
     }
     return best;
   };
 
-  const redStopTarget = (busS, busV) => {
+  const redStopTarget = (busS, busV = 0) => {
+    let nearest = null;
     for (const sig of signals) {
-      const target = sig.stopLineS != null
-        ? sig.stopLineS - (BUS_FRONT_OFFSET + SIGNAL_STOP_GAP)
-        : busSignalStopTargetS(sig.s);
-      const d = target - busS;
-      if (d >= 0 && d < 90 && sig.state !== "green") return busS + d;
+      const state = sig.busCrossPhase ? sig.crossState : sig.state;
+      if (state !== "red" && state !== "yellow") continue;
+      const line = sig.stopLineS ?? signalStopLineS(sig.s);
+      const toLine = line - (busS + BUS_FRONT_OFFSET);
+      const target = line - BUS_FRONT_OFFSET - SIGNAL_STOP_GAP;
+      // The desired stopping point leaves a gap. Keep holding the light if
+      // the bus rolls into that gap, until its nose actually crosses the line.
+      if (toLine < 0 || target - busS > BUS_SIGNAL_LOOKAHEAD) continue;
+      if (state === "yellow") {
+        // Decide once per yellow so that changing distance during braking
+        // cannot turn a stop decision into a last-second acceleration.
+        if (!clearOnYellow.has(sig) || busV <= 0) {
+          const yellowLeft = (sig.busCrossPhase ? CYCLE : timing.greenS + timing.yellowS) - sig.phase;
+          const brakingDistance = busV * CFG.bus.throttleTau + busV ** 2 / (2 * YELLOW_BRAKING);
+          clearOnYellow.set(sig, busV > 0 && toLine < brakingDistance && toLine < busV * yellowLeft);
+        }
+        if (clearOnYellow.get(sig)) continue;
+      }
+      if (nearest == null || target < nearest) nearest = target;
     }
-    return null;
+    return nearest;
   };
 
   return {
     signals,
     paintHead,
     update,
-    reset() { lastBusS = null; },
+    reset() {
+      lastBusFrontS = null;
+      clearOnYellow.clear();
+    },
     isNpcStopPhase: (nodeId, simulationTime) => isNpcStopPhase(nodeId, simulationTime, timing),
     attachNodes,
+    sameSignal: (a, b) => nodeSignalMap.has(a) && nodeSignalMap.get(a) === nodeSignalMap.get(b),
     shouldNpcStop,
     nextSignal,
     redStopTarget,

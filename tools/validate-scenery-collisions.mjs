@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, Scene } from "three";
+import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, Scene, Vector3 } from "three";
 import { CFG } from "../src/config.js";
+import { autoSteerTargetS } from "../src/bus/autoSteering.js";
 import { BusPhysics } from "../src/bus/busPhysics.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
@@ -80,6 +81,9 @@ for (const lot of terminal.children) {
   snapHierarchyToTerrain(lot);
   // The GLB loader is browser-only. Include the mirrors of the parked bus.
   const parked = lot.getObjectByName("parked-bus");
+  const center = parked.getWorldPosition(new Vector3());
+  assert.ok(Math.hypot(center.x + 1576.6, center.z - 3023.1) < 0.5, "Park in the eastern marked bay at Koga");
+  assert.ok(parked.getWorldDirection(new Vector3()).z < -0.99, "Face the road north of the waiting area");
   const body = new Mesh(new BoxGeometry(2.85, CFG.bus.height, 10.65));
   body.position.y = CFG.bus.height / 2;
   parked.add(body);
@@ -105,10 +109,10 @@ let s = lastStop.s - 100;
 const [startX, startZ] = path.getPoint(s), [startFx, startFz] = path.getTangent(s);
 const driver = new BusPhysics(startX, startZ, Math.atan2(startFx, startFz));
 for (let i = 0; i < 6000 && (s < target - 1 || driver.v > 0.01); i++) {
-  const lookahead = s + Math.max(8, Math.min(30, 6 + driver.v * 1.8));
+  const lookahead = autoSteerTargetS(driver, path, s);
   const t = Math.max(0, Math.min(1, lookahead <= target ? (lookahead - target + 60) / 60 : 1 - (lookahead - target) / 30));
   const lateral = lastStop.dockLateral * t * t * (3 - 2 * t);
-  driver.step(1 / 60, autoDriveInput(driver, path, s, target, lateral, Infinity, runtime.speedLimitAt));
+  driver.step(1 / 60, autoDriveInput(driver, path, s, target, lateral, Infinity, runtime.speedLimitAt, lookahead));
   s = path.closestS([driver.x, driver.z], s).s;
   const [fx, fz] = driver.forward;
   assert.equal(routeCollisions.intersects({

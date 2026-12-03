@@ -10,6 +10,7 @@ export const CFG = {
     maxAccel: 1.2, // [m/s^2]
     throttleTau: 0.3, // アクセル一次遅れ [s]
     maxBrake: 3.5, // 常用ブレーキ最大 [m/s^2]
+    demoServiceDecel: 1, // 自動運転で停止目標に向かう標準減速度 [m/s²]
     rollingDrag: 0.3, // 転がり抵抗 [m/s^2]
     speedDrag: 0.05, // 速度比例抵抗 [1/s]
     maxSpeed: 60 / 3.6, // [m/s]

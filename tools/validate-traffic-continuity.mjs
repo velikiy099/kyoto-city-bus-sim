@@ -9,6 +9,23 @@ const assert = (value, message) => { if (!value) throw new Error(message); };
 const ctx = loadPipelineContext(routeIdFromArgv());
 const network = JSON.parse(fs.readFileSync(resolveRoot(ctx.paths.drivingNetwork), "utf8"));
 const runtime = createGraphRuntime(network.trafficGraph);
+for (const variants of runtime.dividedTurns.values()) {
+  for (const pieces of variants.values()) {
+    const approach = runtime.paths.get(pieces[0].connector.from);
+    const exit = runtime.paths.get(pieces[2].connector.to);
+    const itinerary = [approach.id, pieces[1].id, exit.id];
+    const cursor = new RouteCursor(runtime, approach, approach.length - 0.2, itinerary, 0, true);
+    cursor.ensureHorizon(1);
+    assert(pieces.every((piece, i) => cursor.entries[i + 1]?.item === piece),
+      `A short lookahead must select the complete right turn from ${approach.id} to ${exit.id}`);
+    const items = [approach, ...pieces, exit];
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1].points.at(-1), b = items[i].points[0];
+      assert(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.02,
+        `The right turn must preserve position at the transition onto ${items[i].id}`);
+    }
+  }
+}
 const spawner = createSpawner(runtime);
 const midpoint = network.nodes[Math.floor(network.nodes.length / 2)];
 const busPoint = [midpoint.x, midpoint.z];

@@ -1,3 +1,4 @@
+import { centerMarkingGaps, junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, riverDipDepthAt } from "../riverGeometry.js";
 import { createMedianFurnishingsGroup, resolveMedianStyle } from "./medianFurnishings.js";
@@ -374,35 +375,11 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
   const paths = (network?.trafficPaths ?? []).filter((item) => item.role === "main");
   if (!network?.nodes?.length || !paths.length) return [];
   const distances = network.nodes.map((node) => node.s);
-  const byKey = new Map(paths.map((item) => [`${item.direction}:${item.lane}`, item]));
-  const centerPath = {
-    points: network.surfacePath ?? network.path,
-    active: distances.map(() => true),
-  };
-  const busPath = {
-    points: network.path ?? network.nodes.map((n) => [n.x, n.z]),
-    active: distances.map(() => true),
-  };
-  const bounds = network.driveBounds ?? [];
-  const markingGaps = [
-    ...(routeData.intersections ?? []).map((item) => ({
-      from: item.s - Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
-      to: item.s + Math.max(5.5, (Number(item.width) || 8) / 2 + 2.5),
-    })),
-    ...(routeData.turnIntersections ?? []).map((item) => ({
-      from: (item.sIn ?? item.s) - 3.5,
-      to: (item.sOut ?? item.s) + 3.5,
-    })),
-    ...((network.overlays?.roads?.crosswalks ?? [])
-      .filter((cw) => (cw.routeDistance ?? Infinity) < 10)
-      .map((cw) => ({
-        from: cw.routeS - 3.4,
-        to: cw.routeS + 3.4,
-      }))),
-  ];
-  const insideMarkingGap = (s) => markingGaps.some((gap) => s >= gap.from && s <= gap.to);
-  const sample = (item, s) => {
-    if (!item) return null;
+  const markingGaps = roadMarkingGaps(network, routeData);
+  const boundaryGaps = [...markingGaps, ...junctionMarkingGaps(network, routeHeightAtS)];
+  const centerGaps = [...boundaryGaps, ...centerMarkingGaps(network, routeHeightAtS)];
+  const edgePaths = [-1, 1].map(side => roadEdgeMarking(network, paths, side));
+  const segmentIndex = s => {
     let lo = 0, hi = distances.length - 1;
     const target = Math.max(0, Math.min(distances.at(-1), s));
     while (lo + 1 < hi) {
@@ -410,26 +387,15 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
       if (distances[mid] <= target) lo = mid;
       else hi = mid;
     }
+    return lo;
+  };
+  const sample = (item, s) => {
+    const target = Math.max(0, Math.min(distances.at(-1), s));
+    const lo = segmentIndex(target), hi = lo + 1;
     if (item.active && (!item.active[lo] || !item.active[hi])) return null;
     const t = (target - distances[lo]) / Math.max(1e-6, distances[hi] - distances[lo]);
     const a = item.points[lo], b = item.points[hi];
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-  };
-  const sampleBounds = (s) => {
-    if (!bounds.length) return { left: 2.0, right: 2.0 };
-    let lo = 0, hi = distances.length - 1;
-    const target = Math.max(0, Math.min(distances.at(-1), s));
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (distances[mid] <= target) lo = mid;
-      else hi = mid;
-    }
-    const t = (target - distances[lo]) / Math.max(1e-6, distances[hi] - distances[lo]);
-    const a = bounds[lo] ?? { left: 2, right: 2 }, b = bounds[hi] ?? a;
-    return {
-      left: a.left + (b.left - a.left) * t,
-      right: a.right + (b.right - a.right) * t,
-    };
   };
   const groups = new Map();
   const pushStripSample = (target, rowActive, x, y, z, nx, nz, halfWidth) => {
@@ -440,20 +406,15 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
       target.indices.push(base - 2, base - 1, base, base - 1, base + 1, base);
     }
   };
-  const addBoundary = (kind, from, to, first, second, options = {}) => {
-    if (!first || !second || to - from < 1) return;
+  const addBoundary = (marking) => {
+    const { kind, to, first, second } = marking;
     if (!groups.has(kind)) groups.set(kind, { positions: [], indices: [] });
     const target = groups.get(kind);
-    const dashed = Boolean(options.dashed);
-    const halfWidth = options.halfWidth ?? 0.075;
-    const stepM = dashed ? 2.5 : 2.0;
     let row = 0;
-    for (let s = from; ; s += stepM) {
-      const ss = Math.min(s, to);
-      const dashOff = dashed && ((ss - from) % 10) > 5.0;
-      if (insideMarkingGap(ss) || dashOff) {
+    const activeGaps = kind === "center" ? centerGaps : boundaryGaps;
+    for (const { s: ss, paint } of routeBoundaryRows(marking, network.nodes, activeGaps)) {
+      if (!paint) {
         row = 0;
-        if (ss >= to) break;
         continue;
       }
       const a = sample(first, ss), b = sample(second, ss);
@@ -467,69 +428,42 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
         const length = Math.hypot(tx, tz) || 1;
         const nx = -tz / length, nz = tx / length;
         const y = routeHeightAtS(ss) + 0.052;
-        pushStripSample(target, row > 0, x, y, z, nx, nz, halfWidth);
+        pushStripSample(target, row > 0, x, y, z, nx, nz, 0.075);
         row++;
       }
-      if (ss >= to) break;
     }
   };
-  const addEdgeLine = (from, to, side, maxOffsetAbs) => {
+  const addEdgeLine = (from, to, edge) => {
     if (to - from < 2) return;
     if (!groups.has("edge")) groups.set("edge", { positions: [], indices: [] });
     const target = groups.get("edge");
-    const halfWidth = 0.06;
-    let row = 0;
-    for (let s = from; ; s += 2.0) {
-      const ss = Math.min(s, to);
-      if (insideMarkingGap(ss)) {
-        row = 0;
-        if (ss >= to) break;
+    let connected = false;
+    for (let i = segmentIndex(from); i < distances.length - 1 && distances[i] < to; i++) {
+      const start = Math.max(from, distances[i]), end = Math.min(to, distances[i + 1]);
+      if (!edge.connects[i + 1] || markingGaps.some(gap => gap.from < end && gap.to > start)) {
+        connected = false;
         continue;
       }
-      const p = sample(busPath, ss);
-      const pNext = sample(busPath, Math.min(to, ss + 0.5)) ?? p;
-      const pPrev = sample(busPath, Math.max(from, ss - 0.5)) ?? p;
-      if (p) {
-        const tx = pNext[0] - pPrev[0], tz = pNext[1] - pPrev[1];
-        const length = Math.hypot(tx, tz) || 1;
-        const nx = -tz / length, nz = tx / length;
-        const bnd = sampleBounds(ss);
-        const edgeDist = Math.min(
-          maxOffsetAbs,
-          Math.max(1.25, (side < 0 ? bnd.left : bnd.right) - 0.22),
-        );
-        const x = p[0] + nx * side * edgeDist;
-        const z = p[1] + nz * side * edgeDist;
-        const y = routeHeightAtS(ss) + 0.05;
-        pushStripSample(target, row > 0, x, y, z, nx, nz, halfWidth);
-        row++;
-      }
-      if (ss >= to) break;
+      const a = edge.points[i], b = edge.points[i + 1];
+      const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz) || 1;
+      const add = (s, join) => {
+        const t = (s - distances[i]) / (distances[i + 1] - distances[i]);
+        pushStripSample(target, join, a[0] + dx * t, routeHeightAtS(s) + 0.05, a[1] + dz * t,
+          -dz / length, dx / length, 0.06);
+      };
+      if (!connected) add(start, false);
+      add(end, true);
+      connected = true;
     }
   };
   const meshes = [];
+  for (const marking of routeBoundaryMarkings(network, routeData.roadSections)) addBoundary(marking);
   for (const section of routeData.roadSections ?? []) {
     if (section.overlay === "terminus-bay" || String(section.source ?? "").includes("terminus")) continue;
     const from = Math.max(0, Number(section.from) || 0);
     const to = Math.min(distances.at(-1), Number(section.to) || distances.at(-1));
-    const forwardCount = Math.max(1, Number(section.lanesF) || 1);
-    const backwardCount = Math.max(0, Number(section.lanesB) || 0);
-    const forward = (lane) => byKey.get(`1:${lane}`);
-    const backward = (lane) => byKey.get(`-1:${lane}`);
-    for (let lane = 0; lane < forwardCount - 1; lane++) {
-      addBoundary("lane", from, to, forward(lane), forward(lane + 1), { dashed: true, halfWidth: 0.075 });
-    }
-    for (let lane = 0; lane < backwardCount - 1; lane++) {
-      addBoundary("lane", from, to, backward(lane), backward(lane + 1), { dashed: true, halfWidth: 0.075 });
-    }
-    if (backwardCount && section.center !== "none") {
-      addBoundary("center", from, to, centerPath, centerPath, { dashed: false, halfWidth: 0.075 });
-    }
     if (section.sidewalk !== "none" && !String(section.source ?? "").includes("rotary")) {
-      const wL = Number(section.wL) || 4;
-      const wR = Number(section.wR) || 4;
-      addEdgeLine(from, to, -1, wL);
-      addEdgeLine(from, to, 1, wL + wR);
+      for (const edge of edgePaths) addEdgeLine(from, to, edge);
     }
   }
   const materials = { center: 0xe5a817, lane: 0xf4f4f0, edge: 0xededeb };
@@ -558,6 +492,7 @@ function lanePathMarkingMeshes(routeData, routeHeightAtS) {
 /** OSM supplies lane topology only. These thin overlays are rendered on the
  * PLATEAU transportation surface, never as a second OSM road plate. */
 function plateauRouteMarkingMeshes(path, routeData, routeHeightAtS) {
+  if (routeData?.drivingNetwork?.overlays?.roads?.laneMarkings?.length) return [];
   if (!path || !routeHeightAtS) return [];
   if (routeData?.drivingNetwork?.trafficPaths?.length) {
     return lanePathMarkingMeshes(routeData, routeHeightAtS);
@@ -1000,20 +935,11 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
     }
   }
   if (details.stopLines?.length) {
-    const elevatedStructures = (network?.structures ?? []).filter((st) => Number(st.height) > 0);
     const stopPositions = [];
     const stopIndices = [];
     for (const stopLine of details.stopLines) {
       const quad = stopLine.quad ?? [];
       if (quad.length < 4) continue;
-      if (stopLine.kind === "graph" && routePath && elevatedStructures.length) {
-        const cx = (quad[0][0] + quad[2][0]) / 2;
-        const cz = (quad[0][2] + quad[2][2]) / 2;
-        const pr = routePath.closestS([cx, cz]);
-        if (elevatedStructures.some((st) => pr.s >= st.from && pr.s <= st.to && pr.dist < 14)) {
-          continue;
-        }
-      }
       const base = stopPositions.length / 3;
       for (const [x, y, z] of quad) stopPositions.push(x, y + 0.064, z);
       stopIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -1028,11 +954,199 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       result.push(stopMesh);
     }
   }
-  if (details.graphLaneDividers?.length) {
+  if (details.channelizingIslands?.length) {
+    const islandPositions = [];
+    const islandIndices = [];
+    const pushPolygon = (poly, yLift) => {
+      if (!poly || poly.length < 3) return;
+      const base = islandPositions.length / 3;
+      for (const [x, y, z] of poly) islandPositions.push(x, y + yLift, z);
+      for (let k = 1; k + 1 < poly.length; k++) {
+        islandIndices.push(base, base + k, base + k + 1);
+      }
+    };
+    for (const island of details.channelizingIslands) {
+      for (const quad of island.outlineQuads ?? []) pushPolygon(quad, 0.056);
+      for (const stripe of island.stripes ?? []) pushPolygon(stripe, 0.055);
+    }
+    if (islandIndices.length) {
+      const islandGeo = new THREE.BufferGeometry();
+      islandGeo.setAttribute("position", new THREE.Float32BufferAttribute(islandPositions, 3));
+      islandGeo.setIndex(islandIndices);
+      islandGeo.computeVertexNormals();
+      const islandMesh = new THREE.Mesh(islandGeo, white);
+      islandMesh.name = "osm-channelizing-islands";
+      result.push(islandMesh);
+    }
+  }
+  if (details.junctionGuideLines?.length) {
+    const guidePositions = [];
+    const guideIndices = [];
+    for (const guide of details.junctionGuideLines) {
+      const pts = guide.points ?? [];
+      if (pts.length < 2) continue;
+      const dashOn = Number(guide.dashOn) || 1.5;
+      const dashOff = Number(guide.dashOff) || 1.5;
+      const period = dashOn + dashOff;
+      const halfW = (Number(guide.width) || 0.15) * 0.5;
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum.at(-1) + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]));
+      }
+      const total = cum.at(-1);
+      const sampleAt = (d) => {
+        const clamped = Math.max(0, Math.min(total, d));
+        let idx = 0;
+        while (idx < cum.length - 2 && cum[idx + 1] < clamped) idx++;
+        const span = Math.max(1e-6, cum[idx + 1] - cum[idx]);
+        const t = (clamped - cum[idx]) / span;
+        const a = pts[idx], b = pts[Math.min(pts.length - 1, idx + 1)];
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      };
+      for (let d = 0; d < total; d += period) {
+        const d0 = d;
+        const d1 = Math.min(total, d + dashOn);
+        if (d1 - d0 < 0.15) continue;
+        const segSteps = Math.max(1, Math.ceil((d1 - d0) / 1.0));
+        let prevBase = null;
+        for (let s = 0; s <= segSteps; s++) {
+          const dist = d0 + (d1 - d0) * (s / segSteps);
+          const p = sampleAt(dist);
+          const pNext = sampleAt(Math.min(total, dist + 0.3));
+          const pPrev = sampleAt(Math.max(0, dist - 0.3));
+          const dx = pNext[0] - pPrev[0];
+          const dz = pNext[2] - pPrev[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len;
+          const nz = dx / len;
+          const base = guidePositions.length / 3;
+          guidePositions.push(p[0] - nx * halfW, p[1] + 0.054, p[2] - nz * halfW);
+          guidePositions.push(p[0] + nx * halfW, p[1] + 0.054, p[2] + nz * halfW);
+          if (prevBase != null) {
+            guideIndices.push(prevBase, prevBase + 1, base, prevBase + 1, base + 1, base);
+          }
+          prevBase = base;
+        }
+      }
+    }
+    if (guideIndices.length) {
+      const guideGeo = new THREE.BufferGeometry();
+      guideGeo.setAttribute("position", new THREE.Float32BufferAttribute(guidePositions, 3));
+      guideGeo.setIndex(guideIndices);
+      guideGeo.computeVertexNormals();
+      const guideMesh = new THREE.Mesh(guideGeo, white);
+      guideMesh.name = "osm-junction-guide-lines";
+      result.push(guideMesh);
+    }
+  }
+  const worldLaneMarkings = details.laneMarkings ?? [];
+  if (worldLaneMarkings.length) {
+    const appendSolidStrip = (target, pts, halfW, yLift) => {
+      if (!pts || pts.length < 2) return;
+      let prev = null;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+        const dx = b[0] - a[0], dz = b[2] - a[2];
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len, nz = dx / len;
+        const base = target.positions.length / 3;
+        target.positions.push(pt[0] - nx * halfW, pt[1] + yLift, pt[2] - nz * halfW);
+        target.positions.push(pt[0] + nx * halfW, pt[1] + yLift, pt[2] + nz * halfW);
+        if (prev != null) {
+          target.indices.push(base - 2, base - 1, base, base - 1, base + 1, base);
+        }
+        prev = base;
+      }
+    };
+    const appendDashedStrip = (target, pts, halfW, yLift, dashOn = 5.0, dashOff = 5.0) => {
+      if (!pts || pts.length < 2) return;
+      const period = dashOn + dashOff;
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum.at(-1) + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]));
+      }
+      const total = cum.at(-1);
+      if (total < 0.3) return;
+      const sampleAt = (d) => {
+        const clamped = Math.max(0, Math.min(total, d));
+        let idx = 0;
+        while (idx < cum.length - 2 && cum[idx + 1] < clamped) idx++;
+        const span = Math.max(1e-6, cum[idx + 1] - cum[idx]);
+        const t = (clamped - cum[idx]) / span;
+        const a = pts[idx], b = pts[Math.min(pts.length - 1, idx + 1)];
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      };
+      for (let d = 0; d < total; d += period) {
+        const d0 = d;
+        const d1 = Math.min(total, d + dashOn);
+        if (d1 - d0 < 0.2) continue;
+        const segSteps = Math.max(1, Math.ceil((d1 - d0) / 1.0));
+        let prevBase = null;
+        for (let s = 0; s <= segSteps; s++) {
+          const dist = d0 + (d1 - d0) * (s / segSteps);
+          const p = sampleAt(dist);
+          const pNext = sampleAt(Math.min(total, dist + 0.3));
+          const pPrev = sampleAt(Math.max(0, dist - 0.3));
+          const dx = pNext[0] - pPrev[0];
+          const dz = pNext[2] - pPrev[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const nx = -dz / len;
+          const nz = dx / len;
+          const base = target.positions.length / 3;
+          target.positions.push(p[0] - nx * halfW, p[1] + yLift, p[2] - nz * halfW);
+          target.positions.push(p[0] + nx * halfW, p[1] + yLift, p[2] + nz * halfW);
+          if (prevBase != null) {
+            target.indices.push(prevBase, prevBase + 1, base, prevBase + 1, base + 1, base);
+          }
+          prevBase = base;
+        }
+      }
+    };
+
+    const byKind = {
+      center: { positions: [], indices: [], color: 0xe5a817, halfW: 0.075, yLift: 0.052 },
+      lane: { positions: [], indices: [], color: 0xf4f4f0, halfW: 0.075, yLift: 0.052 },
+      edge: { positions: [], indices: [], color: 0xededeb, halfW: 0.060, yLift: 0.050 },
+    };
+    for (const line of worldLaneMarkings) {
+      const target = byKind[line.kind];
+      if (!target) continue;
+      if (line.style === "dashed") appendDashedStrip(target, line.points, target.halfW, target.yLift);
+      else appendSolidStrip(target, line.points, target.halfW, target.yLift);
+    }
+    for (const [kind, data] of Object.entries(byKind)) {
+      if (!data.indices.length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(data.positions, 3));
+      geo.setIndex(data.indices);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({
+          color: data.color,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        }),
+      );
+      mesh.name = `world-road-markings:${kind}`;
+      result.push(mesh);
+    }
+  }
+
+  const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));
+  const through = [...junctions.values()].flatMap(junction => junction.markings);
+  for (const [kind, dividers] of [
+    ["lane", [...(details.graphLaneDividers ?? []), ...through.filter(line => line.kind === "lane")]],
+    ["center", through.filter(line => line.kind === "center")],
+  ]) {
     const divPositions = [];
     const divIndices = [];
     const divHalfW = 0.075;
-    for (const divider of details.graphLaneDividers) {
+    for (const divider of dividers) {
+      const ends = [junctions.get(divider.from), junctions.get(divider.to)].filter(Boolean);
       const pts = divider.points ?? [];
       if (pts.length < 2) continue;
       let dist = 0;
@@ -1040,7 +1154,8 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       for (let i = 0; i < pts.length; i++) {
         const pt = pts[i];
         if (i > 0) dist += Math.hypot(pt[0] - pts[i - 1][0], pt[2] - pts[i - 1][2]);
-        const paintOn = (dist % 10) <= 5.0;
+        const paintOn = (kind === "center" || dist % 10 <= 5) && !ends.some(({ point, radius }) =>
+          Math.abs(point[1] - pt[1]) < 2 && Math.hypot(point[0] - pt[0], point[2] - pt[2]) < radius);
         const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
         const dx = b[0] - a[0], dz = b[2] - a[2];
         const len = Math.hypot(dx, dz) || 1;
@@ -1064,14 +1179,14 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       divGeo.setIndex(divIndices);
       divGeo.computeVertexNormals();
       const divMat = new THREE.MeshBasicMaterial({
-        color: 0xf4f4f0,
+        color: kind === "center" ? 0xe5a817 : 0xf4f4f0,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
       const divMesh = new THREE.Mesh(divGeo, divMat);
-      divMesh.name = "osm-graph-lane-dividers";
+      divMesh.name = kind === "center" ? "world-junction-centerlines" : "osm-graph-lane-dividers";
       result.push(divMesh);
     }
   }

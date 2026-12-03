@@ -22,6 +22,7 @@ export function initHud() {
       <div class="score">0</div>
       <div style="font-size:11px;color:#aab">SCORE</div>
       <div class="cam" style="font-size:12px;color:#9db4d8;margin-top:4px">C: カメラ切替</div>
+      <button id="topdown-toggle-btn" type="button" class="hud-btn">V: 真上ビュー</button>
     </div>
     <div id="speedo" class="hud-panel">
       <div><span class="gear-r" style="display:none">R</span><span class="kmh">0</span> <span class="unit">km/h</span></div>

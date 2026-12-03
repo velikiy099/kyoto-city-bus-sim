@@ -100,6 +100,21 @@
     "531155907": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
     "296206310": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 }
   },
+  "LANE_PROFILES": [
+    {
+      "id": "senbon-nijo-to-sanjo",
+      "wayId": 273254459,
+      "note": "千本通(二条駅東口〜千本三条): 5車線幅の中で北行3→2・南行2→3の中央ゼブラ変移",
+      "laneWidth": 3.15,
+      "baseLanes": { "forward": 2, "backward": 3 },
+      "transitions": [
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 54.75, "toOffsetM": 144.69, "easing": "linear" },
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 115, "toOffsetM": 191.13, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    }
+  ],
   "WAY_MAXSPEED_OVERRIDES": {
     "27427872": 50,
     "27427868": 50,
@@ -107,8 +122,10 @@
   },
   "SECTION_RANGE_OVERRIDES": [
     {
-      "afterStructure": "大宮跨線橋",
-      "untilWayId": 724814700,
+      "wayId": 27427868,
+      "fromNodeId": 2784430762,
+      "fromOffsetM": -5.4,
+      "toNodeId": 295312120,
       "lanesF": 3,
       "lanesB": 3,
       "oneWay": false,
@@ -121,6 +138,36 @@
   "REMOVED_OVERLAPPING_FOOTBRIDGE_WAY_IDS": [621846895, 364195686, 466050532, 466050534, 360114362],
   "PEDESTRIAN_BRIDGE_CLEARANCE_M": 5.2,
   "EXTRA_CROSSWALKS": [
+    {
+      "id": "crosswalk-五条大宮-0", "label": "五条大宮",
+      "a": [622.5, -2433.9], "b": [635.5, -2434.0],
+      "width": 4, "replacesSidewalkInference": true
+    },
+    {
+      "id": "crosswalk-五条大宮-1", "label": "五条大宮",
+      "a": [621.5, -2385.5], "b": [635.5, -2385.5],
+      "width": 4, "replacesSidewalkInference": true
+    },
+    {
+      "id": "crosswalk-五条大宮-2", "label": "五条大宮",
+      "a": [604.6, -2431.4], "b": [605.4, -2387.1],
+      "width": 4, "replacesSidewalkInference": true
+    },
+    {
+      "id": "crosswalk-東寺道-0", "label": "東寺道",
+      "a": [655.201, -798.782], "b": [641.415, -798.468],
+      "width": 4, "replacesSidewalkInference": true
+    },
+    {
+      "id": "crosswalk-東寺道-1", "label": "東寺道",
+      "a": [655.14, -787.182], "b": [641.354, -786.868],
+      "width": 4, "replacesSidewalkInference": true
+    },
+    {
+      "id": "crosswalk-東寺道-2", "label": "東寺道",
+      "a": [656.496, -796.352], "b": [656.459, -789.212],
+      "width": 4, "replacesSidewalkInference": true
+    },
     {
       "id": "crosswalk-nakayama-inari-north",
       "label": "中山稲荷線",

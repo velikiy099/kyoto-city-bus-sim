@@ -1559,7 +1559,8 @@
           "corner": "SW",
           "placement": "corner",
           "heads": [
-            { "forDir": "W", "armDir": "N", "armLen": 3.0, "kind": "main", "hoods": 1 }
+            { "forDir": "W", "armDir": "N", "armLen": 3.0, "kind": "main", "hoods": 1 },
+            { "forDir": "SW", "armDir": "S", "armLen": 2.2, "kind": "cross" }
           ]
         },
         {

@@ -10,6 +10,7 @@ export function showTitle({
   onSelectRoute = null,
   ready,
   onStart,
+  onTopDown = null,
 }) {
   const routeNumber = semantics.routeNumber ?? "";
   const titleHeadsign = semantics.titleHeadsign ?? `${semantics.origin ?? ""} → ${semantics.terminal ?? ""}`;
@@ -44,6 +45,7 @@ export function showTitle({
         <div><b>Q / E / T</b> ウインカー(左 / 右) / ハザード</div>
         <div><b>F</b> ドア開閉(停留所で停車中)</div>
         <div><b>C</b> カメラ切替(追従 / 運転席)</div>
+        <div><b>V / Shift+T</b> 真上ビュー (North-Up 航空視点)</div>
         <div><b>M</b> ミニマップ表示切替</div>
         <div><b>R</b> 路上に復帰(コース外では -500点)</div>
         <div><b>Shift+R</b> タイトルに戻る</div>
@@ -56,9 +58,10 @@ export function showTitle({
         始発 ${firstTime} 発 ── 早発は大幅減点です。
       </div>
       <div class="title-load-status" role="status" hidden></div>
-      <div style="display:flex;gap:12px;justify-content:center;margin-top:4px">
+      <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-top:4px">
         <button id="start-btn">乗務開始</button>
         <button id="demo-btn" style="background:#1a4a6e">O : デモ走行</button>
+        <button id="topdown-btn" style="background:#2e5b3f">V : 真上ビュー</button>
         <button id="reload-btn" hidden>再読み込み</button>
       </div>
       <div class="src">経路・停留所データ: ${route.source}<br>ダイヤ・スコアはゲーム用に簡略化しています(距離スケール ${route.scale}x)</div>
@@ -73,6 +76,7 @@ export function showTitle({
 
   const startButton = div.querySelector("#start-btn");
   const demoButton = div.querySelector("#demo-btn");
+  const topdownButton = div.querySelector("#topdown-btn");
   const loadStatus = div.querySelector(".title-load-status");
   function startGame(demoMode) {
     if (!div.isConnected || startButton.disabled) return;
@@ -80,11 +84,18 @@ export function showTitle({
     div.remove();
     onStart(demoMode);
   }
+  function startTopDown() {
+    if (!div.isConnected || topdownButton.disabled) return;
+    document.removeEventListener("keydown", onKeyDown);
+    div.remove();
+    onTopDown?.();
+  }
 
   startButton.addEventListener("click", () => startGame(false));
   demoButton.addEventListener("click", () => startGame(true));
+  topdownButton.addEventListener("click", startTopDown);
 
-  // O キーでデモ走行
+  // O キーでデモ走行 / V キーで真上ビュー
   function onKeyDown(e) {
     if (!div.isConnected) {
       document.removeEventListener("keydown", onKeyDown);
@@ -92,6 +103,7 @@ export function showTitle({
     }
     if (e.repeat) return;
     if (e.code === "KeyO") startGame(true);
+    else if (e.code === "KeyV") startTopDown();
     else if (e.code === "Enter" || e.code === "Space") startGame(false);
   }
 
@@ -99,12 +111,14 @@ export function showTitle({
     if (!div.isConnected) return;
     startButton.disabled = false;
     demoButton.disabled = false;
+    topdownButton.disabled = false;
     loadStatus.hidden = true;
     document.addEventListener("keydown", onKeyDown);
   }
   if (ready) {
     startButton.disabled = true;
     demoButton.disabled = true;
+    topdownButton.disabled = true;
     loadStatus.textContent = "街並みを読み込んでいます…";
     loadStatus.hidden = false;
     Promise.resolve(ready).then(enableStart, (error) => {
@@ -113,6 +127,7 @@ export function showTitle({
       loadStatus.textContent = "街並みを読み込めませんでした。";
       startButton.hidden = true;
       demoButton.hidden = true;
+      topdownButton.hidden = true;
       const reload = div.querySelector("#reload-btn");
       reload.hidden = false;
       reload.addEventListener("click", () => location.reload());

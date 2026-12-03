@@ -1,3 +1,4 @@
+import { compileAutoLaneGuides } from "./autoLaneGuides.js";
 import { RoutePath } from "./path.js";
 
 const FALLBACK_SECTION = { from: 0, to: Infinity, lanes: 2, lanesF: 1, lanesB: 1, wL: 4, wR: 4, center: "line" };
@@ -6,8 +7,8 @@ let activeRuntime = null;
 
 /**
  * Runtime reads only the compiled driving network for driving geometry, road
- * height, stop poses and traffic semantics. `raw` is retained solely for
- * non-driving OSM metadata (building/vegetation source records, rivers).
+ * height and stop poses. The selected service supplies its stop exclusions and
+ * lane guide definitions. `raw` contains route metadata and OSM scenery.
  */
 export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}) {
   const path = new RoutePath(drivingNetwork.path ?? []);
@@ -39,6 +40,9 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
   }));
   const excludedStops = semantics?.excludedStops ?? [];
   const shelteredStops = new Set(semantics?.shelteredStops ?? []);
+  const stops = (drivingNetwork.stops ?? [])
+    .filter((stop) => !excludedStops.includes(stop.name))
+    .map((stop) => (shelteredStops.has(stop.name) ? { ...stop, shelter: true } : stop));
 
   const route = {
     name: raw?.routeName ?? semantics?.routeTitle ?? "",
@@ -47,9 +51,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     path,
     surfacePath,
     terminalStop: raw?.terminalStop ?? null,
-    stops: (drivingNetwork.stops ?? [])
-      .filter((stop) => !excludedStops.includes(stop.name))
-      .map((stop) => (shelteredStops.has(stop.name) ? { ...stop, shelter: true } : stop)),
+    stops,
     bridges: drivingNetwork.bridges ?? [],
     rivers: raw?.rivers ?? [],
     waterPolygons: raw?.waterPolygons ?? [],
@@ -61,7 +63,7 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     intersections: drivingNetwork.intersections ?? [],
     turnIntersections: drivingNetwork.turnIntersections ?? [],
     signals: drivingNetwork.signals ?? [],
-    autoLaneGuides: drivingNetwork.autoLaneGuides ?? [],
+    autoLaneGuides: compileAutoLaneGuides(semantics?.autoLaneGuides ?? [], stops, drivingNetwork),
     osmVegetation,
     railStructures: drivingNetwork.railStructures ?? [],
     elevations: drivingNetwork.structures ?? [],

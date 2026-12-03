@@ -141,6 +141,141 @@
       "turnDirection": "right",
       "allowedLanesFromRight": [0, 1],
       "note": "小枝橋西詰: 西行き車線橋2車線(lane 0, 1)から千本通北行き横断リンクへ合流右折"
+    },
+    {
+      "id": "senbon-sanjo-sb-to-koin",
+      "fromWayId": 273254459,
+      "viaNodeId": 243776603,
+      "toWayId": 26950287,
+      "turnDirection": "left",
+      "allowedLanesFromLeft": [0, 1],
+      "note": "千本三条: 千本通南行き3車線のうち東側2車線(lane 1, 2)から後院通南東行きへ進入"
+    },
+    {
+      "id": "senbon-sanjo-sb-straight-inner-only",
+      "fromWayId": 273254459,
+      "viaNodeId": 243776603,
+      "toWayId": 1105961477,
+      "turnDirection": "straight",
+      "allowedLanesFromRight": [0],
+      "note": "千本三条: 千本通南(細街路)への直進は導流帯西側の最内車線(lane 0)のみ許可"
+    }
+  ],
+  "JUNCTION_LAYOUTS": [
+    {
+      "id": "senbon-sanjo",
+      "node": "osm:243776603",
+      "name": "千本三条",
+      "islands": [
+        {
+          "id": "senbon-sanjo-center-wedge",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.25,
+          "stripeAngleDeg": 35,
+          "polygon": [
+            [35.0086482, 135.7426916],
+            [35.0085853, 135.7426971],
+            [35.0085907, 135.7427169]
+          ]
+        },
+        {
+          "id": "senbon-sanjo-east-triangle",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.2,
+          "stripeAngleDeg": 45,
+          "polygon": [
+            [35.0085350, 135.7428420],
+            [35.0085250, 135.7428920],
+            [35.0084950, 135.7428680]
+          ]
+        }
+      ],
+      "connectorGuides": [
+        {
+          "id": "senbon-sb-to-koin",
+          "fromWayId": 273254459,
+          "toWayId": 26950287,
+          "byLane": [
+            {
+              "fromLane": 1,
+              "toLane": 0,
+              "viaPoints": [
+                [35.0086059, 135.7427410],
+                [35.0085458, 135.7427739]
+              ]
+            },
+            {
+              "fromLane": 2,
+              "toLane": 0,
+              "viaPoints": [
+                [35.0086059, 135.7427629],
+                [35.0085368, 135.7427892]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "koin-nb-to-senbon",
+          "fromWayId": 26950287,
+          "toWayId": 273254459,
+          "byLane": [
+            {
+              "fromLane": 0,
+              "toLane": 0,
+              "viaPoints": [
+                [35.0085386, 135.7426862],
+                [35.0086059, 135.7426533]
+              ]
+            },
+            {
+              "fromLane": 0,
+              "toLane": 1,
+              "viaPoints": [
+                [35.0085431, 135.7426708],
+                [35.0086104, 135.7426237]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sanjo-eb-to-senbon-nb",
+          "fromWayId": 159820576,
+          "toWayId": 273254459,
+          "viaPoints": [
+            [35.0085853, 135.7425853]
+          ]
+        }
+      ],
+      "guideLines": [
+        {
+          "id": "senbon-sanjo-sb-to-koin-divider",
+          "dashOn": 1.5,
+          "dashOff": 1.5,
+          "width": 0.15,
+          "points": [
+            [35.0086778, 135.7427393],
+            [35.0086059, 135.7427519],
+            [35.0085413, 135.7427815],
+            [35.0085233, 135.7428024]
+          ]
+        },
+        {
+          "id": "senbon-sanjo-sanjo-eb-to-senbon-nb-guide",
+          "dashOn": 1.5,
+          "dashOff": 1.5,
+          "width": 0.15,
+          "points": [
+            [35.0085680, 135.7425250],
+            [35.0085880, 135.7425750],
+            [35.0086200, 135.7426020],
+            [35.0086560, 135.7426150]
+          ]
+        }
+      ]
     }
   ]
 }

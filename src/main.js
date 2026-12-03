@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import "./style.css";
 import { CFG } from "./config.js";
+import { guideLateralAt, smoothstep01 } from "./route/autoLaneGuides.js";
 import { loadSessionBundle } from "./route/loadSession.js";
 import { listRoutes, resolveRouteId } from "./route/routeRegistry.js";
 import { input } from "./input.js";
@@ -14,10 +15,12 @@ import {
   terrainHeightAtWorld,
   roadHeightAtWorld,
 } from "./world/declarative/continuousTerrain.js";
-import { setupDebug, dbg, autoDriveInput, recordFrame } from "./debug.js";
+import { setupDebug, dbg, autoDriveInput, limitSignalApproach, limitTrafficApproach, recordFrame } from "./debug.js";
+import { autoSteerTargetS } from "./bus/autoSteering.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
 import { showTitle, showResult, showGameOver } from "./ui/screens.js";
+import { createTopDownController } from "./ui/topDownCamera.js";
 import { buildStops } from "./game/stops.js";
 import { createPassengers } from "./game/passengers.js";
 import { createScoring } from "./game/scoring.js";
@@ -169,6 +172,7 @@ const traffic = buildTraffic(scene, path, {
 });
 let completeTimer = null;
 let checkpoint = null;
+let deferredLaneGuide = null;
 const ops = createOps({
   bus,
   route,
@@ -287,6 +291,7 @@ function stopBus() {
 }
 
 function clearDriveControls() {
+  deferredLaneGuide = null;
   input.clear();
   pendingDoorToggle = false;
   acc = 0;
@@ -433,11 +438,6 @@ function autoStopTarget() {
   return null;
 }
 
-function smoothstep01(value) {
-  const t = Math.max(0, Math.min(1, value));
-  return t * t * (3 - 2 * t);
-}
-
 function autoDockLateralAt(s, stop) {
   if (!stop?.dockLateral || state.waitingDepart) return 0;
   const target = stop.s - DOOR_OFFSET;
@@ -451,32 +451,54 @@ function autoDockLateralAt(s, stop) {
   return stop.dockLateral * (1 - smoothstep01((s - target) / depart));
 }
 
-function guideSampleLateralAt(samples, s) {
-  if (!samples?.length) return 0;
-  if (s <= samples[0][0]) return samples[0][1];
-  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
-  let lo = 0, hi = samples.length - 1;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid][0] <= s) lo = mid;
-    else hi = mid;
-  }
-  const a = samples[lo], b = samples[hi];
-  const t = (s - a[0]) / Math.max(1e-6, b[0] - a[0]);
-  return a[1] + (b[1] - a[1]) * t;
+function laneGuideAt(s) {
+  return route.autoLaneGuides?.find(guide => s >= guide.fromS && s <= guide.toS);
 }
 
 function autoLaneGuideLateralAt(s) {
-  for (const guide of route.autoLaneGuides ?? []) {
-    if (s < guide.fromS || s > guide.toS) continue;
-    const baseLat = guideSampleLateralAt(guide.samples, s);
-    if (s < guide.holdFromS) {
-      return baseLat * smoothstep01((s - guide.fromS) / Math.max(1e-6, guide.holdFromS - guide.fromS));
+  const guide = laneGuideAt(s);
+  if (!guide || guide === deferredLaneGuide) return 0;
+  return guideLateralAt(guide, s);
+}
+
+function autoTrafficLane(stop, stopS, lookaheadS) {
+  const { s, lateral } = state;
+  const laneAt = distance => {
+    const dockLat = autoDockLateralAt(distance, stop);
+    return Math.abs(dockLat) > 1e-3 ? dockLat : autoLaneGuideLateralAt(distance);
+  };
+  const gapAhead = (distance, lane) => traffic.leadGapAhead(s, lateral, distance, bus, lane, true);
+  const obstacle = gapAhead(80, laneAt);
+  const lead = obstacle?.gap ?? null;
+  const targetLat = laneAt(lookaheadS);
+  const returningToLane = deferredLaneGuide && laneGuideAt(lookaheadS) === deferredLaneGuide && Math.abs(lateral - targetLat) > 0.4;
+  const planned = { targetLat, lead, leadSpeed: obstacle?.speed ?? 0, vCap: returningToLane ? 3 : Infinity };
+  const holdDistance = Math.max(12, bus.v * 2);
+  const nextS = s + holdDistance;
+  if (lead == null || lead >= holdDistance || Math.abs(laneAt(nextS) - lateral) <= 0.5 ||
+      (stopS != null && stopS <= nextS)) return planned;
+
+  // An occupied turn lane can strand the nose of the bus in an adjacent
+  // queue. The normal route also follows the turn all the way to the exit.
+  const turnLane = autoLaneGuideLateralAt(nextS);
+  // A bus already in the turn lane must complete the turn. Cutting back
+  // across an adjacent queue here can swing its nose into the bridge railing.
+  if (Math.abs(turnLane) > 0.5 && Math.abs(lateral) < Math.abs(lateral - turnLane)) {
+    const throughGap = gapAhead(holdDistance + 8, () => 0);
+    if (throughGap == null || throughGap.gap > holdDistance) {
+      // Rejoining the turn lane mid-corner can swing the bus across the exit.
+      deferredLaneGuide = laneGuideAt(nextS);
+      return { targetLat: 0, lead: throughGap?.gap ?? null, leadSpeed: throughGap?.speed ?? 0, vCap: 3 };
     }
-    if (s <= guide.holdToS) return baseLat;
-    return baseLat * (1 - smoothstep01((s - guide.holdToS) / Math.max(1e-6, guide.toS - guide.holdToS)));
   }
-  return 0;
+  // On straight roadway, keep the current lane until the merge is clear.
+  const bounds = route.driveBoundsAt(nextS);
+  if (Math.abs(path.curvatureAt(s + holdDistance / 2, holdDistance / 2)) < 0.025 &&
+      lateral - CFG.bus.width / 2 >= -bounds.left && lateral + CFG.bus.width / 2 <= bounds.right) {
+    const holdGap = gapAhead(holdDistance + 8);
+    if (holdGap == null || holdGap.gap > holdDistance) return { targetLat: lateral, lead: holdGap?.gap ?? null, leadSpeed: holdGap?.speed ?? 0, vCap: 3 };
+  }
+  return planned;
 }
 
 // ---------------------------------------------------------------- game tick (fixed step)
@@ -487,37 +509,26 @@ function tick(dt, ePressed) {
   } else if (dbg.autoDrive) {
     const autoStop = autoStopTarget();
     const target = autoStop?.target ?? autoStopTargetS();
-    let effTarget = target;
-    let vCap = Infinity;
-    const lookaheadS = state.s + Math.max(8, Math.min(30, 6 + bus.v * 1.8));
-    const dockLat = autoDockLateralAt(lookaheadS, autoStop?.stop);
-    const guideLat = autoLaneGuideLateralAt(lookaheadS);
-    const targetLat = Math.abs(dockLat) > 1e-3 ? dockLat : guideLat;
-    // 赤信号の停止線が停留所より手前ならそちらを優先
+    const lookaheadS = autoSteerTargetS(bus, path, state.s);
+    const { targetLat, lead, leadSpeed, vCap } = autoTrafficLane(autoStop?.stop, target, lookaheadS);
     const redS = traffic.redStopTarget(state.s, bus.v);
-    if (redS != null && (effTarget == null || redS < effTarget))
-      effTarget = redS;
-    // 前方の同行車との車間を保つ(信号待ち行列への追突や車線変更中の接触を防止)
-    let lead = traffic.leadGapAhead(state.s, state.lateral);
-    if (Math.abs(targetLat - state.lateral) > 0.35) {
-      const targetLead = traffic.leadGapAhead(state.s, targetLat);
-      if (targetLead != null && (lead == null || targetLead < lead)) {
-        lead = targetLead;
-      }
-    }
-    if (lead != null) {
-      const followS = state.s + Math.max(0, lead - 4.0);
-      if (effTarget == null || followS < effTarget) effTarget = followS;
-    }
+    const yieldS = traffic.junctionStopTarget(state.s);
+    const junctionS = Math.min(redS ?? Infinity, yieldS ?? Infinity);
     axes = autoDriveInput(
       bus,
       path,
       state.s,
-      effTarget,
+      target,
       targetLat,
-      vCap,
+      Math.min(vCap, traffic.junctionSpeedLimit()),
       route.speedLimitAt,
+      lookaheadS,
+      dt,
     );
+    if (Number.isFinite(junctionS) && (target == null || junctionS <= target)) {
+      limitSignalApproach(bus, junctionS - state.s, axes, dt);
+    }
+    if (lead != null) limitTrafficApproach(bus, lead, leadSpeed, axes, dt);
     // ドア操作の自動化: プロンプトが出たら即 F
     if (state.promptText?.startsWith("F :")) ePressed = true;
   } else {
@@ -622,12 +633,21 @@ function openTitleScreen() {
       state.clock = firstDepartTime - 45;
       saveCheckpoint(0);
     },
+    onTopDown() {
+      topDownOpenedFromTitle = true;
+      state.phase = "TOPDOWN";
+      topDown?.toggleInteractive();
+    },
   });
 }
 
 // ---------------------------------------------------------------- return to title
+let topDown = null;
+let topDownOpenedFromTitle = false;
 function returnToTitle() {
   // ゲーム状態を完全にリセットしてタイトル画面を再表示する
+  topDownOpenedFromTitle = false;
+  if (topDown?.active) topDown.setActive(false);
   if (completeTimer) {
     clearTimeout(completeTimer);
     completeTimer = null;
@@ -686,7 +706,9 @@ function frame(now) {
   recordFrame(dtMs);
   const dt = dtMs / 1000;
 
-  if (state.phase === "RUNNING") {
+  if (topDown?.active) {
+    topDown.update(dt);
+  } else if (state.phase === "RUNNING") {
     // P キーでポーズトグル(完走後は無効)
     if (!state.completed && input.pressed("KeyP")) setPaused(!state.paused);
 
@@ -704,8 +726,9 @@ function frame(now) {
         camInit = false;
       }
 
-      // Q / E / T キーでウインカー(左 / 右) / ハザードをトグル
-      if (input.pressed("KeyT")) {
+      // Q / E / T キーでウインカー(左 / 右) / ハザードをトグル (Shift+T は真上ビュー切替)
+      const shiftHeld = input.held("ShiftLeft") || input.held("ShiftRight");
+      if (input.pressed("KeyT") && !shiftHeld) {
         state.hazard = !state.hazard;
         state.turnSignal = 0;
         state.blinkTimer = 0;
@@ -782,8 +805,10 @@ function frame(now) {
       turnRight: state.blinkOn && (state.hazard || state.turnSignal === 1),
     },
   );
-  updateCamera(dt);
-  if (state.phase === "RUNNING" && !state.paused && !state.completed) {
+  if (!topDown?.active) {
+    updateCamera(dt);
+  }
+  if (!topDown?.active && state.phase === "RUNNING" && !state.paused && !state.completed) {
     sfx.updateEngine(bus.speedKmh, bus.throttleState);
     sfx.setLeftTurnVoice(
       !state.hazard && state.turnSignal === -1 && state.doorState === "CLOSED",
@@ -794,7 +819,7 @@ function frame(now) {
   }
 
   hudTimer -= dt;
-  if (hudTimer <= 0 && state.phase !== "TITLE") {
+  if (hudTimer <= 0 && !topDown?.active && state.phase !== "TITLE" && state.phase !== "TOPDOWN") {
     hudTimer = 0.1;
     const i = Math.min(state.nextStopIndex, route.stops.length - 1);
     const nextStop = route.stops[i];
@@ -825,7 +850,7 @@ function frame(now) {
     minimap?.update([bus.x, bus.z], state.nextStopIndex);
   }
 
-  renderer.render(scene, camera);
+  renderer.render(scene, topDown?.active ? topDown.camera : camera);
   input.endFrame();
 }
 
@@ -836,6 +861,48 @@ minimap = createMinimap(path, route.stops, {
   terminal: semantics.terminal,
 });
 placeBusAtS(Math.max(0.5, route.stops[0].s - DOOR_OFFSET)); // 始発: 前扉を生成済み停止姿勢に合わせて待機
+
+topDown = createTopDownController({
+  scene,
+  renderer,
+  path,
+  route,
+  region,
+  bus,
+  busModel,
+  terrainHeightAtWorld,
+  worldReady,
+  onDismissOverlays() {
+    document.querySelectorAll(".screen").forEach((el) => el.remove());
+    if (state.phase === "TITLE") state.phase = "TOPDOWN";
+  },
+  onActiveChange(isActive) {
+    acc = 0;
+    last = performance.now();
+    if (!isActive && state.phase === "TOPDOWN") {
+      if (topDownOpenedFromTitle) {
+        topDownOpenedFromTitle = false;
+        state.phase = "TITLE";
+        openTitleScreen();
+      } else {
+        state.phase = "RUNNING";
+        state.clock = firstDepartTime - 45;
+        if (!checkpoint) saveCheckpoint(0);
+        camInit = false;
+        hudTimer = 0;
+      }
+    }
+  },
+});
+window.__topdown = topDown.api;
+worldReady.then(() => topDown.onWorldReady());
+
+document.getElementById("topdown-toggle-btn")?.addEventListener("click", () => {
+  if (state.phase === "RUNNING" || state.phase === "TOPDOWN" || topDown.active) {
+    topDown.toggleInteractive();
+  }
+});
+
 setupDebug({
   bus,
   path,
@@ -843,6 +910,7 @@ setupDebug({
   traffic,
   scene,
   camera,
+  topdown: topDown.api,
   tick: (dt, e) => {
     if (state.phase === "RUNNING" && !state.completed && !state.paused) tick(dt, e);
   },
@@ -884,6 +952,7 @@ setupDebug({
     alightPlan: pax.alight.join(","),
   }),
   onTeleport: (s, stopIndex) => {
+    deferredLaneGuide = null;
     state.s = s;
     camInit = false;
     ops.resetTo(stopIndex ?? 0);
@@ -894,7 +963,7 @@ setupDebug({
 
 openTitleScreen();
 
-// ---------------------------------------------------------------- Shift+R: タイトルへ戻る
+// ---------------------------------------------------------------- Shift+R: タイトルへ戻る / V or Shift+T: 真上ビュー切替
 window.game.debug.returnToTitle = returnToTitle;
 function isReturnToTitleShortcut(e) {
   // Keyboard layouts may expose either `code` or the shifted character in
@@ -905,12 +974,24 @@ function isReturnToTitleShortcut(e) {
     (e.code === "KeyR" || e.key?.toLowerCase() === "r")
   );
 }
+function isTopDownShortcut(e) {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return false;
+  if (!e.shiftKey && e.code === "KeyV") return true;
+  if (e.shiftKey && (e.code === "KeyT" || e.key?.toLowerCase() === "t")) return true;
+  return false;
+}
 window.addEventListener("keydown", (e) => {
   // The shortcut is also useful from the result screen, and should be
   // ignored only while the title screen is already visible.
   if (isReturnToTitleShortcut(e) && state.phase !== "TITLE") {
     e.preventDefault();
     returnToTitle();
+    return;
+  }
+  if (isTopDownShortcut(e) && (state.phase === "RUNNING" || state.phase === "TOPDOWN" || topDown.active)) {
+    e.preventDefault();
+    topDown.toggleInteractive();
   }
 });
 
@@ -918,6 +999,7 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  topDown?.onResize();
 });
 
 requestAnimationFrame(frame);

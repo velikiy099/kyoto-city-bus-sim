@@ -329,33 +329,30 @@ function buildTerminusLot(scene, path, lotDef, collisions) {
   pavement.position.y = 0.035;
   g.add(pavement);
 
-  // 転回軌跡の内側に北向きの駐車区画を配置する。入口側は車体の振り出しに使う。
-  const BAY_W = 3.6;
-  const BAY_L = 11.5;
-  const bayX = -1.5;
-  const bayZ = -lotD / 2 + 2.4 + BAY_L / 2;
+  const bays = lotDef.waitingBays;
+  if (bays) {
+    const row = new THREE.Group();
+    row.position.set(bays.x - lot.x, 0, bays.z - lot.z);
+    row.rotation.y = bays.rotationY;
+    g.add(row);
 
-  const lineMat = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
-  for (const x of [bayX - BAY_W / 2, bayX + BAY_W / 2]) {
-    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.15, BAY_L), lineMat);
-    line.userData.driveSurface = true;
-    line.rotation.x = -Math.PI / 2;
-    line.position.set(x, 0.048, bayZ);
-    g.add(line);
+    const material = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
+    const paint = (x, z, width, length) => {
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(width, length), material);
+      line.userData.driveSurface = true;
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(x, 0.048, z);
+      row.add(line);
+    };
+    const rowWidth = bays.count * bays.width;
+    for (let i = 0; i <= bays.count; i++) paint(i * bays.width - rowWidth / 2, 0, 0.15, bays.length);
+    for (const end of [-1, 1]) paint(0, end * bays.length / 2, rowWidth, 0.15);
+
+    const bus = makeParkedBus(collisions);
+    bus.position.x = (bays.parkedIndex + 0.5) * bays.width - rowWidth / 2;
+    bus.rotation.y = Math.PI;
+    row.add(bus);
   }
-  const backLine = new THREE.Mesh(
-    new THREE.PlaneGeometry(BAY_W, 0.15),
-    lineMat,
-  );
-  backLine.userData.driveSurface = true;
-  backLine.rotation.x = -Math.PI / 2;
-  backLine.position.set(bayX, 0.048, bayZ + BAY_L / 2);
-  g.add(backLine);
-
-  const bus = makeParkedBus(collisions);
-  bus.position.set(bayX, 0, bayZ);
-  bus.rotation.y = Math.PI;
-  g.add(bus);
 
   // 乗務員休憩所(白いプレハブ小屋)
   const shed = new THREE.Mesh(

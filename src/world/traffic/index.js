@@ -43,6 +43,8 @@ export function buildTraffic(scene, path, events = {}) {
       },
       reset: signalsApi.reset,
       leadGapAhead: () => null,
+      junctionStopTarget: () => null,
+      junctionSpeedLimit: () => Infinity,
       nextSignal: signalsApi.nextSignal,
       redStopTarget: signalsApi.redStopTarget,
     };
@@ -64,6 +66,8 @@ export function buildTraffic(scene, path, events = {}) {
       return agentsApi.update(dt, busS, busPos, busV, busHeading, busLat, clockSec);
     },
     leadGapAhead: agentsApi.leadGapAhead,
+    junctionStopTarget: agentsApi.junctionStopTarget,
+    junctionSpeedLimit: agentsApi.junctionSpeedLimit,
     nextSignal: signalsApi.nextSignal,
     redStopTarget: signalsApi.redStopTarget,
   };

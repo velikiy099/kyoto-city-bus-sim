@@ -71,6 +71,11 @@
       "stopAdjustments": [
         { "stopName": "東寺東門前", "anchorIntersection": "endIntersection", "offsetM": 20 }
       ],
+      "crosswalkExclusion": {
+        "note": "大宮跨線橋の橋面と側道に、地上横断歩道を重ねないための範囲。座標は京都ワールドのメートル単位。",
+        "axis": [[638.96, -1436.86], [637.87, -1359.20], [640.77, -1203.73], [644.79, -970.51], [647.53, -892.83]],
+        "halfWidthM": 30
+      },
       "sideRoadWayIds": [27574722, 27574729, 27574731, 27904454, 290407940, 290407941, 290407942, 290407943],
       "corridor": { "maxDistanceM": 18, "minAlignment": 0.82 },
       "railwayBbox": [34.982, 135.744, 34.9895, 135.752]

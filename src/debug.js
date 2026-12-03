@@ -1,5 +1,6 @@
 import { CFG } from "./config.js";
 import { input } from "./input.js";
+import { autoSteerTargetS, autoSteeringAngle, laneCenterPoint } from "./bus/autoSteering.js";
 
 /**
  * デバッグ/自動運転。window.game に API を公開する。
@@ -11,6 +12,74 @@ export const dbg = {
   fpsSamples: [],
 };
 
+const SERVICE_DECEL = CFG.bus.demoServiceDecel;
+const RESPONSE_TIME = 0.8; // seconds
+const SERVICE_JERK = 1.4; // m/s³
+
+// Convert a requested change in road speed to pedals, including the engine's
+// throttle lag and road resistance. Limit the change in normal deceleration.
+function speedPedals(bus, acceleration, dt, urgent = false) {
+  const B = CFG.bus;
+  const pullingAway = Math.abs(bus.v) <= 0.05 && acceleration > 0;
+  // BusPhysics applies rolling resistance only after the bus starts moving.
+  // Compensating for it while stopped would press the accelerator in a queue.
+  const load = bus.v > 0.05 ? B.rollingDrag + B.speedDrag * bus.v : 0;
+  if (!urgent) {
+    const target = Math.max(-1.5, acceleration);
+    acceleration = Math.max(bus.accel - SERVICE_JERK * dt, Math.min(bus.accel + SERVICE_JERK * dt, target));
+  }
+  const thrust = acceleration + load;
+  const response = Math.min(1, dt / B.throttleTau);
+  const residual = (1 - response) * bus.throttleState;
+  const throttle = Math.max(0, Math.min(1, (thrust / B.maxAccel - residual) / response));
+  // Below the launch pedal threshold BusPhysics holds the wheels still.
+  // Residual throttle after a short stop can otherwise keep us there forever.
+  if (pullingAway) return { throttle: Math.max(0.11, throttle), brake: 0 };
+  const braking = (residual + response * throttle) * B.maxAccel - thrust;
+  return { throttle, brake: Math.max(0, Math.min(1, braking / B.maxBrake)) };
+}
+
+// At a fixed stop, v²/(2a) + t*v is the remaining distance. The linear
+// term eases off the brakes as the bus comes to a standstill.
+function limitApproach(bus, clearance, leadSpeed, axes, dt, available = clearance) {
+  if (leadSpeed === 0 && clearance <= 0.5 && bus.v < 0.4) {
+    axes.throttle = 0;
+    axes.brake = 0;
+    return;
+  }
+  const offset = SERVICE_DECEL * RESPONSE_TIME;
+  const root = Math.sqrt(offset * offset + 2 * SERVICE_DECEL * Math.max(0, clearance));
+  const target = Math.max(0, leadSpeed + root - offset + Math.min(0, clearance) / 1.8);
+  const closing = bus.v - leadSpeed;
+  const acceleration = (target - bus.v) / RESPONSE_TIME - SERVICE_DECEL * Math.max(0, closing) / root;
+  const required = Math.max(0, closing) ** 2 / (2 * Math.max(0.1, available));
+  const urgent = required > 1.5;
+  const demand = urgent ? Math.max(acceleration, -1.2 * required) : acceleration;
+  const pedals = speedPedals(bus, demand, dt, urgent);
+  axes.throttle = Math.min(axes.throttle, pedals.throttle);
+  axes.brake = Math.max(axes.brake, pedals.brake);
+}
+
+export function limitSignalApproach(bus, distance, axes, dt = 1 / 60) {
+  limitApproach(bus, distance, 0, axes, dt);
+}
+
+export function limitTrafficApproach(bus, gap, leadSpeed, axes, dt = 1 / 60) {
+  const B = CFG.bus;
+  // Leave time to respond if the vehicle ahead also has to stop. For a
+  // crossing or a vehicle entering our lane, the conflict is stationary.
+  // A queued NPC can retain a tiny positive speed under its own controller.
+  const speed = leadSpeed > 0.15 ? leadSpeed : 0;
+  const clearance = gap - 4 - 1.5 * Math.min(speed, bus.v);
+  limitApproach(bus, clearance, speed, axes, dt, gap - 2);
+  const stoppingDistance = 1 + bus.v * B.throttleTau +
+    bus.v * bus.v / (2 * B.maxBrake * 0.85) - speed * speed / (2 * 5);
+  if (bus.v > 0.05 && gap < stoppingDistance) {
+    axes.throttle = 0;
+    axes.brake = 1;
+  }
+}
+
 /** 経路追従オートパイロット(pure pursuit + 速度制御)。対向車AIにも流用 */
 export function autoDriveInput(
   bus,
@@ -20,37 +89,19 @@ export function autoDriveInput(
   targetLat = 0,
   vCap = Infinity,
   speedLimitAt = () => 40 / 3.6,
+  steerTargetS = autoSteerTargetS(bus, path, s),
+  dt = 1 / 60,
 ) {
   const B = CFG.bus;
   const maxSteerRad = (B.maxSteerDeg * Math.PI) / 180;
-  // --- 操舵: 目標横位置を狙う pure pursuit ---
-  const kLocal = Math.max(
-    Math.abs(path.curvatureAt(s)),
-    Math.abs(path.curvatureAt(Math.min(s + 8, path.length - 0.1))),
-  );
-  const minLd = kLocal > 0.08 ? 4.2 : 6.0;
-  const Ld = Math.max(minLd, Math.min(30, 3.2 + bus.v * 1.8));
-  const sAhead = Math.min(s + Ld, path.length - 0.1);
-  const target = laneCenterPoint(
-    path,
-    sAhead,
-    targetLat,
-  );
-  const dx = target[0] - bus.x,
-    dz = target[1] - bus.z;
-  const distT = Math.hypot(dx, dz) || 1e-6;
-  const targetH = Math.atan2(dx, dz);
-  let alpha = targetH - bus.heading;
-  while (alpha > Math.PI) alpha -= 2 * Math.PI;
-  while (alpha < -Math.PI) alpha += 2 * Math.PI;
-  const curvature = (2 * Math.sin(alpha)) / distT;
-  const deltaDesired = Math.atan(curvature * B.wheelbase);
-  const steer = Math.max(-1, Math.min(1, -deltaDesired / bus.maxSteer));
+  const steer = -autoSteeringAngle(bus, path, steerTargetS, targetLat) / bus.maxSteer;
 
   // --- 速度: 制限速度・前方カーブ(横G + 舵角制限)・停止目標から目標速度を決定 ---
   let vTarget = speedLimitAt(s) * 0.92;
   for (let ahead = 0; ahead <= 90; ahead += 3) {
     const sampleS = Math.min(s + ahead, path.length - 1);
+    const limit = speedLimitAt(sampleS) * 0.92;
+    vTarget = Math.min(vTarget, Math.sqrt(limit * limit + 2 * 0.75 * ahead));
     const k = Math.max(
       Math.abs(path.curvatureAt(sampleS, 6)),
       Math.abs(path.curvatureAt(sampleS, 2)),
@@ -67,33 +118,10 @@ export function autoDriveInput(
       vTarget = Math.min(vTarget, vReach);
     }
   }
-  if (stopTargetS != null) {
-    const d = stopTargetS - s;
-    if (d < 0.7) vTarget = 0;
-    // 微速下限 0.9m/s を維持: 停止直前まで進みながら縁石へ寄せ続ける
-    else
-      vTarget = Math.min(
-        vTarget,
-        Math.max(0.9, Math.sqrt(2 * 0.9 * (d - 0.6))),
-      );
-  }
   vTarget = Math.min(vTarget, vCap);
-
-  let throttle = 0,
-    brake = 0;
-  const dv = vTarget - bus.v;
-  if (vTarget < 0.05 && Math.abs(bus.v) < 0.15) {
-    // 完全停止: ブレーキも離す(踏み続けると後退アームの誤発動につながる)
-  } else if (vTarget < 0.05 && bus.v < 0.6) brake = 1;
-  else if (vTarget > 0.1 && dv > 0.04) throttle = Math.min(1, 0.25 + dv * 0.85);
-  else if (dv < -0.25) brake = Math.min(0.85, -dv * 0.45); // フル制動を避け急ブレーキ減点を防ぐ
-  return { throttle, brake, steer };
-}
-
-function laneCenterPoint(path, s, lat = 0) {
-  const [px, pz] = path.getPoint(s);
-  const [tx, tz] = path.getTangent(s);
-  return [px + -tz * lat, pz + tx * lat];
+  const axes = { ...speedPedals(bus, (vTarget - bus.v) / RESPONSE_TIME, dt), steer };
+  if (stopTargetS != null) limitApproach(bus, stopTargetS - s, 0, axes, dt);
+  return axes;
 }
 
 export function setupDebug(ctx) {
@@ -101,12 +129,14 @@ export function setupDebug(ctx) {
   window.game = {
     _ctx: ctx,
     traffic: ctx.traffic,
+    topdown: ctx.topdown ?? null,
     input: {
       override: (o) => input.setOverride(o),
       clear: () => input.setOverride(null),
       press: (code) => input.press(code),
     },
     debug: {
+      topdown: ctx.topdown ?? null,
       status() {
         const st = ctx.getState();
         return JSON.parse(JSON.stringify(st));
