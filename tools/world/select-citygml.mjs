@@ -8,7 +8,7 @@ const ctx = loadPipelineContext(routeIdFromArgv());
 const cfg = ctx.worldConfig;
 const archive = path.resolve(valueAfter("--archive") ?? resolveRoot(ctx.paths.plateauArchive));
 const outputDir = path.resolve(valueAfter("--output") ?? ctx.resolveRoot(`data/work/plateau/selected/${ctx.routeId}`));
-const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.routeFile));
+const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.generatedRoute));
 
 if (!fs.existsSync(archive)) throw new Error(`PLATEAU archive not found: ${archive}\nRun npm run world:download first.`);
 if (!fs.existsSync(routeFile)) throw new Error(`OSM route data not found: ${routeFile}`);

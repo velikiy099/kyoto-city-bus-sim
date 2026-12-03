@@ -39,7 +39,7 @@ export async function loadSessionBundle(
     timetable,
     announcements,
   ] = await Promise.all([
-    routeEntry.loadRawRoute(),
+    routeEntry.loadRouteData(),
     fetchJson(drivingNetworkUrl),
     routeEntry.loadTerrainGrid(),
     regionEntry.definitions.landmarks(),

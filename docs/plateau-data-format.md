@@ -9,35 +9,37 @@
 | 地形・標高 | PLATEAU `dem` | 連続した規則グリッドと経路標高 |
 | 道路面・歩道面 | PLATEAU `tran` | 道路・歩道・交差点の面 |
 | 建物 | PLATEAU `bldg` | footprintと高さから地形上に生成 |
-| 走行経路 | `src/data/generated/driving-network.json` | バスの経路、路面、停留所、車線、標高 |
+| 走行経路 | `public/world/routes/<routeId>/generated/driving-network.json` | バスの経路、路面、停留所、車線、標高 |
 | 他車交通 | driving network | 交通グラフ、信号、合流、車線変更、IDM追従 |
-| 道路詳細 | `public/world/generated/osm-road-overlays.json` と driving network | 歩道、区画線、車線、横断歩道 |
-| 河川・水域 | `src/data/route18.json` | 水面、河床、護岸、橋との位置関係 |
-| 橋梁・鉄道・高架 | `src/data/route18.json` と PLATEAU交通面 | 河川橋の橋面（3橋は浅いアーチ、天神橋は平坦）、付属歩道、橋脚、欄干、高架 |
-| 植生・緑地 | `src/data/route18.json` | OSMの樹木、森林、低木、緑地 |
+| 道路詳細 | `public/world/routes/<routeId>/generated/osm-road-overlays.json` と driving network | 歩道、区画線、車線、横断歩道 |
+| 河川・水域 | `driving-network.json` (`rivers`, `waterPolygons`) | 水面、河床、護岸、橋との位置関係 |
+| 橋梁・鉄道・高架 | `driving-network.json` (`bridges`, `railStructures`, `osmExpressways`) と PLATEAU交通面 | 河川橋の橋面（3橋は浅いアーチ、天神橋は平坦）、付属歩道、橋脚、欄干、高架 |
+| 植生・緑地 | `driving-network.json` (`osmVegetation`) | OSMの樹木、森林、低木、緑地 |
 
-PLATEAU選択範囲の生成結果は、`bldg` 36ファイル、`tran` 36ファイル、`dem` 16ファイル、`frn` 3ファイルです。`brid`、`wtr`、`veg` の選択ファイルはありません。対応するワールドレイヤーは空のデータとして保持され、河川・植生・橋梁構造は路線データとOSM由来の要素で描画されます。
+PLATEAU選択範囲の生成結果は、`bldg` 36ファイル、`tran` 36ファイル、`dem` 16ファイル、`frn` 3ファイルです。`brid`、`wtr`、`veg` の選択ファイルはありません。対応するワールドレイヤーは空のデータとして保持され、河川・植生・橋梁構造は `data/osm/<routeId>-corridor.json` から World パイプラインで抽出し `driving-network.json` へ統合して描画されます。
 
 ## 生成ファイル
 
 ### 公開ワールドレイヤー
 
-- `public/world/generated/plateau-terrain.json`
-- `public/world/generated/plateau-transportation.json`
-- `public/world/generated/plateau-buildings.json`
-- `public/world/generated/plateau-bridges.json`
-- `public/world/generated/plateau-water.json`
-- `public/world/generated/plateau-vegetation.json`
-- `public/world/generated/plateau-furniture.json`
-- `public/world/generated/osm-road-overlays.json`
-- `public/world/world-manifest.json`
+- `public/world/routes/<routeId>/generated/plateau-terrain.json`
+- `public/world/routes/<routeId>/generated/plateau-transportation.json`
+- `public/world/routes/<routeId>/generated/plateau-buildings.json`
+- `public/world/routes/<routeId>/generated/plateau-bridges.json`
+- `public/world/routes/<routeId>/generated/plateau-water.json`
+- `public/world/routes/<routeId>/generated/plateau-vegetation.json`
+- `public/world/routes/<routeId>/generated/plateau-furniture.json`
+- `public/world/routes/<routeId>/generated/osm-road-overlays.json`
+- `public/world/routes/<routeId>/generated/driving-network.json`: 走行・交通ネットワーク、交差点・信号・構造・河川・水域・高架・植生
+- `public/world/routes/<routeId>/world-manifest.json`
 
-### 実行時・検証用データ
+### 路線・OSM抽出および実行時・検証用データ
 
-- `src/data/generated/driving-network.json`: 走行・交通ネットワーク
-- `src/world/declarative/generated/terrain-grid.json`: 実行時に使う地形グリッド
-- `src/world/declarative/generated/route-elevation.json`: 経路標高の生成・検証用プロファイル
-- `data/work/plateau/build-report.json`: 変換レポート
+- `src/data/generated/<routeId>/route-data.json`: 路線固有生成データ（経路座標、角ターン候補、停留所、速度ゾーン定義）
+- `data/osm/<routeId>-corridor.json`: Worldパイプライン向けの投影済みOSM抽出データ（道路、標識、鉄道、河川、水域、植生、高架）
+- `src/world/declarative/generated/<routeId>/terrain-grid.json`: 実行時に使う地形グリッド
+- `src/world/declarative/generated/<routeId>/route-elevation.json`: 経路標高の生成・検証用プロファイル
+- `data/work/plateau/<routeId>/build-report.json`: 変換レポート
 
 ## 連続地形形式
 

@@ -109,7 +109,7 @@ export function loadPipelineContext(routeIdInput = DEFAULT_ROUTE_ID) {
       : selectedPreferred;
 
   const paths = {
-    routeFile: `src/data/routes/${routeId}/route.json`,
+    generatedRoute: `src/data/generated/${routeId}/route-data.json`,
     osmVisualSource: `data/osm/${routeId}-corridor.json`,
     publicDirectory: publicDirRel,
     plateauBuildings: `${publicDirRel}/plateau-buildings.json`,
@@ -139,7 +139,7 @@ export function loadPipelineContext(routeIdInput = DEFAULT_ROUTE_ID) {
     osm: {
       ...(regionCtx.region.osm ?? {}),
       relationId: route.osm?.relationId,
-      routeFile: paths.routeFile,
+      generatedRoute: paths.generatedRoute,
       refreshCommand: `npm run build-data -- --route-id ${routeId}`,
     },
     integration: regionCtx.region.integration,

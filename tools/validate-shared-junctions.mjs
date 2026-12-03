@@ -21,10 +21,7 @@ const path = Array.from({ length: 111 }, (_, i) => axis.getPoint(junctionS - 110
 const temporary = mkdtempSync(join(tmpdir(), "kyoto-shared-junction-"));
 try {
   const rawFile = join(temporary, "route.json"), output = join(temporary, "network.json");
-  writeFileSync(rawFile, JSON.stringify({
-    path, stops: [], turnIntersections: [], intersections: [], signals: [{ name: "四条大宮", s: 110 }],
-    roadSections: [{ from: 0, to: 220, lanes: 4, lanesF: 2, lanesB: 2, wL: 6.4, wR: 6.4, center: "line" }],
-  }));
+  writeFileSync(rawFile, JSON.stringify({ path, stops: [] }));
   execFileSync(process.execPath, [resolveRoot("tools/world/build-driving-network.mjs"), "--route", rawFile, "--output", output]);
   const alternate = read(output);
   const baseline = original.overlays.roads, actual = alternate.overlays.roads;
@@ -87,7 +84,8 @@ try {
   }
   assert.ok(matched > 0);
   const southbound = original.signals.find(signal => signal.name === "四条大宮");
-  const [eastbound] = alternate.signals;
+  const eastbound = alternate.signals.find(signal => signal.name === "四条大宮");
+  assert.ok(eastbound, "Shijō-Ōmiya signal was not extracted from the shared World corridor");
   for (const sig of [southbound, eastbound]) {
     assert.ok(Number.isFinite(sig.stopLineS) && sig.stopLineS < sig.s, "Bus must stop on its incoming approach");
     assert.ok(baseline.stopLines.some(line => line.id === sig.stopLineId), "Bus must use a painted World line");

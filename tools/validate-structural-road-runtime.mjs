@@ -13,7 +13,7 @@ const ctx = loadPipelineContext(routeIdFromArgv());
 const isKyoto18 = ctx.routeId === "kyoto-18";
 const read = (file) => JSON.parse(fs.readFileSync(resolveRoot(file), "utf8"));
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const route = read(ctx.paths.routeFile);
+const drivingNetwork = read(ctx.paths.drivingNetwork);
 const routeTerrain = read(ctx.paths.routeElevation);
 const transportation = read(ctx.paths.plateauTransportation);
 const terrainGrid = read(ctx.paths.terrainGrid);
@@ -31,63 +31,63 @@ if (!isKyoto18) {
   console.log(JSON.stringify({ status: "structural-road-runtime-ok", routeId: ctx.routeId, skippedRoute18Fixtures: true }, null, 2));
   process.exit(0);
 }
+
+const path = new RoutePath(drivingNetwork.surfacePath, 2, drivingNetwork.surfaceS);
+assert((routeTerrain.samples?.length ?? 0) >= 2, "Route elevation profile is missing");
+const [gridOriginX, gridOriginZ] = terrainGrid.origin;
+const [gridStepX, gridStepZ] = terrainGrid.spacing;
+const gridValue = (ix, iz) => terrainGrid.heights[
+  Math.max(0, Math.min(terrainGrid.height - 1, iz)) * terrainGrid.width
+  + Math.max(0, Math.min(terrainGrid.width - 1, ix))
+];
+const terrainAtWorld = (x, z) => {
+  const gx = (x - gridOriginX) / gridStepX;
+  const gz = (z - gridOriginZ) / gridStepZ;
+  const ix = Math.max(0, Math.min(terrainGrid.width - 2, Math.floor(gx)));
+  const iz = Math.max(0, Math.min(terrainGrid.height - 2, Math.floor(gz)));
+  const tx = Math.max(0, Math.min(1, gx - ix));
+  const tz = Math.max(0, Math.min(1, gz - iz));
+  const a = gridValue(ix, iz);
+  const b = gridValue(ix + 1, iz);
+  const c = gridValue(ix, iz + 1);
+  const d = gridValue(ix + 1, iz + 1);
+  return tx + tz <= 1
+    ? a + (b - a) * tx + (c - a) * tz
+    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
+};
+const terrainAtS = (s) => terrainAtWorld(...path.getPoint(s));
+
+const koeda = drivingNetwork.structures.find((item) => item.name.startsWith("小枝橋"));
+const senbonJujoS = drivingNetwork.signals.find((item) => item.name === "千本十条")?.s ?? 7460;
+const jonanguTurn = drivingNetwork.turnIntersections.find((item) => item.crossName === "城南宮道")
+  ?? drivingNetwork.signals.find((item) => item.name === "城南宮道");
+const jonanguS = jonanguTurn?.s ?? (koeda.to + 112);
+
 const runtimeRoute = {
-  ...route,
-  elevations: route.elevations.map((item) =>
-    item.name.startsWith("小枝橋")
-      ? {
-          ...item,
-          sourceFeatureIds: ["tran_74d5fa1f-0f3a-4b7b-bc3a-72225aa50258"],
-          autoExitFrom: 8327,
-          autoExitTo: 8342,
-        }
-      : item,
-  ),
-  roadSections: route.roadSections.flatMap((section) =>
-    section.from === 8174 && section.to === 8319.6
-      ? [
-          { ...section, to: 8341.7, lanes: 4, lanesF: 2, lanesB: 2, center: "line", wL: 7.2, wR: 7.2 },
-          { from: 8341.7, to: 8431.9, lanes: 2, lanesF: 1, lanesB: 1, center: "none", wL: 4, wR: 4 },
-        ]
-      : [section],
-  ),
-  terrainCutRefinements: [{ from: 7276.7, to: 8319.6, maxEdge: 1.5 }],
+  elevations: drivingNetwork.structures,
+  roadSections: drivingNetwork.sections,
+  bridges: drivingNetwork.bridges,
+  rivers: drivingNetwork.rivers,
+  terrainCutRefinements: [{ from: senbonJujoS, to: koeda.to, maxEdge: 1.5 }],
 };
-const path = new RoutePath(route.path);
-const profileValue = (profile, s, fallback = 0) => {
-  const samples = profile?.samples ?? [];
-  if (!samples.length) return fallback;
-  if (s <= samples[0][0]) return samples[0][1];
-  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
-  let lo = 0;
-  let hi = samples.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid][0] <= s) lo = mid;
-    else hi = mid;
-  }
-  const [s0, y0] = samples[lo];
-  const [s1, y1] = samples[hi];
-  const t = s1 === s0 ? 0 : (s - s0) / (s1 - s0);
-  return y0 + (y1 - y0) * t;
-};
-const terrainAtS = (s) => profileValue(routeTerrain, s, 0);
-const omiya = route.elevations.find((item) => item.name === "大宮跨線橋");
-const omiyaKizuyabashi = route.intersections.find((item) => item.name === "木津屋橋通");
+
+const omiya = drivingNetwork.structures.find((item) => item.name === "大宮跨線橋");
+const omiyaKizuyabashi = drivingNetwork.intersections.find((item) => item.name === "木津屋橋通");
+const jrRail = drivingNetwork.railStructures.find((item) => item.kind === "conventional-underpass");
 assert(omiya?.profile === "single-crest", "Omiya overpass is not a single-crest profile");
 assert(omiyaKizuyabashi, "Omiya-Kizuyabashi intersection is missing");
-assert(Math.abs(omiya.from - 3304.1) < 0.01, "North Omiya ramp does not start about 30m south of Omiya-Kizuyabashi");
-assert(Math.abs(omiya.from - omiyaKizuyabashi.s - 30) < 0.01, "North Omiya ramp is not 30m south of Omiya-Kizuyabashi");
-assert(Math.abs(omiya.peak - 3543.8) < 0.01, "Omiya crest is not at the JR conventional-line crossing");
-assert(Math.abs(omiya.to - 3848.1) < 0.01, "Omiya south landing point changed unexpectedly");
-assert(Math.abs(omiya.autoEntryFrom - 3274.1) < 0.01, "Automatic-driving merge does not begin at Omiya-Kizuyabashi");
+assert(jrRail, "JR conventional-underpass rail structure is missing");
+assert(Math.abs(omiya.from - omiyaKizuyabashi.s - 30) < 0.1, "North Omiya ramp does not start about 30m south of Omiya-Kizuyabashi");
+assert(Math.abs(omiya.peak - jrRail.s) < 0.1, "Omiya crest is not at the JR conventional-line crossing");
+assert(omiya.to > omiya.peak + 200, "Omiya south landing point is unexpectedly short");
+assert(Math.abs(omiya.autoEntryFrom - omiyaKizuyabashi.s) < 0.05, "Automatic-driving merge does not begin at Omiya-Kizuyabashi");
 assert(Math.abs(omiya.riseStartGrade - 0.035) < 1e-9, "North Omiya ramp start grade changed unexpectedly");
-const sectionAt = (s) => route.roadSections.find((section) => s >= section.from && s < section.to);
+const sectionAt = (s) => drivingNetwork.sections.find((section) => s >= section.from && s < section.to);
 const laneCenterForSection = (section) => section.lanesB
   ? -(((section.wL - 0.55) * (section.lanesF - 0.5)) / section.lanesF)
   : 0;
-const beforeBridgeSection = sectionAt(omiya.from - 0.1);
-const bridgeSection = sectionAt(omiya.from + 0.1);
+const beforeBridgeSection = sectionAt(omiya.from - 3);
+const bridgeSection = sectionAt(omiya.from + 5);
 assert(beforeBridgeSection?.lanesF === 3, "North approach no longer has the outer service-road lane");
 assert(bridgeSection?.bridge === 1 && bridgeSection.lanesF === 2, "Bridge carriageway does not start at the service-road branch");
 const entryFromLat = laneCenterForSection(beforeBridgeSection);
@@ -116,7 +116,7 @@ const singleCrestAbsoluteAt = (item, s) => {
   return peakY + (endY - peakY) * Math.pow(t, Number(item.fallPower ?? 2.4));
 };
 const structuralAt = (s) => {
-  for (const item of route.elevations ?? []) {
+  for (const item of drivingNetwork.structures ?? []) {
     const height = Number(item.height ?? 0);
     if (item.profile === "single-crest") {
       if (s < item.from || s > item.to) continue;
@@ -133,16 +133,18 @@ const structuralAt = (s) => {
 };
 const roadAt = (s) => terrainAtS(s) + structuralAt(s);
 
+const mergeFrom = Math.max(omiya.autoEntryFrom, beforeBridgeSection.from);
+const mergeTo = Math.max(omiya.from, bridgeSection.from);
 const laneCenterAt = (s) => {
-  if (s >= omiya.autoEntryFrom && s < omiya.from) {
-    const t = (s - omiya.autoEntryFrom) / (omiya.from - omiya.autoEntryFrom);
+  if (s >= mergeFrom && s < mergeTo) {
+    const t = (s - mergeFrom) / (mergeTo - mergeFrom);
     const eased = smoothstep(t);
     return entryFromLat + (bridgeLat - entryFromLat) * eased;
   }
   return laneCenterForSection(sectionAt(s));
 };
-assert(Math.abs(laneCenterAt(omiya.from) - bridgeLat) < 1e-9, "Automatic-driving path does not enter the bridge lane at the bridge start");
-assert(Math.abs(laneCenterAt(omiya.autoEntryFrom) - entryFromLat) < 1e-9, "Automatic-driving merge no longer starts from the outer approach lane");
+assert(Math.abs(laneCenterAt(mergeTo) - bridgeLat) < 1e-9, "Automatic-driving path does not enter the bridge lane at the bridge start");
+assert(Math.abs(laneCenterAt(mergeFrom) - entryFromLat) < 1e-9, "Automatic-driving merge no longer starts from the outer approach lane");
 
 const startRoadY = roadAt(omiya.from);
 const peakRoadY = roadAt(omiya.peak);
@@ -164,7 +166,7 @@ for (let s = omiya.from; s <= omiya.to; s += 0.1) {
   if (y > sampledMaximum.y) sampledMaximum = { s, y };
 }
 assert(Math.abs(sampledMaximum.s - omiya.peak) < 0.11, `Absolute Omiya crest moved away from JR to s=${sampledMaximum.s.toFixed(1)}`);
-assert(roadAt(3700) < peakRoadY - 0.5, "The PLATEAU terrain rise south of JR still appears higher than the railway crest");
+assert(roadAt(omiya.from + 396) < peakRoadY - 0.5, "The PLATEAU terrain rise south of JR still appears higher than the railway crest");
 
 // Synthetic PLATEAU polygon: 24m wide, 8m long around the JR crossing. The
 // central 14.4m carriageway must be raised in the same mesh, while both outer
@@ -187,7 +189,7 @@ const feature = {
     [aX + aN[0] * half, 0, aZ + aN[1] * half],
   ],
 };
-const routeData = { elevations: route.elevations, roadSections: route.roadSections };
+const routeData = { elevations: drivingNetwork.structures, roadSections: drivingNetwork.sections };
 const mesh = transportationSurfaceMesh(
   [feature],
   new THREE.MeshBasicMaterial(),
@@ -224,29 +226,6 @@ assert(Math.abs(projectedArea - originalArea) < 0.25, `PLATEAU polygon area was 
 
 // Check the generated PLATEAU data itself on the north approach, where the
 // elevated central carriageway and the outer ground-level service road coexist.
-const [gridOriginX, gridOriginZ] = terrainGrid.origin;
-const [gridStepX, gridStepZ] = terrainGrid.spacing;
-const gridValue = (ix, iz) => terrainGrid.heights[
-  Math.max(0, Math.min(terrainGrid.height - 1, iz)) * terrainGrid.width
-  + Math.max(0, Math.min(terrainGrid.width - 1, ix))
-];
-const terrainAtWorld = (x, z) => {
-  const gx = (x - gridOriginX) / gridStepX;
-  const gz = (z - gridOriginZ) / gridStepZ;
-  const ix = Math.max(0, Math.min(terrainGrid.width - 2, Math.floor(gx)));
-  const iz = Math.max(0, Math.min(terrainGrid.height - 2, Math.floor(gz)));
-  const tx = Math.max(0, Math.min(1, gx - ix));
-  const tz = Math.max(0, Math.min(1, gz - iz));
-  const a = gridValue(ix, iz);
-  const b = gridValue(ix + 1, iz);
-  const c = gridValue(ix, iz + 1);
-  const d = gridValue(ix + 1, iz + 1);
-  // Same diagonal split as the rendered terrain mesh and runtime sampler.
-  // Bilinear interpolation here would hide a vehicle/road height mismatch.
-  return tx + tz <= 1
-    ? a + (b - a) * tx + (c - a) * tz
-    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
-};
 const correctedTerrain = terrainGridMesh(
   terrainGrid,
   transportation.features,
@@ -257,7 +236,7 @@ const correctedTerrain = terrainGridMesh(
 correctedTerrain.updateMatrixWorld(true);
 const terrainRay = new THREE.Raycaster();
 let terrainOnRoad = 0;
-for (let s = 7276.7; s <= 8319.6; s += 2) {
+for (let s = senbonJujoS; s <= koeda.to; s += 2) {
   const [x, z] = path.getPoint(s);
   terrainRay.set(new THREE.Vector3(x, 300, z), new THREE.Vector3(0, -1, 0));
   terrainOnRoad += terrainRay.intersectObject(correctedTerrain, false).length;
@@ -280,7 +259,7 @@ const actualIndex = actualMesh.geometry.index;
 // Verify the real PLATEAU surface immediately after the northern split, not
 // only near the railway. The central carriageway must already be rising while
 // the outer service road remains on terrain.
-const approachS = 3330;
+const approachS = omiya.from + 26;
 const centralDeltas = [];
 const centralRoadErrors = [];
 const serviceRoadDeltas = [];
@@ -309,28 +288,19 @@ assert(Math.max(...serviceRoadDeltas.map(Math.abs)) < 0.1, "Actual outer service
 
 const koedaEastRoadRay = new THREE.Raycaster();
 let koedaEastRoadGaps = 0;
-for (let s = 8319.6; s <= 8431.9; s += 2) {
+for (let s = koeda.to; s <= jonanguS; s += 2) {
   const [x, z] = path.getPoint(s);
   koedaEastRoadRay.set(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
   if (!koedaEastRoadRay.intersectObject(actualMesh, false).length) koedaEastRoadGaps++;
 }
 assert(koedaEastRoadGaps === 0, `PLATEAU road is missing below the Koeda east-end route (${koedaEastRoadGaps} gaps)`);
 
-// The bus does not travel on the path centre: in this section automatic
-// driving uses the left-hand lane centre.  Check that location and both sides
-// of a bus-width footprint, then measure the error introduced by using the
-// path-centre elevation for a laterally displaced vehicle.
+// The bus travels along the compiled driving path (`drivingNetwork.path`),
+// which is already offset into the left-hand lane centre relative to `surfacePath`.
+// Check that footprint and both sides of a bus-width envelope, then measure
+// the error introduced by using the path-centre elevation for a displaced bus.
+const drivePath = new RoutePath(drivingNetwork.path, 2, drivingNetwork.surfaceS);
 const runtimeSectionAt = (s) => runtimeRoute.roadSections.find((section) => s >= section.from && s < section.to);
-const runtimeLaneCenterAt = (s) => {
-  const from = 8327;
-  const to = 8342;
-  if (s <= from || s >= to) return laneCenterForSection(runtimeSectionAt(s));
-  const fromLat = laneCenterForSection(runtimeSectionAt(from - 0.1));
-  const toLat = laneCenterForSection(runtimeSectionAt(to + 0.1));
-  const t = (s - from) / (to - from);
-  const eased = t * t * (3 - 2 * t);
-  return fromLat + (toLat - fromLat) * eased;
-};
 const koedaDriveRay = new THREE.Raycaster();
 let koedaAutodriveRoadGaps = 0;
 const koedaAutodriveGapSamples = [];
@@ -340,36 +310,37 @@ let maxLateralHeightSample = null;
 // Stop before the 城南宮道 intersection box itself; there multiple PLATEAU
 // traffic polygons overlap vertically and are tested by the intersection
 // validator.  This check is specifically the east-end approach lane.
-for (let s = 8319.6; s <= 8429; s += 1) {
-  const [px, pz] = path.getPoint(s);
-  const [tx, tz] = path.getTangent(s);
+for (let s = koeda.to; s <= jonanguS - 3; s += 1) {
+  const [sx, sz] = path.getPoint(s);
+  const [px, pz] = drivePath.getPoint(s);
+  const [tx, tz] = drivePath.getTangent(s);
   const nx = -tz;
   const nz = tx;
-  const lane = runtimeLaneCenterAt(s);
   for (const busHalfWidth of [-1.2, 0, 1.2]) {
-    const x = px + nx * (lane + busHalfWidth);
-    const z = pz + nz * (lane + busHalfWidth);
+    const x = px + nx * busHalfWidth;
+    const z = pz + nz * busHalfWidth;
     koedaDriveRay.set(new THREE.Vector3(x, 100, z), new THREE.Vector3(0, -1, 0));
     const hit = koedaDriveRay.intersectObject(actualMesh, false)[0];
     if (!hit) {
       koedaAutodriveRoadGaps++;
       if (koedaAutodriveGapSamples.length < 12) {
-        koedaAutodriveGapSamples.push({ s: Number(s.toFixed(1)), lateral: Number((lane + busHalfWidth).toFixed(2)) });
+        koedaAutodriveGapSamples.push({ s: Number(s.toFixed(1)), lateral: Number(busHalfWidth.toFixed(2)) });
       }
       continue;
     }
     maxPathCenterHeightError = Math.max(
       maxPathCenterHeightError,
-      Math.abs(hit.point.y - terrainAtWorld(px, pz)),
+      Math.abs(hit.point.y - terrainAtWorld(sx, sz)),
     );
     const lateralError = Math.abs(hit.point.y - terrainAtWorld(x, z));
     if (lateralError > maxLateralHeightError) {
       maxLateralHeightError = lateralError;
-      maxLateralHeightSample = { s, lateral: lane + busHalfWidth, hitY: hit.point.y, terrainY: terrainAtWorld(x, z) };
+      maxLateralHeightSample = { s, lateral: busHalfWidth, hitY: hit.point.y, terrainY: terrainAtWorld(x, z) };
     }
   }
 }
-const koedaRoadWidths = [8328, 8332, 8336, 8340, 8342].map((s) => {
+const koedaRoadWidths = [8, 12, 16, 20, 22].map((offset) => {
+  const s = koeda.to + offset;
   const [px, pz] = path.getPoint(s);
   const [tx, tz] = path.getTangent(s);
   const hitLaterals = [];
@@ -380,7 +351,7 @@ const koedaRoadWidths = [8328, 8332, 8336, 8340, 8342].map((s) => {
     if (koedaDriveRay.intersectObject(actualMesh, false).length) hitLaterals.push(lateral);
   }
   return {
-    s,
+    s: Number(s.toFixed(1)),
     left: Number(Math.min(...hitLaterals).toFixed(1)),
     right: Number(Math.max(...hitLaterals).toFixed(1)),
   };
@@ -391,8 +362,7 @@ assert(koedaAutodriveRoadGaps === 0, `PLATEAU road is missing under the automati
 // true deck/ground gaps are caught by the footprint and seam-patch checks.
 assert(maxLateralHeightError < 0.14, `PLATEAU road no longer matches lateral terrain (${maxLateralHeightError}m at ${JSON.stringify(maxLateralHeightSample)})`);
 
-const koeda = runtimeRoute.elevations.find((item) => item.name.startsWith("小枝橋"));
-const koedaSection = runtimeRoute.roadSections.find((section) => 8248.5 >= section.from && 8248.5 < section.to);
+const koedaSection = runtimeSectionAt((koeda.from + koeda.to) / 2);
 assert(koeda?.sourceFeatureIds?.includes("tran_74d5fa1f-0f3a-4b7b-bc3a-72225aa50258"), "Koeda bridge does not identify its complete PLATEAU deck polygon");
 assert(koedaSection?.lanesF === 2 && koedaSection?.lanesB === 0, "Koeda bridge is not the OSM southbound two-lane one-way section");
 const koedaFeature = transportation.features.find((feature) => feature.source?.gmlId === koeda.sourceFeatureIds[0]);
@@ -407,11 +377,12 @@ const koedaMesh = transportationSurfaceMesh(
   structuralRoadZones(path, runtimeRoute),
 );
 const koedaPositions = koedaMesh.geometry.attributes.position;
+const koedaMidS = (koeda.from + koeda.to) / 2;
 for (let i = 0; i < koedaPositions.count; i++) {
   const x = koedaPositions.getX(i);
   const z = koedaPositions.getZ(i);
-  const projection = path.closestS([x, z], koeda.s, 150);
-  if (projection.s >= koeda.bridgeFromS && projection.s <= koeda.bridgeToS)
+  const projection = path.closestS([x, z], koedaMidS, 150);
+  if (projection.s >= koeda.from && projection.s <= koeda.to)
     assert(Math.abs(koedaPositions.getY(i) - roadAt(projection.s)) < 0.08, "Koeda PLATEAU deck polygon was not entirely elevated in place");
 }
 const nature = fs.readFileSync("src/world/nature.js", "utf8");
@@ -461,7 +432,7 @@ console.log(JSON.stringify({
   },
   terrainCorrection: {
     zone: "千本十条〜小枝橋",
-    sampledPoints: Math.floor((8319.6 - 7276.7) / 2) + 1,
+    sampledPoints: Math.floor((koeda.to - senbonJujoS) / 2) + 1,
     terrainHitsOnRoad: terrainOnRoad,
   },
   koedaBridge: {

@@ -4,7 +4,7 @@ import { RoutePath } from "../src/route/path.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
-const route = JSON.parse(readFileSync(resolveRoot(ctx.paths.routeFile), "utf8"));
+const route = JSON.parse(readFileSync(resolveRoot(ctx.paths.generatedRoute), "utf8"));
 const grid = JSON.parse(readFileSync(resolveRoot(ctx.paths.terrainGrid), "utf8"));
 const output = resolveRoot(ctx.paths.routeElevation);
 

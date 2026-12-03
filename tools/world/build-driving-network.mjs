@@ -8,7 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { valueAfter, writeJson } from "./lib.mjs";
 import { loadPipelineContext, routeIdFromArgv } from "../lib/pipeline-context.mjs";
-import { OSM_ROAD_SOURCE_VERSION, TRAFFIC_GRAPH_VERSION } from "../lib/road-data-versions.mjs";
+import { DRIVING_NETWORK_VERSION, OSM_ROAD_SOURCE_VERSION, TRAFFIC_GRAPH_VERSION } from "../lib/road-data-versions.mjs";
+import { extractWorldRouteFeatures } from "../lib/world-route-features.mjs";
 import { routeMarkingVisits, setMarkedPriorityRoads } from "../lib/marked-priority-roads.mjs";
 import { bindApproachControls, setApproachControls } from "../lib/junction-controls.mjs";
 import { buildGuidedConnectorPolyline, latLonToXZ } from "../lib/channelization-geometry.mjs";
@@ -42,7 +43,7 @@ const LANE_PROFILES = PATCHES_ROADS.LANE_PROFILES ?? [];
 const JUNCTION_LAYOUTS = PATCHES_INTERSECTIONS.JUNCTION_LAYOUTS ?? [];
 const TURN_RESTRICTIONS = PATCHES_INTERSECTIONS.TURN_RESTRICTIONS ?? [];
 const TURN_LANE_EXCEPTIONS = PATCHES_INTERSECTIONS.TURN_LANE_EXCEPTIONS ?? [];
-const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.routeFile));
+const routeFile = path.resolve(valueAfter("--route") ?? ctx.resolveRoot(cfg.osm.generatedRoute));
 const transportFile = path.resolve(valueAfter("--transportation") ?? ctx.resolveRoot(cfg.output.plateauTransportation));
 const terrainFile = path.resolve(valueAfter("--terrain") ?? ctx.resolveRoot(cfg.output.plateauTerrain));
 const outputFile = path.resolve(valueAfter("--output") ?? ctx.resolveRoot(cfg.output.drivingNetwork));
@@ -57,6 +58,12 @@ const osmSource = read(osmSourceFile);
 if (!(osmSource.version >= OSM_ROAD_SOURCE_VERSION) || !Array.isArray(osmSource.junctionControls)) {
   throw new Error(`道路標識を含むOSM生成データが必要です。npm run build-data -- --route-id ${ctx.routeId}`);
 }
+const worldFeatures = extractWorldRouteFeatures({
+  route,
+  osmSource,
+  region: ctx.region,
+  patches: ctx.patches,
+});
 const TRAFFIC_BRANCH_METERS = Number(cfg.osm.trafficBranchMeters ?? 250);
 
 const DN_DEFAULTS = PATCHES_STRUCTURES.DRIVING_NETWORK_DEFAULTS ?? {};
@@ -196,7 +203,9 @@ function gridHeight(x, z) {
 }
 
 function sectionAt(s) {
-  return route.roadSections.find((section) => s >= section.from && s < section.to) ?? route.roadSections.at(-1);
+  return worldFeatures.roadSections.find((section) => s >= section.from && s < section.to)
+    ?? worldFeatures.roadSections.at(-1)
+    ?? { from: 0, to: Infinity, lanes: 2, lanesF: 1, lanesB: 1, wL: 4, wR: 4, center: "line" };
 }
 // Generate the route road centre first. Physical lanes are derived together
 // from one cross-section of that selected PLATEAU surface; no lane is snapped
@@ -253,7 +262,7 @@ function filletCorner(prev, corner, next, radius = 6, steps = 4) {
 // ends at the berth, and the outbound branch leaves it and rejoins the route.
 function nijoRotarySource() {
   if (!Array.isArray(firstPlatform)) return null;
-  const oneWayRoads = (route.osmStationRoads ?? []).filter((road) => road.tags?.oneway === "yes" && road.points?.length >= 2);
+  const oneWayRoads = (osmSource.stationRoads ?? []).filter((road) => road.tags?.oneway === "yes" && road.points?.length >= 2);
   const inbound = oneWayRoads
     .map((road) => ({ road, distance: distance(road.points.at(-1), firstPlatform) }))
     .filter((item) => item.distance <= SNAP_LIMIT)
@@ -611,7 +620,7 @@ const sampleSections = center.map((point, index) => {
     };
   }
   const base = sectionAt(point.rawS);
-  const onGradeSeparatedDeck = (route.elevations ?? []).some((structure) =>
+  const onGradeSeparatedDeck = (worldFeatures.elevations ?? []).some((structure) =>
     Number(structure.height) > 0
     && structure.profile === "single-crest"
     && point.rawS >= Number(structure.from)
@@ -669,12 +678,12 @@ const sampleSections = center.map((point, index) => {
   return base;
 });
 const maxForwardLaneCount = Math.max(
-  ...(route.roadSections ?? []).map((section) => Number(section.lanesF) || 1),
+  ...(worldFeatures.roadSections ?? []).map((section) => Number(section.lanesF) || 1),
   ...Object.values(PATCHES_ROADS.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesF) || 1),
   ...laneProfileEntries.map((entry) => profileMaxLanes(entry.profile).forward),
 );
 const maxBackwardLaneCount = Math.max(
-  ...(route.roadSections ?? []).map((section) => Number(section.lanesB) || 0),
+  ...(worldFeatures.roadSections ?? []).map((section) => Number(section.lanesB) || 0),
   ...Object.values(PATCHES_ROADS.WAY_LANE_OVERRIDES ?? {}).map((ov) => Number(ov.lanesB) || 0),
   ...laneProfileEntries.map((entry) => profileMaxLanes(entry.profile).backward),
 );
@@ -744,7 +753,7 @@ const physicalLaneRows = center.map((point, index) => {
   // Flat river bridges have no at-grade crossing road and may legitimately be
   // split into adjacent PLATEAU deck polygons, so they retain the contiguous
   // two-way-road measurement used at ground level.
-  const onGradeSeparatedDeck = (route.elevations ?? []).some((structure) =>
+  const onGradeSeparatedDeck = (worldFeatures.elevations ?? []).some((structure) =>
     Number(structure.height) > 0
     && structure.profile === "single-crest"
     && point.rawS >= Number(structure.from)
@@ -1144,7 +1153,7 @@ function resolvedStructure(structure) {
 }
 
 const effectiveStructureApproaches = new Map();
-for (const structure of route.elevations ?? []) {
+for (const structure of worldFeatures.elevations ?? []) {
   const resolved = resolvedStructure(structure);
   const from = Number(resolved.from), to = Number(resolved.to);
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
@@ -1342,7 +1351,7 @@ function compiledMainTrafficPaths() {
 function compiledTrafficPaths() {
   return [
     ...compiledMainTrafficPaths(),
-    ...(route.extraRoads ?? [])
+    ...(worldFeatures.extraRoads ?? [])
       .filter((road) => road.points?.length >= 2)
       .map((road) => ({
         id: `road-${road.id}`,
@@ -1420,7 +1429,7 @@ function nijoVegetation() {
   const xs = nijoRotary.centerline.map(([x]) => x);
   const zs = nijoRotary.centerline.map(([, z]) => z);
   const bounds = { minX: Math.min(...xs) - 20, maxX: Math.max(...xs) + 20, minZ: Math.min(...zs) - 20, maxZ: Math.max(...zs) + 20 };
-  return (route.osmVegetation?.greenAreas ?? []).filter((area) => (area.polygon ?? []).some(([x, z]) => x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ));
+  return (osmSource.vegetation?.greenAreas ?? []).filter((area) => (area.polygon ?? []).some(([x, z]) => x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ));
 }
 
 function nijoRoadOverlay() {
@@ -1459,7 +1468,7 @@ const GRAPH_ROAD_TYPES = new Set([
 // 対象路線に該当跨線橋の elevation が含まれる場合のみ適用される。
 const OVERPASS_CONFIGS = PATCHES_STRUCTURES.OVERPASSES ?? [];
 const ACTIVE_OVERPASSES = OVERPASS_CONFIGS.map((ov) => {
-  const elevation = (route.elevations ?? []).find((item) => item.name === ov.name) ?? null;
+  const elevation = (worldFeatures.elevations ?? []).find((item) => item.name === ov.name) ?? null;
   return {
     ...ov,
     elevation,
@@ -3410,10 +3419,10 @@ function nearestNode(x, z, start = 0, filterFn = null) {
 }
 let stopCursor = 0;
 const hasTerminusBayNodes = lane.some((item) => item.overlay === "terminus-bay");
-const routeSignalZones = (route.signals ?? [])
+const routeSignalZones = (worldFeatures.signals ?? [])
   .map(compiledRouteObject)
   .map((sig) => {
-    const intMatch = (route.intersections ?? [])
+    const intMatch = (worldFeatures.intersections ?? [])
       .map(compiledRouteObject)
       .filter((item) => Math.abs(item.s - sig.s) <= 18)
       .sort((a, b) => Math.abs(a.s - sig.s) - Math.abs(b.s - sig.s))[0];
@@ -3639,23 +3648,8 @@ function railEdgesForBridge(bridge) {
   return { ...center, railEdges: { left, right } };
 }
 
-const withinAnyOverpass = (s) => Number.isFinite(Number(s)) && ACTIVE_OVERPASSES.some((ov) =>
-  Number(s) >= ov.networkRange.from - 1e-6
-  && Number(s) <= ov.networkRange.to + 1e-6,
-);
-const crossesAnyOverpass = (item) => withinAnyOverpass(item.s)
-  || withinAnyOverpass(item.sIn)
-  || withinAnyOverpass(item.sOut)
-  || ACTIVE_OVERPASSES.some((ov) =>
-    Number(item.sIn) < ov.networkRange.to
-    && Number(item.sOut) > ov.networkRange.from,
-  );
-const compiledIntersections = (route.intersections ?? [])
-  .map(compiledRouteObject)
-  .filter((item) => !withinAnyOverpass(item.s));
-const compiledTurnIntersections = (route.turnIntersections ?? [])
-  .map(compiledRouteObject)
-  .filter((item) => !crossesAnyOverpass(item));
+const compiledIntersections = (worldFeatures.intersections ?? []).map(compiledRouteObject);
+const compiledTurnIntersections = (worldFeatures.turnIntersections ?? []).map(compiledRouteObject);
 
 function routeStateAt(s) {
   const maxS = nodes.at(-1)?.s ?? 0;
@@ -4241,9 +4235,8 @@ function compileSignalHeads(sig) {
   };
 }
 
-const compiledSignals = (route.signals ?? [])
+const compiledSignals = (worldFeatures.signals ?? [])
   .map(compiledRouteObject)
-  .filter((item) => !withinAnyOverpass(item.s))
   .map(compileSignalHeads);
 
 const internalSignalLinks = dividedSignalLinks(junctionRoads);
@@ -4310,8 +4303,28 @@ function compiledStructure(structure) {
   return result;
 }
 
+function compileSpeedZones(rawZones, compiledStops, intersections, totalS) {
+  const stopS = (name) => compiledStops.find((st) => st.name === name)?.s;
+  const ixS = (name) => intersections.find((ix) => ix.name === name)?.s;
+  const resolveBoundary = (stopName, ixName, fallback) => {
+    if (ixName) return ixS(ixName) ?? fallback;
+    if (stopName) return stopS(stopName) ?? fallback;
+    return fallback;
+  };
+  return (rawZones ?? []).map((z) => {
+    if (Number.isFinite(Number(z.from)) && Number.isFinite(Number(z.to))) {
+      return compiledRouteObject(z);
+    }
+    return {
+      from: +resolveBoundary(z.fromStop, z.fromIntersection, 0).toFixed(3),
+      to: +resolveBoundary(z.toStop, z.toIntersection, totalS).toFixed(3),
+      limit: z.limit,
+    };
+  });
+}
+
 const network = {
-  version: 2,
+  version: DRIVING_NETWORK_VERSION,
   generatedAt: new Date().toISOString(),
   source: { route: "OSM semantics", roadSurface: "PLATEAU transportation", terrain: "PLATEAU DEM" },
   path: nodes.map((n) => [n.x, n.z]),
@@ -4324,14 +4337,18 @@ const network = {
   nodes,
   driveBounds,
   sections: compiledSections(),
-  speedZones: (route.speedZones ?? []).map(compiledRouteObject),
+  speedZones: compileSpeedZones(route.speedZones, stops, compiledIntersections, nodes.at(-1)?.s ?? 0),
   signals: compiledSignals,
   intersections: compiledIntersections,
   turnIntersections: compiledTurnIntersections,
   stops,
-  structures: (route.elevations ?? []).map(compiledStructure),
-  bridges: (route.bridges ?? []).map(railEdgesForBridge),
-  railStructures: (route.railStructures ?? []).map(compiledRouteObject),
+  structures: (worldFeatures.elevations ?? []).map(compiledStructure),
+  bridges: (worldFeatures.bridges ?? []).map(railEdgesForBridge),
+  rivers: worldFeatures.rivers ?? [],
+  waterPolygons: osmSource.waterPolygons ?? [],
+  osmExpressways: osmSource.expressways ?? [],
+  osmVegetation: osmSource.vegetation ?? null,
+  railStructures: (worldFeatures.railStructures ?? []).map(compiledRouteObject),
   selectedSurfaceIds: [...new Set(nodes.map((n) => n.surfaceId))],
   // Every vehicle lane path is compiled with the map. Runtime self-driving,
   // same-direction traffic and lane markings consume these canonical paths;
@@ -4341,7 +4358,7 @@ const network = {
   surfacePatches,
   overlays: {
     nijoRotary: {
-      stationRoads: route.osmStationRoads ?? [],
+      stationRoads: osmSource.stationRoads ?? [],
       centerline: nijoRotary?.centerline ?? [],
       laneCount: nijoRotary ? 2 : 0,
       oneWay: Boolean(nijoRotary),

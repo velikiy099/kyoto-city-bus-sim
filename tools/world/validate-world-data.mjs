@@ -39,7 +39,11 @@ if (JSON.stringify(data.terrain.grid) !== JSON.stringify(data.runtimeTerrain)) {
   throw new Error("Runtime terrain grid is not synchronized with generated PLATEAU terrain");
 }
 if (!Array.isArray(data.drivingNetwork.nodes) || data.drivingNetwork.nodes.length < 2) throw new Error("Invalid compiled driving network");
+if (Number(data.drivingNetwork.version ?? 0) < 3) throw new Error("Outdated compiled driving network version");
 if (!Array.isArray(data.drivingNetwork.stops) || !Array.isArray(data.drivingNetwork.surfacePatches) || !Array.isArray(data.drivingNetwork.trafficPaths)) throw new Error("Compiled driving network is incomplete");
+if (!Array.isArray(data.drivingNetwork.rivers) || !Array.isArray(data.drivingNetwork.waterPolygons) || !Array.isArray(data.drivingNetwork.osmExpressways) || !data.drivingNetwork.osmVegetation) {
+  throw new Error("Compiled driving network is missing world environment layers");
+}
 if (!Array.isArray(data.drivingNetwork.trafficGraph?.edges) || !Array.isArray(data.drivingNetwork.trafficGraph?.connectors)) throw new Error("Unified traffic graph is missing");
 if (!Array.isArray(data.osmOverlays.features)) throw new Error("Invalid OSM road overlay layer");
 if (Number(data.osmOverlays.stats?.overlayOutsideRoadArea ?? 0) > 0.01) {

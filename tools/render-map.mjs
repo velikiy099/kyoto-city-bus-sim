@@ -18,7 +18,7 @@ import { loadPipelineContext, resolveRoot, ROOT, routeIdFromArgv } from "./lib/p
 
 const ctx = loadPipelineContext(routeIdFromArgv());
 const readJson = (relative) => JSON.parse(readFileSync(resolveRoot(relative), "utf8"));
-const raw = readJson(ctx.paths.routeFile);
+const raw = readJson(ctx.paths.generatedRoute);
 const network = readJson(ctx.paths.drivingNetwork);
 const transportation = readJson(ctx.paths.plateauTransportation);
 const roadOverlays = readJson(ctx.paths.osmOverlays);
@@ -281,11 +281,11 @@ for (const feature of water.features ?? []) {
   const points = source.map((point) => [point[0], point.at(-1)]);
   if (points.length >= 3 && overlaps(boundsOfXZ(points), viewBounds)) layers.water.push(polygonSvg(points, 'fill="#4fa8d8" fill-opacity="0.78" stroke="#286f9b" stroke-width="0.25"'));
 }
-for (const feature of raw.waterPolygons ?? []) {
+for (const feature of network.waterPolygons ?? []) {
   const points = feature.polygon ?? [];
   if (points.length >= 3 && overlaps(boundsOfXZ(points), viewBounds)) layers.water.push(polygonSvg(points, 'fill="#4fa8d8" fill-opacity="0.8" stroke="#286f9b" stroke-width="0.3"'));
 }
-for (const river of raw.rivers ?? []) {
+for (const river of network.rivers ?? []) {
   const bridge = (network.bridges ?? []).find((item) => item.name === river.bridgeName);
   if (!bridge || river.points?.length < 2) continue;
   const halfWidth = waterLineWidth(river, bridge) / 2;
@@ -311,7 +311,7 @@ for (const road of osmCorridor.roads ?? []) {
   const widthValue = highway === "motorway" ? 0.9 : highway === "primary" ? 0.55 : 0.32;
   layers.osmRoads.push(polylineSvg(points, `stroke="${color}" stroke-width="${widthValue}" stroke-opacity="0.62"`));
 }
-for (const expressway of raw.osmExpressways ?? []) {
+for (const expressway of network.osmExpressways ?? []) {
   const points = expressway.points ?? [];
   if (points.length < 2 || !overlaps(boundsOfXZ(points), viewBounds)) continue;
   layers.osmRoads.push(polylineSvg(points, `stroke="${expressway.bridge ? "#3f4850" : "#62686b"}" stroke-width="${Math.max(1.2, (expressway.width ?? 15) / 7)}" stroke-opacity="0.9"`));
@@ -319,7 +319,7 @@ for (const expressway of raw.osmExpressways ?? []) {
 
 // All OSM vegetation sources used by the runtime: woodland/forest, scrub,
 // parks/grass, tree rows and individually mapped trees.
-const osmVegetation = raw.osmVegetation ?? {};
+const osmVegetation = network.osmVegetation ?? {};
 for (const area of [...(osmVegetation.greenAreas ?? []), ...(osmVegetation.treeAreas ?? [])]) {
   const points = area.polygon ?? [];
   if (points.length < 3 || !overlaps(boundsOfXZ(points), viewBounds)) continue;
