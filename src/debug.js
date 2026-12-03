@@ -129,12 +129,14 @@ export function setupDebug(ctx) {
   window.game = {
     _ctx: ctx,
     traffic: ctx.traffic,
+    topdown: ctx.topdown ?? null,
     input: {
       override: (o) => input.setOverride(o),
       clear: () => input.setOverride(null),
       press: (code) => input.press(code),
     },
     debug: {
+      topdown: ctx.topdown ?? null,
       status() {
         const st = ctx.getState();
         return JSON.parse(JSON.stringify(st));

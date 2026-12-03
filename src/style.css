@@ -419,3 +419,181 @@ body {
 #demo-btn:hover {
   background: #235f8c !important;
 }
+
+/* ---------- 真上ビュー (Top-Down Orthographic) ---------- */
+.hud-btn {
+  margin-top: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(157, 180, 216, 0.45);
+  background: rgba(26, 74, 110, 0.85);
+  color: #e6f2ff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.hud-btn:hover {
+  background: rgba(38, 102, 150, 0.95);
+}
+
+#app canvas.topdown-cursor {
+  cursor: grab;
+}
+#app canvas.topdown-dragging {
+  cursor: grabbing;
+}
+
+#topdown-panel {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  width: 318px;
+  max-width: calc(100vw - 24px);
+  z-index: 30;
+  background: rgba(10, 18, 28, 0.88);
+  border: 1px solid rgba(140, 180, 220, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: #e8f1fa;
+  font-size: 12px;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+#topdown-panel .td-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+#topdown-panel .td-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffd25e;
+  letter-spacing: 0.4px;
+}
+#topdown-panel .td-close {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(140, 46, 46, 0.85);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+#topdown-panel .td-close:hover {
+  background: rgba(180, 56, 56, 0.95);
+}
+#topdown-panel .td-readout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: rgba(6, 12, 20, 0.72);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+#topdown-panel .td-readout > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+#topdown-panel .td-lbl {
+  color: #8fa3c8;
+}
+#topdown-panel .td-val {
+  color: #e8f2ff;
+  text-align: right;
+}
+#topdown-panel .td-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+#topdown-panel button {
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(28, 46, 68, 0.9);
+  color: #e8f1fa;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#topdown-panel button:hover {
+  background: rgba(46, 78, 114, 0.95);
+}
+#topdown-panel .td-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  cursor: pointer;
+  margin-right: 4px;
+}
+#topdown-panel .td-earth-link {
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #1a5c3a;
+  border: 1px solid #3fae70;
+  color: #eafff2;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+}
+#topdown-panel .td-earth-link:hover {
+  background: #22794c;
+}
+#topdown-panel .td-checkpoints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+#topdown-panel .td-cp-btn {
+  padding: 3px 6px;
+  font-size: 10.5px;
+  background: rgba(22, 36, 52, 0.9);
+}
+#topdown-panel .td-hint {
+  font-size: 10px;
+  color: #8fa3c8;
+  line-height: 1.4;
+}
+
+#topdown-compass {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: 44px;
+  height: 44px;
+  z-index: 30;
+  border-radius: 50%;
+  background: rgba(10, 18, 28, 0.84);
+  border: 1px solid rgba(140, 180, 220, 0.4);
+  color: #ffd25e;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+#topdown-compass .td-compass-n {
+  font-size: 13px;
+  line-height: 1;
+}
+#topdown-compass .td-compass-arrow {
+  font-size: 11px;
+  line-height: 1;
+  color: #ff6b57;
+}

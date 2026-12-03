@@ -20,6 +20,7 @@ import { autoSteerTargetS } from "./bus/autoSteering.js";
 import { initHud, updateHud, clearHudMessages } from "./ui/hud.js";
 import { createMinimap } from "./ui/minimap.js";
 import { showTitle, showResult, showGameOver } from "./ui/screens.js";
+import { createTopDownController } from "./ui/topDownCamera.js";
 import { buildStops } from "./game/stops.js";
 import { createPassengers } from "./game/passengers.js";
 import { createScoring } from "./game/scoring.js";
@@ -632,12 +633,21 @@ function openTitleScreen() {
       state.clock = firstDepartTime - 45;
       saveCheckpoint(0);
     },
+    onTopDown() {
+      topDownOpenedFromTitle = true;
+      state.phase = "TOPDOWN";
+      topDown?.toggleInteractive();
+    },
   });
 }
 
 // ---------------------------------------------------------------- return to title
+let topDown = null;
+let topDownOpenedFromTitle = false;
 function returnToTitle() {
   // ゲーム状態を完全にリセットしてタイトル画面を再表示する
+  topDownOpenedFromTitle = false;
+  if (topDown?.active) topDown.setActive(false);
   if (completeTimer) {
     clearTimeout(completeTimer);
     completeTimer = null;
@@ -696,7 +706,9 @@ function frame(now) {
   recordFrame(dtMs);
   const dt = dtMs / 1000;
 
-  if (state.phase === "RUNNING") {
+  if (topDown?.active) {
+    topDown.update(dt);
+  } else if (state.phase === "RUNNING") {
     // P キーでポーズトグル(完走後は無効)
     if (!state.completed && input.pressed("KeyP")) setPaused(!state.paused);
 
@@ -714,8 +726,9 @@ function frame(now) {
         camInit = false;
       }
 
-      // Q / E / T キーでウインカー(左 / 右) / ハザードをトグル
-      if (input.pressed("KeyT")) {
+      // Q / E / T キーでウインカー(左 / 右) / ハザードをトグル (Shift+T は真上ビュー切替)
+      const shiftHeld = input.held("ShiftLeft") || input.held("ShiftRight");
+      if (input.pressed("KeyT") && !shiftHeld) {
         state.hazard = !state.hazard;
         state.turnSignal = 0;
         state.blinkTimer = 0;
@@ -792,8 +805,10 @@ function frame(now) {
       turnRight: state.blinkOn && (state.hazard || state.turnSignal === 1),
     },
   );
-  updateCamera(dt);
-  if (state.phase === "RUNNING" && !state.paused && !state.completed) {
+  if (!topDown?.active) {
+    updateCamera(dt);
+  }
+  if (!topDown?.active && state.phase === "RUNNING" && !state.paused && !state.completed) {
     sfx.updateEngine(bus.speedKmh, bus.throttleState);
     sfx.setLeftTurnVoice(
       !state.hazard && state.turnSignal === -1 && state.doorState === "CLOSED",
@@ -804,7 +819,7 @@ function frame(now) {
   }
 
   hudTimer -= dt;
-  if (hudTimer <= 0 && state.phase !== "TITLE") {
+  if (hudTimer <= 0 && !topDown?.active && state.phase !== "TITLE" && state.phase !== "TOPDOWN") {
     hudTimer = 0.1;
     const i = Math.min(state.nextStopIndex, route.stops.length - 1);
     const nextStop = route.stops[i];
@@ -835,7 +850,7 @@ function frame(now) {
     minimap?.update([bus.x, bus.z], state.nextStopIndex);
   }
 
-  renderer.render(scene, camera);
+  renderer.render(scene, topDown?.active ? topDown.camera : camera);
   input.endFrame();
 }
 
@@ -846,6 +861,48 @@ minimap = createMinimap(path, route.stops, {
   terminal: semantics.terminal,
 });
 placeBusAtS(Math.max(0.5, route.stops[0].s - DOOR_OFFSET)); // 始発: 前扉を生成済み停止姿勢に合わせて待機
+
+topDown = createTopDownController({
+  scene,
+  renderer,
+  path,
+  route,
+  region,
+  bus,
+  busModel,
+  terrainHeightAtWorld,
+  worldReady,
+  onDismissOverlays() {
+    document.querySelectorAll(".screen").forEach((el) => el.remove());
+    if (state.phase === "TITLE") state.phase = "TOPDOWN";
+  },
+  onActiveChange(isActive) {
+    acc = 0;
+    last = performance.now();
+    if (!isActive && state.phase === "TOPDOWN") {
+      if (topDownOpenedFromTitle) {
+        topDownOpenedFromTitle = false;
+        state.phase = "TITLE";
+        openTitleScreen();
+      } else {
+        state.phase = "RUNNING";
+        state.clock = firstDepartTime - 45;
+        if (!checkpoint) saveCheckpoint(0);
+        camInit = false;
+        hudTimer = 0;
+      }
+    }
+  },
+});
+window.__topdown = topDown.api;
+worldReady.then(() => topDown.onWorldReady());
+
+document.getElementById("topdown-toggle-btn")?.addEventListener("click", () => {
+  if (state.phase === "RUNNING" || state.phase === "TOPDOWN" || topDown.active) {
+    topDown.toggleInteractive();
+  }
+});
+
 setupDebug({
   bus,
   path,
@@ -853,6 +910,7 @@ setupDebug({
   traffic,
   scene,
   camera,
+  topdown: topDown.api,
   tick: (dt, e) => {
     if (state.phase === "RUNNING" && !state.completed && !state.paused) tick(dt, e);
   },
@@ -905,7 +963,7 @@ setupDebug({
 
 openTitleScreen();
 
-// ---------------------------------------------------------------- Shift+R: タイトルへ戻る
+// ---------------------------------------------------------------- Shift+R: タイトルへ戻る / V or Shift+T: 真上ビュー切替
 window.game.debug.returnToTitle = returnToTitle;
 function isReturnToTitleShortcut(e) {
   // Keyboard layouts may expose either `code` or the shifted character in
@@ -916,12 +974,24 @@ function isReturnToTitleShortcut(e) {
     (e.code === "KeyR" || e.key?.toLowerCase() === "r")
   );
 }
+function isTopDownShortcut(e) {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return false;
+  if (!e.shiftKey && e.code === "KeyV") return true;
+  if (e.shiftKey && (e.code === "KeyT" || e.key?.toLowerCase() === "t")) return true;
+  return false;
+}
 window.addEventListener("keydown", (e) => {
   // The shortcut is also useful from the result screen, and should be
   // ignored only while the title screen is already visible.
   if (isReturnToTitleShortcut(e) && state.phase !== "TITLE") {
     e.preventDefault();
     returnToTitle();
+    return;
+  }
+  if (isTopDownShortcut(e) && (state.phase === "RUNNING" || state.phase === "TOPDOWN" || topDown.active)) {
+    e.preventDefault();
+    topDown.toggleInteractive();
   }
 });
 
@@ -929,6 +999,7 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  topDown?.onResize();
 });
 
 requestAnimationFrame(frame);
