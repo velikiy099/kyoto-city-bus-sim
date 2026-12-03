@@ -140,13 +140,16 @@ function buildToji(scene, path, defs, collisions) {
   const { nandaimon, todaimon, keigamon } = pos;
   const northZ = Math.min(refs.bounds.northRefZ, keigamon.z - keigamon.halfGap - 2);
   const eastNorthZ = Math.min(northZ, refs.bounds.eastNorthZ ?? northZ);
+  const gravelNorthZ = refs.bounds.gravelNorthZ ?? northZ;
   const eastX = todaimon.x;
   const southZ = nandaimon.z;
   const westX = refs.bounds.westX;
   const w = eastX - westX;
   const d = southZ - northZ;
+  const gravelD = southZ - gravelNorthZ;
   const cx = (eastX + westX) / 2;
   const cz = (northZ + southZ) / 2;
+  const gravelCz = (gravelNorthZ + southZ) / 2;
   if (!isNearRouteCorridor(path, cx, cz, refs.corridorRadiusM ?? 450)) {
     return [];
   }
@@ -156,9 +159,10 @@ function buildToji(scene, path, defs, collisions) {
 
   // 境内(砂利色: 地形メッシュに沿わせて北東側の埋没を防ぎ、庭園芝生(+0.08)の下に収める)
   const ground = new THREE.Mesh(
-    buildTerrainConformingRectGeometry(cx, cz, w, d, 8, 0.04),
+    buildTerrainConformingRectGeometry(cx, gravelCz, w, gravelD, 8, 0.04),
     mat(0xcabfa5, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
   );
+  ground.position.set(0, 0, gravelCz - cz);
   ground.name = "toji-gravel-ground";
   ground.userData.driveSurface = true;
   ground.userData.terrainConforming = true;

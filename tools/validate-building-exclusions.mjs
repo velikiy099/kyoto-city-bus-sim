@@ -175,14 +175,18 @@ if (ctx.routeId === "kyoto-18") {
   const v = new THREE.Vector3();
   let maxErr = 0;
   let minNormalY = Infinity;
+  let minZ = Infinity;
   for (let i = 0; i < posAttr.count; i++) {
     v.fromBufferAttribute(posAttr, i).applyMatrix4(gravel.matrixWorld);
     const expectedY = terrainHeightAtWorld(v.x, v.z) + 0.04;
     maxErr = Math.max(maxErr, Math.abs(v.y - expectedY));
     minNormalY = Math.min(minNormalY, normAttr.getY(i));
+    minZ = Math.min(minZ, v.z);
   }
   assert.ok(maxErr < 0.001, `Toji gravel terrain mismatch ${maxErr}m`);
   assert.ok(minNormalY > 0.9, `Toji gravel normal must point upward, min ny=${minNormalY}`);
+  const expectedGravelNorthZ = landmarkDefs.TOJI_REFS.bounds.gravelNorthZ;
+  assert.ok(Math.abs(minZ - expectedGravelNorthZ) < 1e-3, `Toji gravel north Z=${minZ} !== ${expectedGravelNorthZ}`);
 
   console.log(JSON.stringify({
     status: "building-exclusions-ok",
@@ -190,6 +194,7 @@ if (ctx.routeId === "kyoto-18") {
     shimotobaEastPreserved: eastHousing.length,
     tojiExcluded: excludedAtToji.length,
     gravelVertices: posAttr.count,
+    gravelMinZ: Number(minZ.toFixed(3)),
     gravelMaxTerrainErrorM: Number(maxErr.toFixed(6)),
     gravelMinNormalY: Number(minNormalY.toFixed(4)),
   }, null, 2));
