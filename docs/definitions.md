@@ -1,6 +1,6 @@
 # 定義ファイル一覧
 
-OSM/PLATEAUデータへの手動補正と、ハードコードから切り出した設定値は、git管理のJSON定義ファイルに集約しています。生成データ(`src/data/routes/<routeId>/route.json`、`public/world/routes/<routeId>/`、`src/world/declarative/generated/<routeId>/`、`data/osm/<routeId>-corridor.json` 等)はgit管理外で、これらの定義ファイルとパイプラインから再生成します。
+OSM/PLATEAUデータへの手動補正と、ハードコードから切り出した設定値は、git管理のJSON定義ファイルに集約しています。生成データ(`src/data/generated/<routeId>/route-data.json`、`public/world/routes/<routeId>/`、`src/world/declarative/generated/<routeId>/`、`data/osm/<routeId>-corridor.json` 等)はgit管理外で、これらの定義ファイルとパイプラインから再生成します。
 
 配置ルール:
 
@@ -19,7 +19,7 @@ OSM/PLATEAUデータへの手動補正と、ハードコードから切り出し
 | 編集した定義 | 反映コマンド | 検証 |
 | --- | --- | --- |
 | `data/regions/<regionId>/osm-patches/{roads,intersections,structures}.json` / `data/routes/<routeId>/route.json` | `node tools/build-route-data.mjs --route-id kyoto-18` → `node tools/world/build-world.mjs --route-id kyoto-18 --skip-extract` | `npm run world:validate` ほか全validate |
-| `data/regions/<regionId>/osm-patches/{roads,structures,terminus-turnarounds,signals}.json`(driving-network系) | `node tools/world/build-driving-network.mjs --route-id kyoto-18` | `npm run validate:driving-network`, `validate:traffic-continuity` |
+| `data/regions/<regionId>/osm-patches/{roads,intersections,structures,terminus-turnarounds,signals}.json`(World・driving-network系) | `node tools/world/build-driving-network.mjs --route-id kyoto-18` | `npm run validate:driving-network`, `validate:traffic-continuity` |
 | `data/regions/<regionId>/region.json`(plateau/terrainRebuild) | `node tools/world/build-world.mjs --route-id kyoto-18 --skip-extract` | `npm run validate:terrain-fix`, `validate:world-alignment` |
 | `rivers.json` / `src/data/definitions/*.json` | 再生成不要(`npm run dev` で即反映) | `npm run build` + 全validate |
 

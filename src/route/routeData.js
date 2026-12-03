@@ -6,9 +6,10 @@ const FALLBACK_SECTION = { from: 0, to: Infinity, lanes: 2, lanesF: 1, lanesB: 1
 let activeRuntime = null;
 
 /**
- * Runtime reads only the compiled driving network for driving geometry, road
- * height and stop poses. The selected service supplies its stop exclusions and
- * lane guide definitions. `raw` contains route metadata and OSM scenery.
+ * Runtime reads the compiled driving network for all world/map layers
+ * (driving geometry, road height, stop poses, intersections, signals, rivers,
+ * water polygons, expressways, and vegetation). The selected service supplies
+ * stop exclusions and lane guide definitions. `raw` contains route metadata only.
  */
 export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}) {
   const path = new RoutePath(drivingNetwork.path ?? []);
@@ -19,11 +20,12 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
   );
   const compiledOverlayVegetation = Object.values(drivingNetwork.overlays ?? {})
     .flatMap((overlay) => overlay?.vegetation ?? []);
-  const osmVegetation = raw?.osmVegetation
+  const baseOsmVegetation = drivingNetwork.osmVegetation ?? null;
+  const osmVegetation = baseOsmVegetation
     ? {
-        ...raw.osmVegetation,
+        ...baseOsmVegetation,
         greenAreas: [
-          ...(raw.osmVegetation.greenAreas ?? []).filter(
+          ...(baseOsmVegetation.greenAreas ?? []).filter(
             (area) => !compiledOverlayVegetation.some((compiled) => compiled.id === area.id),
           ),
           ...compiledOverlayVegetation,
@@ -53,9 +55,9 @@ export function createRouteRuntime(raw = {}, drivingNetwork = {}, semantics = {}
     terminalStop: raw?.terminalStop ?? null,
     stops,
     bridges: drivingNetwork.bridges ?? [],
-    rivers: raw?.rivers ?? [],
-    waterPolygons: raw?.waterPolygons ?? [],
-    osmExpressways: raw?.osmExpressways ?? [],
+    rivers: drivingNetwork.rivers ?? [],
+    waterPolygons: drivingNetwork.waterPolygons ?? [],
+    osmExpressways: drivingNetwork.osmExpressways ?? [],
     trafficPaths: drivingNetwork.trafficPaths ?? [],
     trafficGraph: drivingNetwork.trafficGraph ?? null,
     speedZones: drivingNetwork.speedZones ?? [],

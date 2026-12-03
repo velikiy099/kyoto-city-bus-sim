@@ -15,7 +15,7 @@ npm run dev
 
 ## データ生成(初回セットアップ)
 
-OSM/PLATEAU由来の生成データ（`src/data/route18.json`、`src/data/generated/`、`src/world/declarative/generated/`、`public/world/generated/`、`public/world/world-manifest.json`、`data/osm/`）は、gitにコミットしない方針です。路線データとPLATEAUワールドデータの詳細は後述の各節を参照してください。
+OSM/PLATEAU由来の生成データ（`src/data/generated/<routeId>/route-data.json`、`src/world/declarative/generated/<routeId>/`、`public/world/routes/<routeId>/`、`data/osm/<routeId>-corridor.json`）は、gitにコミットしない方針です。路線データとPLATEAUワールドデータの詳細は後述の各節を参照してください。
 
 クローン直後は生成データがないため、`npm run dev` / `npm run build` がプリフライトチェック（`tools/check-generated-data.mjs`）で失敗し、不足しているファイルと再生成手順が表示されます。
 
@@ -58,8 +58,10 @@ npm run build-data
 
 OpenStreetMapの関係・way・停留所・交通情報から、次のデータを生成します。
 
-- `src/data/route18.json`: 経路以外の河川、水域、植生、橋梁、鉄道・高架などの補助メタデータ
-- `src/data/generated/driving-network.json`: 走行経路、路面、停留所、車線、交通グラフ、速度区間
+- `src/data/generated/<routeId>/route-data.json`: 路線固有の経路座標、角ターン候補、停留所、速度ゾーン定義
+- `data/osm/<routeId>-corridor.json`: Worldパイプラインが使用する投影済みOSMソース（道路、標識、鉄道、河川、水域、植生、高架）
+
+続いて `npm run world:build` を実行すると、`public/world/routes/<routeId>/generated/driving-network.json`（走行経路・路面・停留所・車線・交差点・信号・構造・河川・水域・植生・交通グラフ）が生成されます。
 
 ネットワークへ接続できない場合は、内蔵の停留所座標を使う次のコマンドを実行できます。
 
@@ -109,17 +111,18 @@ npm run world:refresh
 
 生成先は次のとおりです。
 
-- `public/world/generated/plateau-terrain.json`
-- `public/world/generated/plateau-transportation.json`
-- `public/world/generated/plateau-buildings.json`
-- `public/world/generated/plateau-bridges.json`
-- `public/world/generated/plateau-water.json`
-- `public/world/generated/plateau-vegetation.json`
-- `public/world/generated/plateau-furniture.json`
-- `public/world/generated/osm-road-overlays.json`
-- `src/world/declarative/generated/terrain-grid.json`
-- `src/world/declarative/generated/route-elevation.json`
-- `public/world/world-manifest.json`
+- `public/world/routes/<routeId>/generated/plateau-terrain.json`
+- `public/world/routes/<routeId>/generated/plateau-transportation.json`
+- `public/world/routes/<routeId>/generated/plateau-buildings.json`
+- `public/world/routes/<routeId>/generated/plateau-bridges.json`
+- `public/world/routes/<routeId>/generated/plateau-water.json`
+- `public/world/routes/<routeId>/generated/plateau-vegetation.json`
+- `public/world/routes/<routeId>/generated/plateau-furniture.json`
+- `public/world/routes/<routeId>/generated/osm-road-overlays.json`
+- `public/world/routes/<routeId>/generated/driving-network.json`
+- `src/world/declarative/generated/<routeId>/terrain-grid.json`
+- `src/world/declarative/generated/<routeId>/route-elevation.json`
+- `public/world/routes/<routeId>/world-manifest.json`
 
 ## マップ確認
 

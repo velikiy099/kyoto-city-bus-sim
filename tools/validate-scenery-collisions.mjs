@@ -66,7 +66,7 @@ assert.equal(bridge.intersects({ ...bus, z: 40 }), false);
 // approaches, and the terminal U-turn swept into a parked bus and a fence.
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const { paths } = loadPipelineContext("kyoto-18");
-const runtime = createRouteRuntime(read(paths.routeFile), read(paths.drivingNetwork));
+const runtime = createRouteRuntime(read(paths.generatedRoute), read(paths.drivingNetwork));
 const { path, surfacePath, railStructures } = runtime.route;
 configureTerrainGrid(read(paths.terrainGrid));
 configureWorldHeightSamplers(path, runtime.terrainElevationAt, runtime.elevationAt, runtime.roadAttachmentHalfWidthAt, surfacePath);

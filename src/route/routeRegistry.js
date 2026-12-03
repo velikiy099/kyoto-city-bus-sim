@@ -6,7 +6,7 @@ export const ROUTES = {
     aliases: ["18"],
     regionId: "kyoto",
     label: "18号系統 (二条駅西口 → 久我石原町)",
-    loadRawRoute: () => import("../data/routes/kyoto-18/route.json").then((m) => m.default),
+    loadRouteData: () => import("../data/generated/kyoto-18/route-data.json").then((m) => m.default),
     drivingNetworkUrl: (base = "/") => `${base}world/routes/kyoto-18/generated/driving-network.json`,
     worldManifestUrl: (base = "/") => `${base}world/routes/kyoto-18/world-manifest.json`,
     loadTerrainGrid: () =>

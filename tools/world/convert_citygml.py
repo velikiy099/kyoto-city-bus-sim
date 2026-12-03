@@ -290,33 +290,113 @@ class PointElevationIndex:
         return best_y
 
 
-class OsmBuildingIndex:
-    def __init__(self, buildings: Sequence[dict], cell_size: float = 50.0):
-        self.cell_size = cell_size
-        self.records = []
-        self.grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for source_index, building in enumerate(buildings):
-            footprint = building.get("footprint") or []
-            if len(footprint) < 3:
-                continue
-            center = polygon_centroid(footprint)
-            record = len(self.records)
-            self.records.append((source_index, center, building))
-            self.grid[(math.floor(center[0] / cell_size), math.floor(center[1] / cell_size))].append(record)
+def _parse_positive_num(value) -> float | None:
+    if value is None:
+        return None
+    text = str(value)
+    buf = ""
+    for ch in text:
+        if ch.isdigit() or (ch == "." and "." not in buf):
+            buf += ch
+        elif buf:
+            break
+    try:
+        num = float(buf) if buf else None
+        return num if num is not None and num > 0 else None
+    except ValueError:
+        return None
 
-    def nearest(self, center: Sequence[float], limit: float = 20.0) -> dict | None:
-        gx, gz = math.floor(center[0] / self.cell_size), math.floor(center[1] / self.cell_size)
-        best = None
-        best_distance = limit
+
+def _angle_diff(a: float, b: float) -> float:
+    d = abs(a - b) % (math.pi * 2.0)
+    return math.pi * 2.0 - d if d > math.pi else d
+
+
+def build_road_half_width_samples(route_path: Sequence[Sequence[float]], osm_roads: Sequence[dict], lane_w: float = 3.2) -> list[tuple[float, float]]:
+    """Precompute route-aligned road half-widths (incl. sidewalk margin) from OSM roads."""
+    if len(route_path) < 2 or not osm_roads:
+        return []
+    road_grid: dict[tuple[int, int], list[tuple[float, float, float, float, float, dict]]] = defaultdict(list)
+    cell = 50.0
+    for road in osm_roads:
+        tags = road.get("tags") or {}
+        if tags.get("highway") not in {"primary", "secondary", "tertiary", "unclassified", "residential", "service"}:
+            continue
+        if tags.get("service") in {"driveway", "parking_aisle", "drive-through", "alley"}:
+            continue
+        pts = road.get("points") or []
+        for idx in range(1, len(pts)):
+            ax, az = pts[idx - 1]
+            bx, bz = pts[idx]
+            h = math.atan2(bx - ax, bz - az)
+            entry = (ax, az, bx, bz, h, tags)
+            for gx in range(math.floor(min(ax, bx) / cell) - 1, math.floor(max(ax, bx) / cell) + 2):
+                for gz in range(math.floor(min(az, bz) / cell) - 1, math.floor(max(az, bz) / cell) + 2):
+                    road_grid[(gx, gz)].append(entry)
+
+    cum = [0.0]
+    for idx in range(1, len(route_path)):
+        ax, az = route_path[idx - 1]
+        bx, bz = route_path[idx]
+        cum.append(cum[-1] + math.hypot(bx - ax, bz - az))
+    total = cum[-1]
+    if total <= 0:
+        return []
+
+    samples: list[tuple[float, float]] = []
+    seg_idx = 0
+    s = 0.0
+    while s <= total + 1e-6:
+        ss = min(s, total)
+        while seg_idx < len(cum) - 2 and cum[seg_idx + 1] < ss:
+            seg_idx += 1
+        ax, az = route_path[seg_idx]
+        bx, bz = route_path[seg_idx + 1]
+        seg_len = max(1e-9, cum[seg_idx + 1] - cum[seg_idx])
+        t = max(0.0, min(1.0, (ss - cum[seg_idx]) / seg_len))
+        px, pz = ax + (bx - ax) * t, az + (bz - az) * t
+        route_h = math.atan2(bx - ax, bz - az)
+        gx, gz = math.floor(px / cell), math.floor(pz / cell)
+        best_score = float("inf")
+        best_tags = None
         for ix in range(gx - 1, gx + 2):
             for iz in range(gz - 1, gz + 2):
-                for record in self.grid.get((ix, iz), ()):
-                    source_index, source_center, building = self.records[record]
-                    distance = math.dist(center, source_center)
-                    if distance < best_distance:
-                        best_distance = distance
-                        best = {"index": source_index, "distanceMeters": round(distance, 2), "id": building.get("id")}
-        return best
+                for rx0, rz0, rx1, rz1, rh, rtags in road_grid.get((ix, iz), ()):
+                    alignment = min(_angle_diff(rh, route_h), _angle_diff(rh, route_h + math.pi))
+                    if alignment > 0.65:
+                        continue
+                    dx, dz = rx1 - rx0, rz1 - rz0
+                    denom = dx * dx + dz * dz or 1e-12
+                    rt = max(0.0, min(1.0, ((px - rx0) * dx + (pz - rz0) * dz) / denom))
+                    d = math.hypot(px - (rx0 + dx * rt), pz - (rz0 + dz * rt))
+                    if d > 22.0:
+                        continue
+                    score = d + alignment * 9.0
+                    if score < best_score:
+                        best_score = score
+                        best_tags = rtags
+        if best_tags is not None:
+            lanes = _parse_positive_num(best_tags.get("lanes"))
+            if lanes is None:
+                fwd = _parse_positive_num(best_tags.get("lanes:forward"))
+                bwd = _parse_positive_num(best_tags.get("lanes:backward"))
+                if fwd is not None or bwd is not None:
+                    lanes = (fwd or 1.0) + (bwd or 1.0)
+                elif best_tags.get("oneway") == "yes":
+                    lanes = 1.0
+                else:
+                    lanes = 2.0
+            oneway = str(best_tags.get("oneway", "")) in {"yes", "1", "true", "-1"}
+            if oneway:
+                hw = (max(1.0, lanes) * lane_w + 2.8) / 2.0
+            else:
+                hw = max(1.0, math.ceil(max(2.0, lanes) / 2.0)) * lane_w + 0.8
+            sidewalk_margin = 0.5 if (best_tags.get("sidewalk") == "no" or best_tags.get("sidewalk:both") == "no") else 3.2
+            samples.append((ss, hw + sidewalk_margin))
+        else:
+            samples.append((ss, 7.2))
+        s += 8.0
+    return samples
 
 
 @lru_cache(maxsize=None)
@@ -366,7 +446,10 @@ def iter_features(files: Sequence[Path], feature_names: set[str], fallback_crs: 
                 element.clear()
 
 
-def road_half_width(route: dict, s: float) -> float:
+def road_half_width(route: dict, s: float, road_width_samples: Sequence[tuple[float, float]] | None = None) -> float:
+    if road_width_samples:
+        idx = min(len(road_width_samples) - 1, max(0, int(s // 8.0)))
+        return float(road_width_samples[idx][1])
     for section in route.get("roadSections") or []:
         if float(section.get("from", 0)) <= s < float(section.get("to", float("inf"))):
             left = float(section.get("wL", max(4.0, float(section.get("lanes", 2)) * 1.6 + 0.8)))
@@ -986,7 +1069,7 @@ def _process_dem_file(file: Path):
 _BLDG_WORKER: dict = {}
 
 
-def _init_bldg_worker(route, origin, fallback_crs, corridor, cfg_plateau, terrain_points_relative, datum, route_buildings):
+def _init_bldg_worker(route, origin, fallback_crs, corridor, cfg_plateau, terrain_points_relative, datum, road_width_samples):
     _BLDG_WORKER["route_index"] = RouteIndex(route["path"])
     _BLDG_WORKER["route"] = route
     _BLDG_WORKER["origin"] = origin
@@ -995,7 +1078,7 @@ def _init_bldg_worker(route, origin, fallback_crs, corridor, cfg_plateau, terrai
     _BLDG_WORKER["cfg_plateau"] = cfg_plateau
     _BLDG_WORKER["terrain_index"] = PointElevationIndex(terrain_points_relative) if terrain_points_relative else None
     _BLDG_WORKER["datum"] = datum
-    _BLDG_WORKER["osm_index"] = OsmBuildingIndex(route_buildings or [])
+    _BLDG_WORKER["road_width_samples"] = road_width_samples
 
 
 def _process_bldg_file(file: Path):
@@ -1007,7 +1090,7 @@ def _process_bldg_file(file: Path):
     cfg_plateau = _BLDG_WORKER["cfg_plateau"]
     terrain_index = _BLDG_WORKER["terrain_index"]
     datum = _BLDG_WORKER["datum"]
-    osm_index = _BLDG_WORKER["osm_index"]
+    road_width_samples = _BLDG_WORKER["road_width_samples"]
     stats = defaultdict(int)
     crs_seen = set()
     results = []
@@ -1053,7 +1136,7 @@ def _process_bldg_file(file: Path):
             max_overlap = 0.0
             for vertex in footprint:
                 vn = route_index.nearest(vertex)
-                max_overlap = max(max_overlap, road_half_width(route, vn.s) + 0.4 - vn.distance)
+                max_overlap = max(max_overlap, road_half_width(route, vn.s, road_width_samples) + 0.4 - vn.distance)
             setback = 0.0
             if max_overlap > 0:
                 if max_overlap > float(cfg_plateau["maximumRoadSetbackMeters"]):
@@ -1152,6 +1235,9 @@ def convert(args) -> dict:
     terrain_points_relative = [[p[0], p[1] - datum, p[2]] for p in terrain_points]
     terrain_index = PointElevationIndex(terrain_points_relative) if terrain_points_relative else None
 
+    osm_visual_source = read_json(args.osm_visual_source)
+    road_width_samples = build_road_half_width_samples(route["path"], osm_visual_source.get("roads") or [])
+
     # Building parsing/geometry work is independent per file; only the final
     # cross-file dedup (seen_buildings) has to stay sequential, so it runs here
     # in the main process over results gathered in the original file order.
@@ -1163,7 +1249,7 @@ def convert(args) -> dict:
         with ProcessPoolExecutor(
             max_workers=bldg_workers,
             initializer=_init_bldg_worker,
-            initargs=(route, origin, fallback_crs, corridor, cfg["plateau"], terrain_points_relative, datum, route.get("buildings")),
+            initargs=(route, origin, fallback_crs, corridor, cfg["plateau"], terrain_points_relative, datum, road_width_samples),
         ) as pool:
             futures = [pool.submit(_process_bldg_file, file) for file in bldg_files]
             for _ in tqdm(as_completed(futures), total=len(futures), desc="bldg", unit="file"):
@@ -1224,7 +1310,6 @@ def convert(args) -> dict:
         return surfaces
 
     transportation = convert_surface_layer("tran", {"Road"}, True)
-    osm_visual_source = read_json(args.osm_visual_source)
     driving_network = read_json(args.driving_network) if args.driving_network and args.driving_network.exists() else None
     osm_overlays, osm_overlay_stats = build_osm_overlays(osm_visual_source, transportation, driving_network)
     bridges = convert_surface_layer("brid", {"Bridge", "BridgePart"})

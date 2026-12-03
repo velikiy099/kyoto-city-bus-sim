@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { RoutePath } from "../src/route/path.js";
 import { loadPipelineContext, resolveRoot, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
@@ -11,7 +12,7 @@ const percentile = (values, ratio) => {
   return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * ratio))];
 };
 
-const route = read(ctx.paths.routeFile);
+const route = read(ctx.paths.generatedRoute);
 const profile = read(ctx.paths.routeElevation);
 const terrain = read(ctx.paths.terrainGrid);
 const transportation = read(ctx.paths.plateauTransportation);
@@ -19,18 +20,27 @@ const buildings = read(ctx.paths.plateauBuildings);
 const manifest = read(ctx.paths.worldManifest);
 const drivingNetwork = read(ctx.paths.drivingNetwork);
 
+const FORBIDDEN_WORLD_KEYS = [
+  "intersections", "turnIntersections", "signals", "buildings", "rivers",
+  "waterPolygons", "osmExpressways", "railStructures", "elevations",
+  "osmVegetation", "osmStationRoads", "extraRoads", "bridges", "roadSections",
+];
+for (const key of FORBIDDEN_WORLD_KEYS) {
+  assert(!(key in route), `Generated route-data.json must not contain world key: ${key}`);
+}
+
 if (isKyoto18) {
   const nijoStop = route.stops.find((stop) => stop.name === "二条駅西口");
   const nijoStationAheadStop = route.stops.find((stop) => stop.name === "二条駅前");
   assert(nijoStop?.platform?.length === 2, "二条駅西口 OSM platform coordinate is missing");
   assert(nijoStop.osmId === 4516406466, "二条駅西口 is not tied to the OSM platform node");
   assert(nijoStationAheadStop?.shelter === true, "二条駅前 OSM shelter metadata is missing");
-  assert((route.osmStationRoads ?? []).length > 0, "OSM station rotary roads are missing");
+  assert((drivingNetwork.overlays?.nijoRotary?.stationRoads ?? []).length > 0, "OSM station rotary roads are missing");
 }
-assert((route.osmVegetation?.trees ?? []).length >= 400, "OSM tree nodes were not imported for the route corridor");
-assert((route.osmVegetation?.treeRows ?? []).length > 0, "OSM tree rows are missing");
-assert((route.osmVegetation?.treeAreas ?? []).length > 0, "OSM woodland areas are missing");
-assert((route.osmVegetation?.greenAreas ?? []).length > 0, "OSM green areas are missing");
+assert((drivingNetwork.osmVegetation?.trees ?? []).length >= 400, "OSM tree nodes were not imported for the route corridor");
+assert((drivingNetwork.osmVegetation?.treeRows ?? []).length > 0, "OSM tree rows are missing");
+assert((drivingNetwork.osmVegetation?.treeAreas ?? []).length > 0, "OSM woodland areas are missing");
+assert((drivingNetwork.osmVegetation?.greenAreas ?? []).length > 0, "OSM green areas are missing");
 const treeAreaSize = (polygon) => {
   let area = 0;
   for (let i = 0; i < polygon.length; i++) {
@@ -41,7 +51,7 @@ const treeAreaSize = (polygon) => {
   return Math.abs(area / 2);
 };
 assert(
-  (route.osmVegetation?.treeAreas ?? []).some(
+  (drivingNetwork.osmVegetation?.treeAreas ?? []).some(
     (item) => ["wood", "forest"].includes(item.kind)
       && (item.polygon?.length ?? 0) >= 3
       && treeAreaSize(item.polygon) > 10,
@@ -49,7 +59,7 @@ assert(
   "OSM forest polygons are missing or degenerate",
 );
 assert(
-  (route.osmVegetation?.treeAreas ?? []).some(
+  (drivingNetwork.osmVegetation?.treeAreas ?? []).some(
     (item) => item.kind === "scrub"
       && (item.polygon?.length ?? 0) >= 3
       && treeAreaSize(item.polygon) > 10,
@@ -63,23 +73,31 @@ assert(terrain.heights.length === terrain.width * terrain.height, "Terrain heigh
 assert(terrain.heights.every(Number.isFinite), "Terrain contains non-finite heights");
 assert((terrain.sourceInfluenceCorridorMeters ?? terrain.measuredCorridorMeters) === 420, "Terrain source influence must be 420m");
 assert(terrain.extrapolationPaddingMeters >= 600, "Terrain extrapolation padding is too small");
+assert((profile.samples?.length ?? 0) >= 2, "Route elevation profile samples are missing");
 const structuralTransportationCount = transportation.features.filter((feature) => ["2", "3", "5", "6"].includes(String(feature.attributes?.sectionType ?? ""))).length;
 assert(structuralTransportationCount > 0, "PLATEAU structural road sections are missing");
 
-const profileAt = (samples, s) => {
-  if (s <= samples[0][0]) return samples[0][1];
-  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
-  let lo = 0, hi = samples.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid][0] <= s) lo = mid; else hi = mid;
-  }
-  const [s0, y0] = samples[lo], [s1, y1] = samples[hi];
-  const t = s1 === s0 ? 0 : (s - s0) / (s1 - s0);
-  return y0 + (y1 - y0) * t;
+const [originX, originZ] = terrain.origin;
+const [stepX, stepZ] = terrain.spacing;
+const maxX = originX + stepX * (terrain.width - 1);
+const maxZ = originZ + stepZ * (terrain.height - 1);
+const gridAt = (ix, iz) => terrain.heights[Math.max(0, Math.min(terrain.height - 1, iz)) * terrain.width + Math.max(0, Math.min(terrain.width - 1, ix))];
+const sampleGrid = (x, z) => {
+  const gx = (x - originX) / stepX;
+  const gz = (z - originZ) / stepZ;
+  const ix = Math.max(0, Math.min(terrain.width - 2, Math.floor(gx)));
+  const iz = Math.max(0, Math.min(terrain.height - 2, Math.floor(gz)));
+  const tx = Math.max(0, Math.min(1, gx - ix));
+  const tz = Math.max(0, Math.min(1, gz - iz));
+  const a = gridAt(ix, iz), b = gridAt(ix + 1, iz), c = gridAt(ix, iz + 1), d = gridAt(ix + 1, iz + 1);
+  return tx + tz <= 1
+    ? a + (b - a) * tx + (c - a) * tz
+    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
 };
+
+const surfacePath = new RoutePath(drivingNetwork.surfacePath, 2, drivingNetwork.surfaceS);
 const smoothstep = (value) => value * value * (3 - 2 * value);
-const terrainAtS = (s) => profileAt(profile.samples, s);
+const terrainAtS = (s) => sampleGrid(...surfacePath.getPoint(s));
 const singleCrestAbsoluteAt = (item, s) => {
   const from = Number(item.from);
   const peak = Number(item.peak);
@@ -103,7 +121,7 @@ const singleCrestAbsoluteAt = (item, s) => {
   return peakY + (endY - peakY) * Math.pow(t, Number(item.fallPower ?? 2.4));
 };
 const structuralAt = (s) => {
-  for (const item of route.elevations ?? []) {
+  for (const item of drivingNetwork.structures ?? []) {
     const from = Number(item.from);
     const to = Number(item.to);
     const height = Number(item.height ?? 0);
@@ -121,7 +139,7 @@ const structuralAt = (s) => {
   return 0;
 };
 const roadAt = (s) => terrainAtS(s) + structuralAt(s);
-const omiyaProfile = (route.elevations ?? []).find((item) => item.name === "大宮跨線橋");
+const omiyaProfile = (drivingNetwork.structures ?? []).find((item) => item.name === "大宮跨線橋");
 if (isKyoto18) {
   assert(omiyaProfile, "Omiya overpass profile is missing");
   for (let s = omiyaProfile.from + 0.5; s <= omiyaProfile.peak; s += 0.5) {
@@ -132,7 +150,7 @@ if (isKyoto18) {
   }
 }
 
-const bridgeProfileChecks = (route.elevations ?? [])
+const bridgeProfileChecks = (drivingNetwork.structures ?? [])
   .filter((item) => item.profile !== "flat-deck" && Number(item.height) > 0)
   .map((item) => {
     const sampleS = item.profile === "single-crest"
@@ -143,24 +161,6 @@ const bridgeProfileChecks = (route.elevations ?? [])
     return { name: item.name, sampleS, terrainY, roadY: roadAt(sampleS), delta, expected: Number(item.height) };
   });
 assert(bridgeProfileChecks.every((item) => Math.abs(item.delta - item.expected) < 1e-6), "Structural overpass height is not applied to the PLATEAU terrain profile");
-
-const [originX, originZ] = terrain.origin;
-const [stepX, stepZ] = terrain.spacing;
-const maxX = originX + stepX * (terrain.width - 1);
-const maxZ = originZ + stepZ * (terrain.height - 1);
-const gridAt = (ix, iz) => terrain.heights[Math.max(0, Math.min(terrain.height - 1, iz)) * terrain.width + Math.max(0, Math.min(terrain.width - 1, ix))];
-const sampleGrid = (x, z) => {
-  const gx = (x - originX) / stepX;
-  const gz = (z - originZ) / stepZ;
-  const ix = Math.max(0, Math.min(terrain.width - 2, Math.floor(gx)));
-  const iz = Math.max(0, Math.min(terrain.height - 2, Math.floor(gz)));
-  const tx = Math.max(0, Math.min(1, gx - ix));
-  const tz = Math.max(0, Math.min(1, gz - iz));
-  const a = gridAt(ix, iz), b = gridAt(ix + 1, iz), c = gridAt(ix, iz + 1), d = gridAt(ix + 1, iz + 1);
-  return tx + tz <= 1
-    ? a + (b - a) * tx + (c - a) * tz
-    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
-};
 
 for (const [x, z] of drivingNetwork.path) {
   assert(x >= originX && x <= maxX && z >= originZ && z <= maxZ, "Route lies outside connected terrain grid");

@@ -22,7 +22,7 @@ if (priorWindow === undefined) delete globalThis.window;
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const { paths } = loadPipelineContext(semantics.routeId);
 const network = read(paths.drivingNetwork);
-const runtime = createRouteRuntime(read(paths.routeFile), network, semantics);
+const runtime = createRouteRuntime(read(paths.generatedRoute), network, semantics);
 assert.deepEqual(runtime.route.autoLaneGuides.map(g => g.label), semantics.autoLaneGuides.map(g => g.label));
 // 千本十条では白線の手前で右折車線を離れると、隣の直進車と互いに道を塞ぐ。
 const jujoLine = network.signals.find(signal => signal.name === "千本十条").stopLineS;

@@ -278,7 +278,7 @@ def parse_args():
     default_runtime_dir = ROOT / "src/world/declarative/generated/kyoto-18"
     parser = argparse.ArgumentParser(description="Rebuild connected terrain grid from PLATEAU terrain/buildings/transport")
     parser.add_argument("--config", type=Path, default=ROOT / "data/regions/kyoto/region.json")
-    parser.add_argument("--route", type=Path, default=ROOT / "src/data/routes/kyoto-18/route.json")
+    parser.add_argument("--route", type=Path, default=ROOT / "src/data/generated/kyoto-18/route-data.json")
     parser.add_argument("--profile", type=Path, default=default_runtime_dir / "route-elevation.json")
     parser.add_argument("--terrain", type=Path, default=default_public / "plateau-terrain.json")
     parser.add_argument("--buildings", type=Path, default=default_public / "plateau-buildings.json")

@@ -23,7 +23,7 @@ const assert = (condition, message) => {
 
 const ctx = loadPipelineContext(routeIdFromArgv());
 const isKyoto18 = ctx.routeId === "kyoto-18";
-const route = read(ctx.paths.routeFile);
+const drivingNetwork = read(ctx.paths.drivingNetwork);
 const routeProfile = read(ctx.paths.routeElevation);
 const terrainGrid = read(ctx.paths.terrainGrid);
 const transportation = read(ctx.paths.plateauTransportation);
@@ -33,33 +33,39 @@ for (const cfg of bridgeConfigs) {
   if (cfg.name) bridgeConfigByName.set(cfg.name, cfg);
   if (cfg.flatDeckStructureName) bridgeConfigByName.set(cfg.flatDeckStructureName, cfg);
 }
-const path = new RoutePath(route.path);
+const path = new RoutePath(drivingNetwork.surfacePath, 2, drivingNetwork.surfaceS);
+assert((routeProfile.samples?.length ?? 0) >= 2, "Route elevation profile samples are missing");
 
-function profileValue(profile, s, fallback = 0) {
-  const samples = profile?.samples ?? [];
-  if (!samples.length) return fallback;
-  if (s <= samples[0][0]) return samples[0][1];
-  if (s >= samples.at(-1)[0]) return samples.at(-1)[1];
-  let lo = 0;
-  let hi = samples.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid][0] <= s) lo = mid;
-    else hi = mid;
-  }
-  const [s0, y0] = samples[lo];
-  const [s1, y1] = samples[hi];
-  const t = s1 === s0 ? 0 : (s - s0) / (s1 - s0);
-  return y0 + (y1 - y0) * t;
+const [gridOriginX, gridOriginZ] = terrainGrid.origin;
+const [gridStepX, gridStepZ] = terrainGrid.spacing;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const gridValue = (ix, iz) => Number(terrainGrid.heights[
+  clamp(iz, 0, terrainGrid.height - 1) * terrainGrid.width
+  + clamp(ix, 0, terrainGrid.width - 1)
+] ?? 0);
+function terrainAtWorld(x, z) {
+  const gx = clamp((x - gridOriginX) / gridStepX, 0, terrainGrid.width - 1);
+  const gz = clamp((z - gridOriginZ) / gridStepZ, 0, terrainGrid.height - 1);
+  const ix = Math.min(terrainGrid.width - 2, Math.max(0, Math.floor(gx)));
+  const iz = Math.min(terrainGrid.height - 2, Math.max(0, Math.floor(gz)));
+  const tx = gx - ix;
+  const tz = gz - iz;
+  const a = gridValue(ix, iz);
+  const b = gridValue(ix + 1, iz);
+  const c = gridValue(ix, iz + 1);
+  const d = gridValue(ix + 1, iz + 1);
+  return tx + tz <= 1
+    ? a + (b - a) * tx + (c - a) * tz
+    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
 }
 
-const terrainAtS = (s) => profileValue(routeProfile, s, 0);
+const terrainAtS = (s) => terrainAtWorld(...path.getPoint(s));
 const smoothstep = (value) => {
   const t = Math.max(0, Math.min(1, value));
   return t * t * (3 - 2 * t);
 };
 
-const verticalProfiles = (route.elevations ?? []).map((item) => {
+const verticalProfiles = (drivingNetwork.structures ?? []).map((item) => {
   if (item.profile === "flat-deck") {
     const a1 = Number(item.from);
     const b0 = Number(item.to);
@@ -182,32 +188,9 @@ if (isKyoto18) {
   assert(archReports.length === 4 && flatReports.length === 0, "Expected four arched river bridges");
 }
 
-const [gridOriginX, gridOriginZ] = terrainGrid.origin;
-const [gridStepX, gridStepZ] = terrainGrid.spacing;
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const gridValue = (ix, iz) => Number(terrainGrid.heights[
-  clamp(iz, 0, terrainGrid.height - 1) * terrainGrid.width
-  + clamp(ix, 0, terrainGrid.width - 1)
-] ?? 0);
-function terrainAtWorld(x, z) {
-  const gx = clamp((x - gridOriginX) / gridStepX, 0, terrainGrid.width - 1);
-  const gz = clamp((z - gridOriginZ) / gridStepZ, 0, terrainGrid.height - 1);
-  const ix = Math.min(terrainGrid.width - 2, Math.max(0, Math.floor(gx)));
-  const iz = Math.min(terrainGrid.height - 2, Math.max(0, Math.floor(gz)));
-  const tx = gx - ix;
-  const tz = gz - iz;
-  const a = gridValue(ix, iz);
-  const b = gridValue(ix + 1, iz);
-  const c = gridValue(ix, iz + 1);
-  const d = gridValue(ix + 1, iz + 1);
-  return tx + tz <= 1
-    ? a + (b - a) * tx + (c - a) * tz
-    : d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
-}
-
 const routeData = {
-  elevations: route.elevations,
-  roadSections: route.roadSections,
+  elevations: drivingNetwork.structures,
+  roadSections: drivingNetwork.sections,
 };
 const zones = structuralRoadZones(path, routeData);
 assert(!zones.some((zone) => zone.reason === "surface-alignment"), "Ground-level route surface alignment must not be generated");
@@ -222,10 +205,10 @@ const roadMesh = transportationSurfaceMesh(
 );
 assert(roadMesh?.isMesh, "PLATEAU transportation mesh was not generated");
 
-const dips = buildRiverDips(path, route.bridges, route.rivers);
+const dips = buildRiverDips(path, drivingNetwork.bridges, drivingNetwork.rivers);
 const riverReports = [];
-for (const bridge of route.bridges) {
-  const points = clippedRiverPoints(path, bridge, route.rivers);
+for (const bridge of drivingNetwork.bridges) {
+  const points = clippedRiverPoints(path, bridge, drivingNetwork.rivers);
   let length = 0;
   for (let i = 1; i < points.length; i++) {
     length += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
@@ -239,9 +222,9 @@ for (const bridge of route.bridges) {
   assert(dip > 3.3, `${bridge.name}: terrain is not carved under the river centerline`);
   riverReports.push({ name: bridge.name, points: points.length, lineLengthMeters: +length.toFixed(1), centerDipMeters: +dip.toFixed(2) });
 }
-const kamoLines = route.bridges
+const kamoLines = drivingNetwork.bridges
   .filter((bridge) => bridge.river === "鴨川")
-  .map((bridge) => clippedRiverPoints(path, bridge, route.rivers));
+  .map((bridge) => clippedRiverPoints(path, bridge, drivingNetwork.rivers));
 if (isKyoto18) {
   assert(kamoLines.length === 2, "Expected two Kamo River bridge lines");
 }
@@ -255,15 +238,15 @@ const carvedTerrain = terrainGridMesh(
   terrainGrid,
   [],
   path,
-  route.bridges,
-  route.rivers,
+  drivingNetwork.bridges,
+  drivingNetwork.rivers,
 );
 assert(carvedTerrain?.isMesh, "Carved PLATEAU terrain mesh was not generated");
 carvedTerrain.updateMatrixWorld(true);
 const terrainRay = new THREE.Raycaster();
 const terrainCarveSamples = [];
-for (const bridge of route.bridges) {
-  const points = clippedRiverPoints(path, bridge, route.rivers);
+for (const bridge of drivingNetwork.bridges) {
+  const points = clippedRiverPoints(path, bridge, drivingNetwork.rivers);
   const point = points[Math.floor(points.length / 2)];
   terrainRay.set(new THREE.Vector3(point[0], 100, point[1]), new THREE.Vector3(0, -1, 0));
   const hits = terrainRay.intersectObject(carvedTerrain, false);

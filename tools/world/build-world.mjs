@@ -6,7 +6,7 @@ import { loadPipelineContext, routeIdFromArgv, writeResolvedWorldConfig } from "
 
 const ctx = loadPipelineContext(routeIdFromArgv());
 const cfg = ctx.worldConfig;
-const routeFile = path.resolve(valueAfter("--route") ?? resolveRoot(cfg.osm.routeFile));
+const routeFile = path.resolve(valueAfter("--route") ?? resolveRoot(cfg.osm.generatedRoute));
 const skipExtract = flag("--skip-extract") || Boolean(valueAfter("--citygml-dir"));
 const inputDir = path.resolve(
   valueAfter("--citygml-dir")
