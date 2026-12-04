@@ -211,14 +211,22 @@ for (const probeX of [200, -1280, -1333, -1380, -1423, -1480]) {
 }
 
 // Verify NO piers inside the two residential culverts at x=-1333 and x=-1423
+// and verify embankment slopes remain solid obstacles (not marked driveSurface).
+let embankmentSlopeCount = 0;
 for (const chain of [expChain0, expChain1]) {
   chain.traverse((obj) => {
-    if (!obj.isMesh || !obj.name.startsWith("osm-expressway-pier:")) return;
+    if (!obj.isMesh) return;
+    if (obj.name.includes(":embankment-slope:")) {
+      embankmentSlopeCount++;
+      assert.equal(obj.userData.driveSurface, false, `Embankment slope ${obj.name} must remain collision-enabled`);
+    }
+    if (!obj.name.startsWith("osm-expressway-pier:")) return;
     const px = obj.position.x;
     assert(!(px >= -1340 && px <= -1326), `Pier blocking residential culvert x=-1333 at x=${px.toFixed(1)}`);
     assert(!(px >= -1432 && px <= -1415), `Pier blocking residential culvert x=-1423 at x=${px.toFixed(1)}`);
   });
 }
+assert(embankmentSlopeCount > 0, "Expected Meishin embankment slopes to be present");
 
 // Verify EB and WB inner median walls do not cross/overlap each other
 const wallTopEdgeAtX = (mesh, targetX) => {

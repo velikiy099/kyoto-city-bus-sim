@@ -832,7 +832,6 @@ function buildOsmExpressways(scene, specs, routePath, ctx) {
           }),
           slopeGrassMat,
           `${group.name}:embankment-slope:${runStart}`,
-          true,
         );
         addRibbonMesh(
           group,
