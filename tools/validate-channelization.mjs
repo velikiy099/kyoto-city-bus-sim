@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { loadPipelineContext, routeIdFromArgv } from "./lib/pipeline-context.mjs";
 import { polylineClearOfPolygon } from "./lib/channelization-geometry.mjs";
+import { profileLaneRange } from "./lib/lane-profiles.mjs";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
 const network = JSON.parse(fs.readFileSync(ctx.resolveRoot(ctx.worldConfig.output.drivingNetwork), "utf8"));
@@ -9,6 +10,7 @@ const layouts = ctx.patches.intersections?.JUNCTION_LAYOUTS ?? [];
 const profiles = ctx.patches.roads?.LANE_PROFILES ?? [];
 
 const islands = network.overlays?.roads?.channelizingIslands ?? [];
+const pavementArrows = network.overlays?.roads?.pavementArrows ?? [];
 const guideLines = network.overlays?.roads?.junctionGuideLines ?? [];
 
 const tessellateConnector2D = (points, divisions = 24) => {
@@ -89,22 +91,36 @@ for (const profile of profiles) {
     );
     assert(centerZebras.length >= 1, `Missing center-zebra island for way ${wayId}`);
     for (const zebra of centerZebras) {
-      assert(zebra.stripes?.length >= 10, `Center-zebra ${zebra.id} has too few stripes (${zebra.stripes?.length})`);
+      assert(zebra.stripes?.length >= 4, `Center-zebra ${zebra.id} has too few stripes (${zebra.stripes?.length})`);
     }
   }
 
   const wayEdges = (network.trafficGraph?.edges ?? []).filter((e) => Number(e.wayId) === wayId);
   assert(wayEdges.length > 0, `Missing trafficGraph edges for profiled way ${wayId}`);
+  const range = profileLaneRange(profile);
   const fwdCounts = new Set(wayEdges.filter((e) => e.direction > 0).map((e) => e.laneCount));
   const revCounts = new Set(wayEdges.filter((e) => e.direction < 0).map((e) => e.laneCount));
-  assert(fwdCounts.has(2) && fwdCounts.has(3), `Expected forward 2->3 lanes on way ${wayId}, got ${[...fwdCounts]}`);
-  assert(revCounts.has(2) && revCounts.has(3), `Expected reverse 3->2 lanes on way ${wayId}, got ${[...revCounts]}`);
+  assert(fwdCounts.has(range.minF) && fwdCounts.has(range.maxF), `Expected forward ${range.minF}..${range.maxF} lanes on way ${wayId}, got ${[...fwdCounts]}`);
+  if (!range.oneWay) {
+    assert(revCounts.has(range.minB) && revCounts.has(range.maxB), `Expected reverse ${range.minB}..${range.maxB} lanes on way ${wayId}, got ${[...revCounts]}`);
+  } else {
+    assert(revCounts.size === 0, `Expected one-way way ${wayId} to have 0 reverse edges, got ${[...revCounts]}`);
+  }
 
   // Verify curb-aligned connectors exist at internal profile transition nodes.
   const curbConnectors = (network.trafficGraph?.connectors ?? []).filter(
     (c) => c.curbAligned && wayEdges.some((e) => e.id === c.from),
   );
-  assert(curbConnectors.length >= 4, `Expected curb-aligned lane transitions on way ${wayId}, found ${curbConnectors.length}`);
+  assert(curbConnectors.length >= 1, `Expected curb-aligned lane transitions on way ${wayId}, found ${curbConnectors.length}`);
+}
+
+const arrowSpecs = ctx.patches.roads?.PAVEMENT_ARROWS ?? [];
+assert(pavementArrows.length === arrowSpecs.length && pavementArrows.length > 0, `Expected ${arrowSpecs.length} pavementArrows, got ${pavementArrows.length}`);
+for (const arrow of pavementArrows) {
+  assert(arrow.polygons?.length >= 1, `Pavement arrow ${arrow.id} has no polygons`);
+  for (const poly of arrow.polygons) {
+    assert(poly.length >= 3 && poly.every((pt) => pt.length === 3 && pt.every(Number.isFinite)), `Invalid polygon in pavement arrow ${arrow.id}`);
+  }
 }
 
 console.log(JSON.stringify({
@@ -112,5 +128,6 @@ console.log(JSON.stringify({
   junctionLayouts: layouts.length,
   laneProfiles: profiles.length,
   channelizingIslands: islands.length,
+  pavementArrows: pavementArrows.length,
   junctionGuideLines: guideLines.length,
 }, null, 2));

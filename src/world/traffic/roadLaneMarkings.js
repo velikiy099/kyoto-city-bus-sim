@@ -74,7 +74,7 @@ function resamplePolyline(points, step = 2.0) {
   return out;
 }
 
-function pairMidline(pointsA, pointsB, step = 2.0) {
+function pairMidline(pointsA, pointsB, step = 2.0, surfaceYAt = null) {
   const cumA = polylineCum(pointsA);
   const cumB = polylineCum(pointsB);
   const total = Math.max(cumA.at(-1), cumB.at(-1));
@@ -84,11 +84,18 @@ function pairMidline(pointsA, pointsB, step = 2.0) {
     const t = i / count;
     const pa = sampleAtFraction(pointsA, cumA, t);
     const pb = sampleAtFraction(pointsB, cumB, t);
-    out.push([
-      (pa[0] + pb[0]) * 0.5,
-      (pa[1] + pb[1]) * 0.5,
-      (pa[2] + pb[2]) * 0.5,
-    ]);
+    const mx = (pa[0] + pb[0]) * 0.5;
+    const mz = (pa[2] + pb[2]) * 0.5;
+    let my = (pa[1] + pb[1]) * 0.5;
+    if (surfaceYAt) {
+      const sy = surfaceYAt(mx, mz);
+      // On crowned/embanked ground roads (e.g. Senbon-dori levee), midpoint linear averaging
+      // between left and right lanes can sag slightly below the crowned center terrain.
+      if (Number.isFinite(sy) && Math.abs(sy - my) < 0.6 && sy > my) {
+        my = sy;
+      }
+    }
+    out.push([mx, my, mz]);
   }
   return out;
 }
@@ -163,21 +170,27 @@ function buildEdgeLineRuns({
   const bridgeDeckFallback = Boolean(surfaceExtent) && smallExtCount > exts.length * 0.5;
   const validExts = exts.filter((v) => v >= 1.25 && v <= 11.0);
   const medianExt = medianValue(validExts);
-  const defaultShoulderOffset = Math.max(1.45, laneWidth * 0.5 + 0.55);
-  const maxShoulderOffset = Math.max(1.6, laneWidth * 0.5 + 1.0);
+  const isOnewayMedianSide = outwardSign < 0;
+  const defaultShoulderOffset = isOnewayMedianSide
+    ? Math.max(1.45, laneWidth * 0.5 + 0.10)
+    : Math.max(1.45, laneWidth * 0.5 + 0.55);
+  const maxShoulderOffset = isOnewayMedianSide
+    ? Math.max(1.5, laneWidth * 0.5 + 0.15)
+    : Math.max(1.6, laneWidth * 0.5 + 1.0);
   const baseOffset = medianExt != null
     ? Math.max(1.3, Math.min(medianExt - 0.22, maxShoulderOffset))
     : defaultShoulderOffset;
 
   // Precompute valid/clipped raw offsets per sample, then bidirectionally smooth
   // lateral offset rate-of-change so jagged PLATEAU triangle borders never cause edge kinks.
+  const maxSampleOffset = isOnewayMedianSide ? maxShoulderOffset : baseOffset + 0.45;
   const rawOffsets = samples.map((_, i) => {
     const ext = exts[i];
     if (bridgeDeckFallback || !surfaceExtent) {
       return Math.max(1.45, laneWidth * 0.5 + 0.05);
     }
     if (ext < 0.95) return null;
-    return Math.max(1.3, Math.min(ext - 0.22, baseOffset + 0.45));
+    return Math.max(1.3, Math.min(ext - 0.22, maxSampleOffset));
   });
   const maxStepDelta = 2.0 * 0.15;
   for (let i = 1; i < rawOffsets.length; i++) {
@@ -370,14 +383,18 @@ function buildIslandPolys(islands, margin = 0.25) {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
+    const kind = island.kind ?? "zebra-island";
+    const boxMargin = kind === "center-zebra" ? Math.max(margin, 1.6) : margin;
     out.push({
+      kind,
       y,
       margin,
+      centerZebraMargin: boxMargin,
       poly: hull,
-      minX: minX - margin,
-      maxX: maxX + margin,
-      minZ: minZ - margin,
-      maxZ: maxZ + margin,
+      minX: minX - boxMargin,
+      maxX: maxX + boxMargin,
+      minZ: minZ - boxMargin,
+      maxZ: maxZ + boxMargin,
     });
   }
   return out;
@@ -425,6 +442,52 @@ function buildMedianQuads(medians, margin = 0.15) {
   return out;
 }
 
+function buildConnectorsByNode(connectors = []) {
+  const byNode = new Map();
+  for (const c of connectors ?? []) {
+    if (!c?.node || c.zeroLength || !Array.isArray(c.points) || c.points.length < 2) continue;
+    let sampled;
+    if (c.points.length === 4) {
+      const [a, cA, cB, b] = c.points;
+      sampled = [];
+      const steps = 8;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const inv = 1 - t;
+        const w0 = inv ** 3;
+        const w1 = 3 * inv ** 2 * t;
+        const w2 = 3 * inv * t ** 2;
+        const w3 = t ** 3;
+        sampled.push([
+          w0 * a[0] + w1 * cA[0] + w2 * cB[0] + w3 * b[0],
+          w0 * a[1] + w1 * cA[1] + w2 * cB[1] + w3 * b[1],
+          w0 * a[2] + w1 * cA[2] + w2 * cB[2] + w3 * b[2],
+        ]);
+      }
+    } else {
+      sampled = c.points;
+    }
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, ySum = 0;
+    for (const p of sampled) {
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[2] < minZ) minZ = p[2];
+      if (p[2] > maxZ) maxZ = p[2];
+      ySum += p[1];
+    }
+    if (!byNode.has(c.node)) byNode.set(c.node, []);
+    byNode.get(c.node).push({
+      points: sampled,
+      y: ySum / sampled.length,
+      minX: minX - 1.6,
+      maxX: maxX + 1.6,
+      minZ: minZ - 1.6,
+      maxZ: maxZ + 1.6,
+    });
+  }
+  return byNode;
+}
+
 function pointHitsClipZone(pt, kind, line, state) {
   const [x, y, z] = pt;
   for (const cw of state.crosswalkBoxes) {
@@ -437,7 +500,10 @@ function pointHitsClipZone(pt, kind, line, state) {
   for (const island of state.islandPolys) {
     if (Math.abs(y - island.y) >= 2.5) continue;
     if (x < island.minX || x > island.maxX || z < island.minZ || z > island.maxZ) continue;
-    if (pointInBufferedPolygon2D(x, z, island.poly, island.margin)) return true;
+    const effMargin = (kind === "center" && island.kind === "center-zebra")
+      ? island.centerZebraMargin
+      : island.margin;
+    if (pointInBufferedPolygon2D(x, z, island.poly, effMargin)) return true;
   }
   if (kind !== "edge") {
     for (const med of state.medianQuads) {
@@ -451,9 +517,49 @@ function pointHitsClipZone(pt, kind, line, state) {
   for (const nodeId of [line.from, line.to]) {
     if (!nodeId || state.continuationNodes?.has(nodeId)) continue;
     const jm = state.junctionsByNode.get(nodeId);
-    if (!jm) continue;
-    if (Math.abs(y - jm.point[1]) < 2.5 && Math.hypot(x - jm.point[0], z - jm.point[2]) < jm.radius) {
-      return true;
+    if (jm) {
+      const trimR = kind === "edge" ? (state.edgeTrimRadiusByNode?.get(nodeId) ?? 0) : 0;
+      const clipR = kind === "edge" ? Math.max(jm.edgeRadius ?? jm.radius, trimR) : jm.radius;
+      if (Math.abs(y - jm.point[1]) < 2.5 && Math.hypot(x - jm.point[0], z - jm.point[2]) < clipR) {
+        return true;
+      }
+    } else if (state.signalClipByNode?.has(nodeId)) {
+      const sc = state.signalClipByNode.get(nodeId);
+      const trimR = kind === "edge" ? (state.edgeTrimRadiusByNode?.get(nodeId) ?? 0) : 0;
+      const clipR = kind === "edge" ? Math.max(sc.edgeRadius ?? sc.radius, trimR) : sc.radius;
+      if (Math.abs(y - sc.y) < 2.5 && Math.hypot(x - sc.x, z - sc.z) < clipR) {
+        return true;
+      }
+    }
+    if (kind === "edge" && state.connectorsByNode) {
+      const conns = state.connectorsByNode.get(nodeId);
+      if (conns) {
+        for (const conn of conns) {
+          if (Math.abs(y - conn.y) >= 2.5) continue;
+          if (x < conn.minX || x > conn.maxX || z < conn.minZ || z > conn.maxZ) continue;
+          for (let i = 1; i < conn.points.length; i++) {
+            const a = conn.points[i - 1], b = conn.points[i];
+            if (pointToSegmentDist2D(x, z, a[0], a[2], b[0], b[2]) < 1.45) return true;
+          }
+        }
+      }
+    }
+    if (kind === "edge" && state.crossArmsByNode?.has(nodeId)) {
+      const lpts = line.points;
+      const la = nodeId === line.from ? lpts[0] : lpts.at(-2);
+      const lb = nodeId === line.from ? lpts[1] : lpts.at(-1);
+      const ldx = (lb?.[0] ?? 0) - (la?.[0] ?? 0), ldz = (lb?.[2] ?? 0) - (la?.[2] ?? 0);
+      const lLen = Math.hypot(ldx, ldz) || 1;
+      const ltx = ldx / lLen, ltz = ldz / lLen;
+      for (const arm of state.crossArmsByNode.get(nodeId)) {
+        if (arm.wayId === line.wayId) continue;
+        if (Math.abs(arm.tx * ltx + arm.tz * ltz) >= 0.88) continue;
+        if (Math.abs(y - arm.y) >= 2.5) continue;
+        const dx = x - arm.nx0, dz = z - arm.nz0;
+        const along = Math.abs(dx * arm.tx + dz * arm.tz);
+        const perp = Math.abs(-dx * arm.tz + dz * arm.tx);
+        if (along <= Math.max(12, arm.halfW * 1.45) && perp < arm.halfW) return true;
+      }
     }
   }
   return false;
@@ -724,7 +830,7 @@ function bridgeContinuationNodes(rawLines, eligibleEdges, trafficGraph, roadOver
  * @returns {Array<{ id: string, kind: "center"|"lane"|"edge", style: "solid"|"dashed", from: string, to: string, wayId: string|number, segmentIndex: number, points: number[][] }>}
  */
 export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options = {}) {
-  const { surfaceExtent = null, laneWidth = 3.15 } = options;
+  const { surfaceExtent = null, surfaceYAt = null, laneWidth = 3.15 } = options;
   const eligibleEdges = (trafficGraph?.edges ?? []).filter((edge) =>
     !edge.busOnly
     && !edge.insideSignalJunction
@@ -755,7 +861,7 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
       const f0 = forward[0];
       const r0 = reverse[0];
       const r0Rev = [...r0.points].reverse();
-      const centerPts = pairMidline(f0.points, r0Rev, 2.0);
+      const centerPts = pairMidline(f0.points, r0Rev, 2.0, surfaceYAt);
       const midF = f0.points[f0.points.length >> 1];
       const midR = r0Rev[r0Rev.length >> 1];
       const gap = xzDist(midF, midR);
@@ -779,7 +885,7 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
       for (let i = 0; i < distinct.length - 1; i++) {
         const ea = distinct[i];
         const eb = distinct[i + 1];
-        const divPts = pairMidline(ea.points, eb.points, 2.0);
+        const divPts = pairMidline(ea.points, eb.points, 2.0, surfaceYAt);
         if (divPts.length >= 2) {
           rawLines.push({
             id: `lane:${segKey}:${dirTag}:${ea.lane}-${eb.lane}`,
@@ -879,12 +985,81 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
   const { bridges, continuationNodes } = bridgeContinuationNodes(rawLines, eligibleEdges, trafficGraph, roadOverlays);
   const allLines = [...rawLines, ...bridges];
 
+  const nodeById = new Map((trafficGraph?.nodes ?? []).map((n) => [n.id, n]));
+  const nodeSegs = new Map();
+  const nodeMaxTrim = new Map();
+  for (const edge of eligibleEdges) {
+    const segKey = `${edge.wayId}:${edge.segmentIndex}`;
+    for (const [nid, pt] of [[edge.from, edge.points[0]], [edge.to, edge.points.at(-1)]]) {
+      const node = nodeById.get(nid);
+      if (!node?.point) continue;
+      if (!nodeSegs.has(nid)) nodeSegs.set(nid, new Set());
+      nodeSegs.get(nid).add(segKey);
+      const d = Math.hypot(pt[0] - node.point[0], pt[2] - node.point[1]);
+      if (d <= 14 && d > (nodeMaxTrim.get(nid) ?? 0)) nodeMaxTrim.set(nid, d);
+    }
+  }
+  const edgeTrimRadiusByNode = new Map();
+  for (const [nodeId, segSet] of nodeSegs) {
+    if (segSet.size < 3 || continuationNodes.has(nodeId)) continue;
+    const maxDist = nodeMaxTrim.get(nodeId) ?? 0;
+    if (maxDist > 0) edgeTrimRadiusByNode.set(nodeId, Math.min(14, maxDist + 1.5));
+  }
+
+  const signalClipByNode = new Map();
+  for (const node of trafficGraph?.nodes ?? []) {
+    if (!node.signal || !node.point) continue;
+    const ys = [];
+    for (const edge of eligibleEdges) {
+      if (edge.from === node.id) ys.push(edge.points[0][1]);
+      else if (edge.to === node.id) ys.push(edge.points.at(-1)[1]);
+    }
+    if (!ys.length) continue;
+    const avgY = ys.reduce((a, b) => a + b, 0) / ys.length;
+    signalClipByNode.set(node.id, {
+      x: node.point[0],
+      y: avgY,
+      z: node.point[1],
+      radius: 9.0,
+      edgeRadius: 11.6,
+    });
+  }
+
+  const crossArmsByNode = new Map();
+  for (const edge of eligibleEdges) {
+    const rw = Number(edge.roadWidth) || 0;
+    if (rw < 6 || (edge.points?.length ?? 0) < 2) continue;
+    for (const [nid, a, b] of [
+      [edge.from, edge.points[0], edge.points[1]],
+      [edge.to, edge.points.at(-2), edge.points.at(-1)],
+    ]) {
+      const node = nodeById.get(nid);
+      if (!node?.point || continuationNodes.has(nid)) continue;
+      const dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz);
+      if (len < 1e-3) continue;
+      if (!crossArmsByNode.has(nid)) crossArmsByNode.set(nid, []);
+      crossArmsByNode.get(nid).push({
+        wayId: edge.wayId,
+        nx0: node.point[0],
+        nz0: node.point[1],
+        y: nid === edge.from ? a[1] : b[1],
+        tx: dx / len,
+        tz: dz / len,
+        halfW: rw * 0.5 + 0.35,
+      });
+    }
+  }
+
   const edgesById = new Map((trafficGraph?.edges ?? []).map((e) => [e.id, e]));
   const clipState = {
     crosswalkBoxes: buildCrosswalkOBBs(roadOverlays.crosswalks, 0.35),
     islandPolys: buildIslandPolys(roadOverlays.channelizingIslands, 0.25),
     medianQuads: buildMedianQuads(roadOverlays.medians, 0.15),
     junctionsByNode: new Map((roadOverlays.junctionMarkings ?? []).map((jm) => [jm.node, jm])),
+    signalClipByNode,
+    edgeTrimRadiusByNode,
+    crossArmsByNode,
+    connectorsByNode: buildConnectorsByNode(trafficGraph?.connectors),
     continuationNodes,
     stopBySegNode: buildStopLineLookup(roadOverlays.stopLines, edgesById),
   };
@@ -896,10 +1071,8 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
       const segPrefix = `${line.wayId}:${line.segmentIndex}:`;
       const endStop = clipState.stopBySegNode.get(`${segPrefix}${line.to}`)?.[0];
       if (endStop) pts = applyStopLineTrimOrExtend(line, endStop, clipState);
-      if (line.kind === "center") {
-        const startStop = clipState.stopBySegNode.get(`${segPrefix}${line.from}`)?.[0];
-        if (startStop) pts = applyStopLineTrimOrExtend({ ...line, points: pts }, startStop, clipState);
-      }
+      const startStop = clipState.stopBySegNode.get(`${segPrefix}${line.from}`)?.[0];
+      if (startStop) pts = applyStopLineTrimOrExtend({ ...line, points: pts }, startStop, clipState);
     }
 
     const dense = resamplePolyline(pts, 1.0);
