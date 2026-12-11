@@ -77,9 +77,7 @@ def apply_road_surface_exclusions(feature_id: str, polygon_3d: list[list[float]]
         poly = poly.difference(e["polygon"])
         if poly.is_empty:
             return []
-    parts = [poly] if poly.geom_type == "Polygon" else [
-        g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"
-    ]
+    parts = split_polygon_holes(poly)
     orig_pts = [(p[0], p[1], p[2]) for p in polygon_3d]
     def nearest_y(x: float, z: float) -> float:
         best = min(orig_pts, key=lambda pt: (pt[0] - x) ** 2 + (pt[2] - z) ** 2)
@@ -679,11 +677,11 @@ def split_polygon_holes(geometry, depth: int = 0) -> list[Polygon]:
     for poly in geometry_polygons(geometry):
         if poly.is_empty or poly.area < 0.5:
             continue
-        if not poly.interiors or depth >= 8:
+        if not poly.interiors or depth >= 16:
             polygons.append(Polygon(poly.exterior.coords))
             continue
         hole = poly.interiors[0]
-        cx, cz = Polygon(hole.coords).centroid.coords[0]
+        cx, cz = Polygon(hole.coords).representative_point().coords[0]
         minx, minz, maxx, maxz = poly.bounds
         cut_lines = [
             LineString([(cx, minz - 1.0), (cx, maxz + 1.0)]),
