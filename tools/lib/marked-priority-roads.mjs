@@ -114,8 +114,36 @@ export function setMarkedPriorityRoads(graph, source) {
   for (const node of graph.nodes) {
     const arms = roadArms(node, edges, roads);
     if (!arms.some((a, i) => arms.slice(i + 1).some(b => Math.abs(dot(a, b)) < 0.85 && Math.abs(a.y - b.y) < 2))) continue;
-    const radius = Math.max(3.5, ...arms.map(a => (a.width ?? 5) / 2 + 1));
-    const junction = { node: node.id, point: [node.point[0], arms[0].y, node.point[1]], radius, markings: [] };
+    const fullRadius = Math.max(3.5, ...arms.map(a => (a.width ?? 5) / 2 + 1));
+    let radius = fullRadius;
+    // When a wide arterial continues straight past narrow minor side-street arm(s)
+    // (e.g. Gojo-dori T-junctions), do not let the arterial's own multi-lane width
+    // create an oversized 38m clip zone that erases through lane dividers.
+    let throughPair = null;
+    for (let i = 0; i < arms.length && !throughPair; i++) {
+      for (let j = i + 1; j < arms.length; j++) {
+        const a = arms[i], b = arms[j];
+        if (dot(a, b) <= -0.92 && Math.abs(a.y - b.y) < 2 &&
+            (a.wayId === b.wayId || (a.name && a.name === b.name))) {
+          const sides = arms.filter(s => s !== a && s !== b && Math.abs(dot(a, s)) < 0.85 && Math.abs(a.y - s.y) < 2);
+          if (sides.length > 0 && sides.every(s => dominant(a, s) && dominant(b, s))) {
+            throughPair = { a, b, sides };
+            break;
+          }
+        }
+      }
+    }
+    if (throughPair) {
+      const sideRadius = Math.max(3.5, ...throughPair.sides.map(s => (s.width ?? 5) / 2 + 1.5));
+      if (sideRadius < radius) radius = sideRadius;
+    }
+    const junction = {
+      node: node.id,
+      point: [node.point[0], arms[0].y, node.point[1]],
+      radius,
+      ...(fullRadius > radius ? { edgeRadius: fullRadius } : {}),
+      markings: [],
+    };
     junctions.push(junction);
     // Leave the pedestrian crossing itself and signal-controlled junctions clear.
     if (node.signal || hasCrosswalk(source, node, radius)) continue;
@@ -130,7 +158,9 @@ export function setMarkedPriorityRoads(graph, source) {
         // through road provides that additional evidence.
         if (sides.length > 1 && !sides.every(signedYield) &&
             ![...a.incoming, ...b.incoming].some(lane => lane.edge.priorityRoad)) continue;
-        for (const marking of throughMarkings(a, b, radius)) {
+        const minArmLen = Math.min(...[...a.incoming, ...a.outgoing, ...b.incoming, ...b.outgoing].map(l => l.edge.length));
+        const throughRadius = minArmLen > radius ? Math.min(minArmLen - 0.1, Math.max(radius, 9.0)) : radius;
+        for (const marking of throughMarkings(a, b, throughRadius)) {
           junction.markings.push(marking);
           for (const id of marking.approachEdges) edges.get(id).priorityRoad = true;
         }

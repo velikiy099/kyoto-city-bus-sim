@@ -1,7 +1,8 @@
 {
   "note": "京都市共通の交差点・右左折・カーブ補正カタログ。",
   "GRAPH_NODE_TRIM_METERS": {
-    "osm:305554753": 8
+    "osm:305554753": 8,
+    "osm:2779618893": 18
   },
   "INTERSECTION_OVERRIDES": [
     {
@@ -273,6 +274,113 @@
             [35.0085880, 135.7425750],
             [35.0086200, 135.7426020],
             [35.0086560, 135.7426150]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kujo-shinsenbon-west",
+      "node": "osm:290588448",
+      "name": "九条新千本(西側分離帯導流)",
+      "islands": [
+        {
+          "id": "t19-kujo-west-median-zebra",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.45,
+          "stripePitch": 1.35,
+          "stripeAngleDeg": 45,
+          "polygon": [
+            [34.9783421, 135.7433915],
+            [34.9782738, 135.7428433],
+            [34.9782972, 135.7428433],
+            [34.9783654, 135.7433915]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kuga-bridge-west",
+      "node": "osm:13302929394",
+      "name": "久我橋西詰",
+      "islands": [
+        {
+          "id": "t36-kuga-west-gore",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.25,
+          "stripeAngleDeg": 40,
+          "polygon": [
+            [34.9454792, 135.7343690],
+            [34.9454343, 135.7342923],
+            [34.9454253, 135.7344129]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meishin-merge-hishizuma",
+      "node": "osm:605450262",
+      "name": "菱妻交差点(名神高架合流)",
+      "islands": [
+        {
+          "id": "t38-meishin-merge-east-gore",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.45,
+          "stripePitch": 1.35,
+          "stripeAngleDeg": 35,
+          "polygon": [
+            [34.9472938, 135.7322422],
+            [34.9472758, 135.7324176],
+            [34.9473836, 135.7324176]
+          ]
+        },
+        {
+          "id": "t38-meishin-merge-west-gore",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.25,
+          "stripeAngleDeg": 35,
+          "polygon": [
+            [34.9472426, 135.7318037],
+            [34.9472488, 135.7316722],
+            [34.9471887, 135.7316941]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hachijo-omiya-south-ramp",
+      "node": "osm:2784430762",
+      "name": "大宮跨線橋南詰(八条大宮南アプローチ)",
+      "islands": [
+        {
+          "id": "t15-omiya-ramp-west-gore",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.35,
+          "stripeAngleDeg": 45,
+          "polygon": [
+            [34.9823773, 135.7514602],
+            [34.9822156, 135.7514383],
+            [34.9823054, 135.7514766]
+          ]
+        },
+        {
+          "id": "t15-omiya-ramp-east-gore",
+          "kind": "zebra-island",
+          "outlineWidth": 0.18,
+          "stripeWidth": 0.42,
+          "stripePitch": 1.35,
+          "stripeAngleDeg": 45,
+          "polygon": [
+            [34.9823773, 135.751674],
+            [34.9822156, 135.7516959],
+            [34.9823054, 135.7516575]
           ]
         }
       ]

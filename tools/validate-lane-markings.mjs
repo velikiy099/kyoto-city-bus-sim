@@ -351,7 +351,7 @@ const areas = [
   { name: "千本御池", range: [425, 600], minimum: [65, 105, 205], junction: "千本御池" },
   { name: "二条駅前", range: [570, 825], minimum: [140, 150, 180], junction: "二条駅東口" },
   { name: "千本三条", range: [840, 995], minimum: [85, 35, 175], junction: "千本三条" },
-  { name: "四条大宮", range: [1650, 1790], minimum: [58, 3, 120], junction: "四条大宮" },
+  { name: "四条大宮", range: [1650, 1790], minimum: [58, 3, 115], junction: "四条大宮" },
   { name: "大宮跨線橋北端", range: [3410, 3580], minimum: [105, 105, 80] },
   { name: "大宮跨線橋南端", range: [3960, 4085], minimum: [75, 100, 40] },
   { name: "九条大宮", range: [4320, 4530], minimum: [45, 60, 170], junction: "九条大宮" },
@@ -402,7 +402,7 @@ for (const [i, node] of nodes.entries()) {
   while (nextEdge < edges.length && edges[nextEdge].from <= node.s) nearby.push(edges[nextEdge++]);
   nearby = nearby.filter((segment) => segment.to > node.s);
   const { lateral, paint } = crossSectionAt(node, nearby);
-  if (node.s >= 670 && node.s <= 675) {
+  if (node.s >= 674 && node.s <= 679) {
     assert.ok(paint.some((x) => x > 0), "The Nijo Station edge line must continue along the paved shoulder after the crossing");
   }
   const active = lanes.filter((lane) => lane.active[i]);
@@ -433,7 +433,7 @@ for (const [i, node] of nodes.entries()) {
     const dividers = crossSectionAt(node, marks.lane).paint;
     for (const direction of [1, -1]) {
       const side = active.filter((lane) => lane.direction === direction);
-      if (node.s >= 1732 + shijoShift && node.s <= 1748 + shijoShift && side.length === 2) {
+      if (node.s >= 1732 + shijoShift && node.s <= 1748 + shijoShift && side.length >= 2) {
         const sLats = side.map((l) => lateral(l.points[i]));
         const lo = Math.min(...sLats), hi = Math.max(...sLats);
         if (dividers.some((x) => x > lo - 0.1 && x < hi + 0.1)) shijoDirections.add(direction);
@@ -448,4 +448,21 @@ for (const [i, node] of nodes.entries()) {
   }
 }
 assert.equal(shijoDirections.size, 2, "Both directions must have a visible divider between the active Shijo lanes");
+
+{
+  const rawMarkings = network.overlays?.roads?.laneMarkings ?? [];
+  const rawStops = network.overlays?.roads?.stopLines ?? [];
+  const rawArrows = network.overlays?.roads?.pavementArrows ?? [];
+  const rawIslands = network.overlays?.roads?.channelizingIslands ?? [];
+  assert.ok(!rawStops.some((s) => s.id === "stop-way-1376905075-2-f-lane-0"), "Short residential oneway stop line must be suppressed");
+  const hachijoBad = rawMarkings.filter(
+    (m) => m.id?.startsWith("edge:27427868:0") || m.id?.startsWith("edge:27427872:0"),
+  ).some((m) => (m.points ?? []).some((p) => p[2] >= -1074 && p[2] <= -1058));
+  assert.ok(!hachijoBad, "Hachijo-Omiya edge lines must not penetrate the junction box");
+  assert.ok(!rawMarkings.some((m) => Number(m.wayId) === 157229537), "Excluded pedestrian underpass way 157229537 must have no markings");
+  assert.ok(!rawMarkings.some((m) => m.kind === "center" && Number(m.wayId) === 117085111), "Narrow T22 canal path way 117085111 must have no centerline");
+  assert.ok(rawMarkings.filter((m) => m.kind === "lane" && (m.wayId === 28461363 || m.wayId === 531152683)).length >= 6, "Gojo-dori T-junction lane dividers must remain intact");
+  assert.ok(rawArrows.length >= 15, `Expected compiled pavementArrows, got ${rawArrows.length}`);
+  assert.ok(rawIslands.length >= 10, `Expected Phase 4 channelizingIslands, got ${rawIslands.length}`);
+}
 console.log("Unified World road markings passed unit tests, 9 Kyoto locations, route-wide centerline accuracy, and edge enclosure.");

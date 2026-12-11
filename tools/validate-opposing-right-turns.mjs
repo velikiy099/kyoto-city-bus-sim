@@ -37,7 +37,7 @@ assert.equal(crosswalkWait(busSize, 16, d => ({ ...poseAt(d), y: 6 })), 16);
 // pass through the median of a divided junction.
 const cases = [
   { name: "千本御池", parallel: true,
-    right: ["way-968042876-1-f-lane-0", "way-117159107-0-r-lane-0"],
+    right: ["way-968042876-2-f-lane-0", "way-117159107-0-r-lane-0"],
     opposite: ["way-1214953113-0-r-lane-0", "way-273254456-0-f-lane-0"],
     straight: ["way-1214953113-0-r-lane-0", "way-968070115-0-f-lane-0"],
   },
@@ -61,7 +61,7 @@ const cases = [
     opposite: ["way-31714691-4-r-lane-0", "way-1219710803-2-f-lane-0"],
   },
   { name: "五条大宮", parallel: true,
-    right: ["way-28461363-4-f-lane-0", "way-531155903-0-r-lane-0", "way-531155907-0-r-lane-0"],
+    right: ["way-28461363-4-f-lane-0", "way-531155903-0-r-lane-0", "way-531155907-1-r-lane-0"],
     opposite: ["way-531152683-4-f-lane-0", "way-531155903-0-f-lane-0", "way-296206310-0-f-lane-0"],
   },
   { name: "九条新千本", parallel: true,

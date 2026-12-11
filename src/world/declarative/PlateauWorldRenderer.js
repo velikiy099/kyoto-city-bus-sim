@@ -979,6 +979,29 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       result.push(islandMesh);
     }
   }
+  if (details.pavementArrows?.length) {
+    const arrowPositions = [];
+    const arrowIndices = [];
+    for (const arrow of details.pavementArrows) {
+      for (const poly of arrow.polygons ?? []) {
+        if (!poly || poly.length < 3) continue;
+        const base = arrowPositions.length / 3;
+        for (const [x, y, z] of poly) arrowPositions.push(x, y + 0.058, z);
+        for (let k = 1; k + 1 < poly.length; k++) {
+          arrowIndices.push(base, base + k, base + k + 1);
+        }
+      }
+    }
+    if (arrowIndices.length) {
+      const arrowGeo = new THREE.BufferGeometry();
+      arrowGeo.setAttribute("position", new THREE.Float32BufferAttribute(arrowPositions, 3));
+      arrowGeo.setIndex(arrowIndices);
+      arrowGeo.computeVertexNormals();
+      const arrowMesh = new THREE.Mesh(arrowGeo, white);
+      arrowMesh.name = "osm-pavement-arrows";
+      result.push(arrowMesh);
+    }
+  }
   if (details.junctionGuideLines?.length) {
     const guidePositions = [];
     const guideIndices = [];

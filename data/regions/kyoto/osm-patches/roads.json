@@ -2,6 +2,20 @@
   "note": "京都市共通のOSM道路・車線・横断歩道・歩道橋補正カタログ(way ID・座標キー)。対象路線コリドーに該当するものだけ自動適用される。",
   "TERMINUS_INTERNAL_WAY_IDS": [1454593592],
   "BUS_ONLY_WAY_IDS": [1454593589, 1454593592],
+  "EXCLUDED_GRAPH_WAY_IDS": [157229537],
+  "NO_PHYSICAL_MEDIAN_WAY_IDS": [968070112, 968070114, 27029347, 968070111],
+  "EXTRA_MEDIAN_WAY_PAIRS": [
+    {
+      "wayIds": [48458934, 116803086],
+      "name": "京都南IC側道",
+      "note": "岩ノ本町 東西幹線（京都南IC側道）無名dual-wayの植樹中央分離帯"
+    },
+    {
+      "wayIds": [621847405, 621847402],
+      "name": "小枝橋",
+      "note": "小枝橋（鴨川）無名dual-wayの中央分離帯"
+    }
+  ],
   "GRAPH_NODE_MERGES": [
     { "from": 1318952770, "into": 311268415, "note": "新千本十条の交差点内部（11.8m）を直進・右左折のコネクターで接続する。" },
     { "from": 2035943961, "into": 2010571435, "note": "十条通の東西両方向をつなぐため、2mしか離れていない交差点内の道路ノードを共有する。" },
@@ -98,8 +112,75 @@
     "1219710802": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
     "1219710803": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
     "531155907": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
-    "296206310": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 }
+    "296206310": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "line", "wL": 4.6, "wR": 4.6 },
+    "117085111": { "lanesF": 1, "lanesB": 1, "oneWay": false, "center": "none", "wL": 1.75, "wR": 1.75, "maxWidth": 3.5 }
   },
+  "ROAD_SURFACE_EXCLUSIONS": [
+    {
+      "id": "t04-mibugawa-floating-block",
+      "note": "T04 壬生川通東側の浮遊PLATEAU細片(way未接続)",
+      "featureIdPrefixes": ["tran_40eba110"]
+    },
+    {
+      "id": "t05-shijo-omiya-se-plaza-north",
+      "note": "T05 四条大宮南東の駐車場・建物敷地がtran_79df5e69に含まれるため四条通・後院通・黒門通と551260287を除きクリップ",
+      "featureIdPrefixes": ["tran_79df5e69"],
+      "polygon": [[617.0, -3209.0], [673.0, -3209.0], [673.0, -3176.0], [617.0, -3176.0]]
+    },
+    {
+      "id": "t05-shijo-omiya-se-plaza-south",
+      "note": "T05 四条大宮南東ブロック南側の非道路域をクリップ",
+      "featureIdPrefixes": ["tran_79df5e69"],
+      "polygon": [[617.0, -3170.5], [673.0, -3170.5], [673.0, -3162.0], [617.0, -3162.0]]
+    },
+    {
+      "id": "t14-omiya-overpass-west-protrusion",
+      "note": "T14 大宮跨線橋西斜面の不要張出し部分をクリップ",
+      "featureIdPrefixes": ["tran_e899331b"],
+      "polygon": [[610.0, -1250.0], [622.0, -1250.0], [622.0, -1219.0], [610.0, -1219.0]]
+    },
+    {
+      "id": "t14-omiya-west-culdesac-stubs",
+      "note": "T14 大宮通西側の非道路行き止まり細片",
+      "featureIdPrefixes": ["tran_789a729e", "tran_20484ab0", "tran_a4bbcd9d"]
+    },
+    {
+      "id": "t14-omiya-west-culdesac-west-clip",
+      "note": "T14 大宮通西側の非道路張出し部分(x<595)",
+      "featureIdPrefixes": ["tran_9c51dd64", "tran_a59626bd"],
+      "polygon": [[560.0, -1140.0], [595.0, -1140.0], [595.0, -1105.0], [560.0, -1105.0]]
+    },
+    {
+      "id": "t34-embankment-east-strip",
+      "note": "T34 下鳥羽築堤東側の3m余剰帯(off-OSM)",
+      "featureIdPrefixes": ["tran_cb38c0e7"]
+    },
+    {
+      "id": "t34-embankment-spike",
+      "note": "T34 下鳥羽築堤の鋭角三角スパイク(minAng 24.5deg, off-OSM)",
+      "featureIdPrefixes": ["tran_97ff3184"]
+    },
+    {
+      "id": "t34-embankment-west-strip",
+      "note": "T34 下鳥羽築堤西側の余剰細片(off-OSM)",
+      "featureIdPrefixes": ["tran_e3b7ad5f"]
+    },
+    {
+      "id": "t36-kuga-west-isolated-stub",
+      "note": "T36 久我橋西側の孤立方形細片",
+      "featureIdPrefixes": ["tran_8b26add1"]
+    },
+    {
+      "id": "t36-kuga-west-nw-v-spike",
+      "note": "T36 久我橋西側北西の鋭角V字スパイク",
+      "featureIdPrefixes": ["tran_532eff78"]
+    },
+    {
+      "id": "t36-kuga-west-arc-stub",
+      "note": "T36 久我橋西側南の円弧状細片",
+      "featureIdPrefixes": ["tran_e58f150f"]
+    }
+  ],
   "LANE_PROFILES": [
     {
       "id": "senbon-nijo-to-sanjo",
@@ -113,7 +194,161 @@
       ],
       "centerGapFill": "zebra",
       "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t01-oike-eastbound-senbon-pocket",
+      "wayId": 968042876,
+      "oneWay": true,
+      "note": "T01 御池通東行(千本御池手前): 右折ポケット 2->3車線 + ゼブラ導流帯",
+      "laneWidth": 2.85,
+      "activeMinWidth": 2.3,
+      "totalWidth": 8.7,
+      "baseLanes": { "forward": 2, "backward": 0 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 155, "toOffsetM": 188, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[148, 192]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.3, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t04-koin-dori-channelization",
+      "wayId": 296684661,
+      "note": "T04 後院通(壬生川・四条大宮): 右折ポケット + 中央ゼブラ導流帯",
+      "laneWidth": 3.15,
+      "totalWidth": 10.5,
+      "baseLanes": { "forward": 1, "backward": 1 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 285, "toOffsetM": 325, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[15, 44], [280, 326]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t05-shijo-dori-east-pocket",
+      "wayId": 273924626,
+      "note": "T05 四条大宮(東側四条通西行): 右折ポケット 2->3 + ゼブラ導流帯",
+      "laneWidth": 3.0,
+      "totalWidth": 15.0,
+      "baseLanes": { "forward": 2, "backward": 3 },
+      "transitions": [
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 38, "toOffsetM": 78, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[36, 62]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t05-shijo-dori-west-pocket",
+      "wayId": 531353909,
+      "note": "T05 四条大宮(西側四条通東行): 右折ポケット 2->3 + ゼブラ導流帯",
+      "laneWidth": 3.15,
+      "totalWidth": 15.75,
+      "baseLanes": { "forward": 2, "backward": 2 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 1085, "toOffsetM": 1125, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[1080, 1148]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t09-gojo-omiya-northbound-pocket",
+      "wayId": 531155907,
+      "note": "T09 五条大宮(南側大宮通北行): 右折ポケット 1->2 + 中央ゼブラ導流帯",
+      "laneWidth": 3.15,
+      "totalWidth": 9.8,
+      "baseLanes": { "forward": 1, "backward": 1 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 185, "toOffsetM": 220, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[175, 222]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t12-13-shichijo-omiya-channelization",
+      "wayId": 296206310,
+      "note": "T12-13 七条大宮(南北アプローチ): 右折ポケット 1->2 + 中央ゼブラ導流帯",
+      "laneWidth": 3.15,
+      "totalWidth": 9.8,
+      "baseLanes": { "forward": 1, "backward": 1 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 585, "toOffsetM": 620, "easing": "linear" },
+        { "direction": 1, "kind": "drop", "side": "inner", "fromOffsetM": 660, "toOffsetM": 666, "easing": "linear" },
+        { "direction": -1, "kind": "add", "side": "inner", "fromOffsetM": 667, "toOffsetM": 673, "easing": "linear" },
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 725, "toOffsetM": 760, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[575, 625], [720, 754]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t17-kujo-omiya-asymmetric",
+      "wayId": 724814700,
+      "note": "T17 九条大宮(大宮通手前): 3SB+2NB非対称断面 + 中央ゼブラ導流帯",
+      "laneWidth": 3.2,
+      "totalWidth": 19.2,
+      "baseLanes": { "forward": 3, "backward": 3 },
+      "transitions": [
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 202, "toOffsetM": 236, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[200, 245]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t18-keihan-kokudoguchi-pocket",
+      "wayId": 726045601,
+      "note": "T18 京阪国道口(国道1号北行): 右折ポケット 2->3 + ゼブラ導流帯",
+      "laneWidth": 3.15,
+      "totalWidth": 15.75,
+      "baseLanes": { "forward": 2, "backward": 3 },
+      "transitions": [
+        { "direction": -1, "kind": "drop", "side": "inner", "fromOffsetM": 50, "toOffsetM": 90, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[20, 100]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.45, "stripePitch": 1.35, "stripeAngleDeg": 45 }
+    },
+    {
+      "id": "t35-akaike-west-pocket",
+      "wayId": 27829717,
+      "note": "T35 赤池西詰(伏見向日線): 1->2右折ポケット + 中央ゼブラ導流帯",
+      "laneWidth": 3.0,
+      "totalWidth": 9.0,
+      "baseLanes": { "forward": 1, "backward": 1 },
+      "transitions": [
+        { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 25, "toOffsetM": 52, "easing": "linear" },
+        { "direction": 1, "kind": "drop", "side": "inner", "fromOffsetM": 78, "toOffsetM": 105, "easing": "linear" }
+      ],
+      "centerGapFill": "zebra",
+      "zebraRanges": [[15, 82]],
+      "zebra": { "outlineWidth": 0.18, "stripeWidth": 0.42, "stripePitch": 1.3, "stripeAngleDeg": 45 }
     }
+  ],
+  "PAVEMENT_ARROWS": [
+    { "id": "arrow-t01-oike-l0", "wayId": 968042876, "offsetM": 194, "direction": 1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t01-oike-l1", "wayId": 968042876, "offsetM": 194, "direction": 1, "laneIndex": 1, "type": "straight" },
+    { "id": "arrow-t01-oike-l2", "wayId": 968042876, "offsetM": 194, "direction": 1, "laneIndex": 2, "type": "left" },
+    { "id": "arrow-t05-shijo-wb-l0", "wayId": 273924626, "offsetM": 43, "direction": -1, "laneIndex": 0, "type": "straight-right" },
+    { "id": "arrow-t05-shijo-wb-l1", "wayId": 273924626, "offsetM": 43, "direction": -1, "laneIndex": 1, "type": "straight-left" },
+    { "id": "arrow-t05-shijo-eb-l0", "wayId": 531353909, "offsetM": 1131, "direction": 1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t05-shijo-eb-l1", "wayId": 531353909, "offsetM": 1131, "direction": 1, "laneIndex": 1, "type": "straight" },
+    { "id": "arrow-t05-shijo-eb-l2", "wayId": 531353909, "offsetM": 1131, "direction": 1, "laneIndex": 2, "type": "straight-left" },
+    { "id": "arrow-t09-gojo-nb-l0", "wayId": 531155907, "offsetM": 234, "direction": 1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t09-gojo-nb-l1", "wayId": 531155907, "offsetM": 234, "direction": 1, "laneIndex": 1, "type": "straight-left" },
+    { "id": "arrow-t12-shichijo-sb-l0", "wayId": 296206310, "offsetM": 646, "direction": 1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t12-shichijo-sb-l1", "wayId": 296206310, "offsetM": 646, "direction": 1, "laneIndex": 1, "type": "straight-left" },
+    { "id": "arrow-t13-shichijo-nb-l0", "wayId": 296206310, "offsetM": 688, "direction": -1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t13-shichijo-nb-l1", "wayId": 296206310, "offsetM": 688, "direction": -1, "laneIndex": 1, "type": "straight-left" },
+    { "id": "arrow-t15-hachijo-nb-l1", "wayId": 27427868, "offsetM": 22, "direction": -1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t17-kujo-sb-l0", "wayId": 724814700, "offsetM": 240, "direction": 1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t17-kujo-sb-l1", "wayId": 724814700, "offsetM": 240, "direction": 1, "laneIndex": 1, "type": "straight" },
+    { "id": "arrow-t17-kujo-sb-l2", "wayId": 724814700, "offsetM": 240, "direction": 1, "laneIndex": 2, "type": "straight-left" },
+    { "id": "arrow-t18-keihan-nb-l2", "wayId": 726045601, "offsetM": 16, "direction": -1, "laneIndex": 0, "type": "right" },
+    { "id": "arrow-t19-kujo-eb-l1", "wayId": 968070109, "offsetM": 460, "direction": 1, "laneIndex": 0, "type": "right" }
   ],
   "WAY_MAXSPEED_OVERRIDES": {
     "27427872": 50,

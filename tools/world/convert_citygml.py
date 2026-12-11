@@ -33,7 +33,66 @@ from shapely.ops import split as split_geometry, unary_union
 from tqdm import tqdm
 
 GML_ID = "{http://www.opengis.net/gml}id"
-PUBLIC_ROOT = Path(__file__).resolve().parents[2] / "public"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PUBLIC_ROOT = REPO_ROOT / "public"
+DEFAULT_ROADS_PATCH_PATH = REPO_ROOT / "data/regions/kyoto/osm-patches/roads.json"
+
+
+def load_road_patches(patch_path: Path | None = None) -> dict:
+    target = patch_path or DEFAULT_ROADS_PATCH_PATH
+    if not target.exists():
+        return {}
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def compile_road_surface_exclusions(patches: dict) -> list[dict]:
+    compiled = []
+    for entry in patches.get("ROAD_SURFACE_EXCLUSIONS") or []:
+        prefixes = tuple(str(p) for p in (entry.get("featureIdPrefixes") or []))
+        poly_coords = entry.get("polygon")
+        excl_poly = None
+        if poly_coords and len(poly_coords) >= 3:
+            excl_poly = Polygon([(float(p[0]), float(p[1])) for p in poly_coords])
+            if not excl_poly.is_valid:
+                excl_poly = make_valid(excl_poly)
+        compiled.append({"id": entry.get("id", ""), "prefixes": prefixes, "polygon": excl_poly})
+    return compiled
+
+
+def apply_road_surface_exclusions(feature_id: str, polygon_3d: list[list[float]], exclusions: list[dict]) -> list[list[list[float]]]:
+    matching = [
+        e for e in exclusions
+        if not e["prefixes"] or any(feature_id.startswith(pfx) for pfx in e["prefixes"])
+    ]
+    if not matching:
+        return [polygon_3d]
+    if any(e["polygon"] is None for e in matching):
+        return []
+    poly = Polygon([(p[0], p[2]) for p in polygon_3d])
+    if not poly.is_valid:
+        poly = make_valid(poly)
+    if poly.is_empty:
+        return []
+    for e in matching:
+        poly = poly.difference(e["polygon"])
+        if poly.is_empty:
+            return []
+    parts = [poly] if poly.geom_type == "Polygon" else [
+        g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"
+    ]
+    orig_pts = [(p[0], p[1], p[2]) for p in polygon_3d]
+    def nearest_y(x: float, z: float) -> float:
+        best = min(orig_pts, key=lambda pt: (pt[0] - x) ** 2 + (pt[2] - z) ** 2)
+        return round(best[1], 3)
+    out = []
+    for part in parts:
+        if part.is_empty or part.area < 2.0:
+            continue
+        coords = list(part.exterior.coords)[:-1]
+        if len(coords) < 3:
+            continue
+        out.append([[round(float(x), 3), nearest_y(x, z), round(float(z), 3)] for x, z in coords])
+    return out
 
 
 def public_url(target: Path) -> str:
@@ -876,20 +935,30 @@ def build_osm_overlays(
             road_polygons.append(polygon)
     road_union = unary_union(road_polygons) if road_polygons else GeometryCollection()
     roads = source.get("roads", [])
+    road_patches = load_road_patches()
+    excluded_way_ids = {int(w) for w in (road_patches.get("EXCLUDED_GRAPH_WAY_IDS") or [])}
+    narrow_way_ids = {
+        int(k) for k, v in (road_patches.get("WAY_LANE_OVERRIDES") or {}).items()
+        if isinstance(v, dict) and v.get("maxWidth") is not None and float(v["maxWidth"]) <= 4.0
+    }
     carriageway_union = build_carriageway_union(driving_network, osm_roads=roads)
     sidewalks = source.get("sidewalks", [])
     road_lines = []
     non_service_segments = []
     overlays = []
     for road in roads:
+        road_id = road.get("id")
+        if road_id is not None and int(road_id) in excluded_way_ids:
+            continue
         pts = road.get("points", [])
         line = LineString([(point[0], point[1]) for point in pts])
         if line.is_empty or line.length < 1:
             continue
         tags = road.get("tags") or {}
-        lanes_forward, lanes_backward = visual_lane_counts(tags)
-        full_width = visual_road_width(tags, lanes_forward, lanes_backward)
-        road_lines.append((line, tags, full_width, max(lanes_forward, lanes_backward)))
+        if road_id is None or int(road_id) not in narrow_way_ids:
+            lanes_forward, lanes_backward = visual_lane_counts(tags)
+            full_width = visual_road_width(tags, lanes_forward, lanes_backward)
+            road_lines.append((line, tags, full_width, max(lanes_forward, lanes_backward)))
         if tags.get("highway") != "service":
             for j in range(1, len(pts)):
                 c, d = (pts[j - 1][0], pts[j - 1][1]), (pts[j][0], pts[j][1])
@@ -1267,6 +1336,8 @@ def convert(args) -> dict:
                     seen_buildings.add(key)
                     buildings.append(building)
 
+    road_exclusions = compile_road_surface_exclusions(load_road_patches())
+
     def convert_surface_layer(kind: str, feature_names: set[str], semantic_areas: bool = False):
         surfaces = []
         kind_files = files_by_type.get(kind, [])
@@ -1297,16 +1368,22 @@ def convert(args) -> dict:
                             delta = terrain_y - average_y
                             polygon = [[x, y + delta, z] for x, y, z in polygon]
                             stats[f"{kind}SurfaceSnappedToTerrain"] += 1
-                        surfaces.append({
-                            "id": f"{gml_id}#{container_index+1}-{ring_index+1}",
-                            "kind": polygon_kind(attrs) if kind == "tran" else kind,
-                            "polygon": polygon,
-                            "attributes": attrs,
-                            "source": {"provider": "PLATEAU", "gmlId": gml_id, "file": file.name, "crs": source_crs},
-                        })
-                        if len(surfaces) >= max_polygons:
-                            stats[f"{kind}PolygonLimitReached"] += 1
-                            return surfaces
+                        base_id = f"{gml_id}#{container_index+1}-{ring_index+1}"
+                        rings_3d = apply_road_surface_exclusions(base_id, polygon, road_exclusions) if kind == "tran" and road_exclusions else [polygon]
+                        if not rings_3d and kind == "tran":
+                            stats["tranSurfaceExcluded"] += 1
+                        for part_idx, part_polygon in enumerate(rings_3d, start=1):
+                            part_id = base_id if len(rings_3d) == 1 else f"{base_id}-p{part_idx}"
+                            surfaces.append({
+                                "id": part_id,
+                                "kind": polygon_kind(attrs) if kind == "tran" else kind,
+                                "polygon": part_polygon,
+                                "attributes": attrs,
+                                "source": {"provider": "PLATEAU", "gmlId": gml_id, "file": file.name, "crs": source_crs},
+                            })
+                            if len(surfaces) >= max_polygons:
+                                stats[f"{kind}PolygonLimitReached"] += 1
+                                return surfaces
         return surfaces
 
     transportation = convert_surface_layer("tran", {"Road"}, True)

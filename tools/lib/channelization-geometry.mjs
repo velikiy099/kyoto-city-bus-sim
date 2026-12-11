@@ -276,3 +276,168 @@ export function polylineClearOfPolygon(pointsXZ, polygonXZ, halfWidthM = 1.15) {
     worstPoint,
   };
 }
+
+function wayCumDistancesLocal(points) {
+  const cum = [0];
+  for (let i = 1; i < points.length; i++) {
+    cum.push(cum.at(-1) + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+  }
+  return cum;
+}
+
+function sampleWayPose(points, cum, offsetM) {
+  const total = cum.at(-1) || 0;
+  const s = Math.max(0, Math.min(total, offsetM));
+  let idx = 0;
+  while (idx < cum.length - 2 && cum[idx + 1] < s) idx++;
+  const segLen = Math.max(1e-6, cum[idx + 1] - cum[idx]);
+  const t = (s - cum[idx]) / segLen;
+  const a = points[idx];
+  const b = points[Math.min(points.length - 1, idx + 1)];
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const len = Math.hypot(dx, dz) || 1;
+  const tx = dx / len;
+  const tz = dz / len;
+  return { x: a[0] + dx * t, z: a[1] + dz * t, tx, tz, nx: -tz, nz: tx };
+}
+
+/**
+ * Build convex 3D pavement directional arrow polygons aligned to a lane frame.
+ * Local coordinates: side (+right/-left of travel), along (+forward along travel).
+ */
+export function buildPavementArrowGeometry({
+  id,
+  type = "straight",
+  wayId = null,
+  centerXZ,
+  forwardXZ,
+  surfaceYAt,
+  scale = 1.0,
+}) {
+  const [cx, cz] = centerXZ;
+  const fLen = Math.hypot(forwardXZ[0], forwardXZ[1]) || 1;
+  const tx = forwardXZ[0] / fLen;
+  const tz = forwardXZ[1] / fLen;
+  // Right-hand side perpendicular to forwardXZ in XZ (matches nx=-tz, nz=tx).
+  const rx = -tz;
+  const rz = tx;
+  const to3D = (side, along) => {
+    const x = cx + rx * side * scale + tx * along * scale;
+    const z = cz + rz * side * scale + tz * along * scale;
+    return liftXZ(x, z, surfaceYAt);
+  };
+  const rect = (s0, s1, a0, a1) => [
+    to3D(s0, a0),
+    to3D(s1, a0),
+    to3D(s1, a1),
+    to3D(s0, a1),
+  ];
+  const makeBranch = (sign) => {
+    const sOut = sign * 0.85;
+    const sTip = sign * 1.15;
+    const aStart = 0.05;
+    const aEnd = 1.15;
+    const stemQuad = [
+      to3D(sign * 0.14, aStart - 0.16),
+      to3D(sign * 0.14, aStart + 0.24),
+      to3D(sign * 0.56, aEnd + 0.15),
+      to3D(sign * 0.56, aEnd - 0.25),
+    ];
+    const ux = sign * 0.72;
+    const uz = 0.69;
+    const px = -uz;
+    const pz = ux;
+    const hx = sign * 0.50;
+    const hz = 1.05;
+    const head = [
+      to3D(hx + px * 0.52, hz + pz * 0.52),
+      to3D(hx - px * 0.52, hz - pz * 0.52),
+      to3D(sTip, aEnd + 0.48),
+    ];
+    return [stemQuad, head];
+  };
+
+  const polygons = [];
+  if (type === "straight") {
+    polygons.push(rect(-0.18, 0.18, -2.1, 0.9));
+    polygons.push([to3D(-0.62, 0.85), to3D(0.62, 0.85), to3D(0, 2.2)]);
+  } else if (type === "left" || type === "right") {
+    const sign = type === "right" ? 1 : -1;
+    polygons.push(rect(-0.18, 0.18, -2.0, 0.25));
+    polygons.push(...makeBranch(sign));
+  } else if (type === "straight-left" || type === "straight-right") {
+    const sign = type === "straight-right" ? 1 : -1;
+    polygons.push(rect(-0.18, 0.18, -2.1, 0.9));
+    polygons.push([to3D(-0.56, 0.85), to3D(0.56, 0.85), to3D(0, 2.15)]);
+    polygons.push(...makeBranch(sign));
+  }
+  return { id, type, ...(wayId != null ? { wayId: Number(wayId) } : {}), polygons };
+}
+
+/**
+ * Compile configured PAVEMENT_ARROWS entries onto lane centers and ground elevations.
+ */
+export function compilePavementArrows(
+  specs = [],
+  osmRoadsById,
+  trafficGraphEdges = [],
+  surfaceYAt,
+) {
+  const out = [];
+  for (const spec of specs ?? []) {
+    if (!spec?.wayId) continue;
+    const way = osmRoadsById.get(Number(spec.wayId));
+    if (!way?.points?.length || way.points.length < 2) continue;
+    const cum = wayCumDistancesLocal(way.points);
+    const total = cum.at(-1);
+    const offsetM = Math.max(1, Math.min(total - 1, Number(spec.offsetM) || 0));
+    const pose = sampleWayPose(way.points, cum, offsetM);
+    const dir = Number(spec.direction) < 0 ? -1 : 1;
+    const fwd = [pose.tx * dir, pose.tz * dir];
+    const laneIdx = Math.max(0, Number(spec.laneIndex) || 0);
+
+    // Prefer exact compiled edge geometry if present near offsetM for accurate lane centering.
+    let bestPt = null;
+    let bestD = Infinity;
+    for (const edge of trafficGraphEdges) {
+      if (Number(edge.wayId) !== Number(spec.wayId)) continue;
+      if (Number(edge.direction) !== dir || Number(edge.lane) !== laneIdx) continue;
+      const pts = edge.points ?? [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const x0 = pts[i][0];
+        const z0 = pts[i][2];
+        const x1 = pts[i + 1][0];
+        const z1 = pts[i + 1][2];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len2 = dx * dx + dz * dz;
+        const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((pose.x - x0) * dx + (pose.z - z0) * dz) / len2)) : 0;
+        const px = x0 + dx * t;
+        const pz = z0 + dz * t;
+        const d = Math.hypot(px - pose.x, pz - pose.z);
+        if (d < bestD) {
+          bestD = d;
+          bestPt = [px, pz];
+        }
+      }
+    }
+    const centerXZ = bestPt && bestD < 12
+      ? bestPt
+      : [
+          pose.x + pose.nx * dir * (spec.lateralOffsetM ?? (dir > 0 ? -(1.6 + laneIdx * 3.15) : (1.6 + laneIdx * 3.15))),
+          pose.z + pose.nz * dir * (spec.lateralOffsetM ?? (dir > 0 ? -(1.6 + laneIdx * 3.15) : (1.6 + laneIdx * 3.15))),
+        ];
+    const arrow = buildPavementArrowGeometry({
+      id: spec.id,
+      type: spec.type ?? "straight",
+      wayId: spec.wayId,
+      centerXZ,
+      forwardXZ: fwd,
+      surfaceYAt,
+      scale: Number(spec.scale) || 1.0,
+    });
+    if (arrow.polygons.length) out.push(arrow);
+  }
+  return out;
+}

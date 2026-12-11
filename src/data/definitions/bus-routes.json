@@ -1472,10 +1472,13 @@
         "english": "Kyoto Sta. Hachijoguchi"
       },
       "waypoints": [
-        [
-          437,
-          -3220
-        ],
+        {
+          "x": 437,
+          "z": -3220,
+          "dx": 1,
+          "dz": 0,
+          "roadName": "四条通"
+        },
         [
           630,
           -2800
