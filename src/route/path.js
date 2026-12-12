@@ -21,6 +21,20 @@ export class RoutePath {
       }
     }
     this.length = this.cum[points.length - 1];
+    const BLOCK_SIZE = 32;
+    this._blocks = [];
+    for (let start = 0; start + 1 < points.length; start += BLOCK_SIZE) {
+      const end = Math.min(points.length - 1, start + BLOCK_SIZE);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = start; i <= end; i++) {
+        const [px, pz] = points[i];
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+      this._blocks.push({ start, end, minX, maxX, minZ, maxZ });
+    }
   }
 
   _locate(s) {
@@ -61,24 +75,32 @@ export class RoutePath {
   nearbyPasses([x, z], radius) {
     const passes = [];
     let active = null;
-    for (let i = 0; i + 1 < this.points.length; i++) {
-      const [ax, az] = this.points[i], [bx, bz] = this.points[i + 1];
-      if (x < Math.min(ax, bx) - radius || x > Math.max(ax, bx) + radius ||
-          z < Math.min(az, bz) - radius || z > Math.max(az, bz) + radius) {
+    for (let bi = 0; bi < this._blocks.length; bi++) {
+      const blk = this._blocks[bi];
+      if (x < blk.minX - radius || x > blk.maxX + radius ||
+          z < blk.minZ - radius || z > blk.maxZ + radius) {
         active = null;
         continue;
       }
-      const dx = bx - ax, dz = bz - az;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
-      const distance = Math.hypot(ax + t * dx - x, az + t * dz - z);
-      if (distance <= radius) {
-        if (!active) { active = { dist: Infinity, s: 0 }; passes.push(active); }
-        if (distance < active.dist) {
-          active.dist = distance;
-          active.s = this.cum[i] + t * (this.cum[i + 1] - this.cum[i]);
+      for (let i = blk.start; i < blk.end; i++) {
+        const [ax, az] = this.points[i], [bx, bz] = this.points[i + 1];
+        if (x < Math.min(ax, bx) - radius || x > Math.max(ax, bx) + radius ||
+            z < Math.min(az, bz) - radius || z > Math.max(az, bz) + radius) {
+          active = null;
+          continue;
         }
+        const dx = bx - ax, dz = bz - az;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+        const distance = Math.hypot(ax + t * dx - x, az + t * dz - z);
+        if (distance <= radius) {
+          if (!active) { active = { dist: Infinity, s: 0 }; passes.push(active); }
+          if (distance < active.dist) {
+            active.dist = distance;
+            active.s = this.cum[i] + t * (this.cum[i + 1] - this.cum[i]);
+          }
+        }
+        if (Math.hypot(bx - x, bz - z) > radius) active = null;
       }
-      if (Math.hypot(bx - x, bz - z) > radius) active = null;
     }
     return passes;
   }

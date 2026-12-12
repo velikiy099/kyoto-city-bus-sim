@@ -96,18 +96,65 @@ export function createGraphRuntime(trafficGraph) {
     }
     return result;
   };
+  const locateSegment = (cumulative, target) => {
+    const maxSeg = cumulative.length - 2;
+    if (maxSeg <= 0) return 0;
+    let lo = 0;
+    let hi = maxSeg;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cumulative[mid + 1] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
   const makePath = (id, points, extra = {}) => {
     if (!points || points.length < 2) return;
+    const segCount = points.length - 1;
     const cumulative = [0];
-    for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1], b = points[i];
-      cumulative.push(cumulative.at(-1) + Math.hypot(b[0] - a[0], b[2] - a[2]));
+    const segDx = new Float64Array(segCount);
+    const segDz = new Float64Array(segCount);
+    const segLen = new Float64Array(segCount);
+    const segLenSq = new Float64Array(segCount);
+    const segHeading = new Float64Array(segCount);
+    const segPitch = new Float64Array(segCount);
+    let isStraight = true;
+    let firstHeading = 0;
+    for (let i = 0; i < segCount; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const horiz = Math.hypot(dx, dz);
+      cumulative.push(cumulative[i] + horiz);
+      segDx[i] = dx;
+      segDz[i] = dz;
+      segLen[i] = horiz;
+      segLenSq[i] = dx * dx + dz * dz;
+      const h = Math.atan2(dx, dz);
+      segHeading[i] = h;
+      segPitch[i] = -Math.atan2(dy, horiz || 1);
+      if (i === 0) firstHeading = h;
+      else if (isStraight) {
+        let dh = h - firstHeading;
+        while (dh > Math.PI) dh -= Math.PI * 2;
+        while (dh < -Math.PI) dh += Math.PI * 2;
+        if (Math.abs(dh) > 1e-4) isStraight = false;
+      }
     }
     return {
       id,
       points,
       cumulative,
-      length: cumulative.at(-1),
+      length: cumulative[segCount],
+      segDx,
+      segDz,
+      segLen,
+      segLenSq,
+      segHeading,
+      segPitch,
+      isStraight,
       ...extra,
     };
   };
@@ -232,8 +279,7 @@ export function createGraphRuntime(trafficGraph) {
   const sample = (item, distance) => {
     if (!item) return null;
     const target = clamp(distance, 0, item.length);
-    let i = 0;
-    while (i < item.cumulative.length - 2 && item.cumulative[i + 1] < target) i++;
+    const i = locateSegment(item.cumulative, target);
     const span = item.cumulative[i + 1] - item.cumulative[i] || 1;
     const t = (target - item.cumulative[i]) / span;
     const a = item.points[i], b = item.points[i + 1];
@@ -241,9 +287,18 @@ export function createGraphRuntime(trafficGraph) {
       x: a[0] + (b[0] - a[0]) * t,
       y: a[1] + (b[1] - a[1]) * t,
       z: a[2] + (b[2] - a[2]) * t,
-      heading: Math.atan2(b[0] - a[0], b[2] - a[2]),
-      pitch: -Math.atan2(b[1] - a[1], Math.hypot(b[0] - a[0], b[2] - a[2]) || 1),
+      heading: item.segHeading ? item.segHeading[i] : Math.atan2(b[0] - a[0], b[2] - a[2]),
+      pitch: item.segPitch ? item.segPitch[i] : -Math.atan2(b[1] - a[1], Math.hypot(b[0] - a[0], b[2] - a[2]) || 1),
     };
+  };
+
+  const headingAt = (item, distance) => {
+    if (!item) return 0;
+    const target = clamp(distance, 0, item.length);
+    const i = locateSegment(item.cumulative, target);
+    if (item.segHeading) return item.segHeading[i];
+    const a = item.points[i], b = item.points[i + 1];
+    return Math.atan2(b[0] - a[0], b[2] - a[2]);
   };
 
   const isTurnConnector = (connector) => {
@@ -340,6 +395,7 @@ export function createGraphRuntime(trafficGraph) {
     sinkNodeIds,
     regionMultiplier,
     sample,
+    headingAt,
     isTurnConnector,
     chooseNextConnector,
   };
@@ -584,6 +640,21 @@ export class RouteCursor {
     return this.runtime.sample(last, last.length);
   }
 
+  headingAt(ahead) {
+    if (!this.current) return null;
+    let distance = Math.max(0, ahead);
+    for (let index = 0; index < this.entries.length; index++) {
+      const item = this.entries[index].item;
+      const start = index === 0 ? this.distance : 0;
+      const available = item.length - start;
+      if (available <= 1e-9) continue;
+      if (distance <= available) return this.runtime.headingAt(item, start + distance);
+      distance -= available;
+    }
+    const last = this.entries.at(-1).item;
+    return this.runtime.headingAt(last, last.length);
+  }
+
   /** 現在位置近傍の経路へ、前方限定で平面位置を射影する。 */
   project(x, z, maxAhead = 6, heading = null) {
     if (!this.current || !Number.isFinite(x) || !Number.isFinite(z)) return null;
@@ -591,6 +662,7 @@ export class RouteCursor {
     const referenceHeading = Number.isFinite(heading) ? heading : null;
     let offsetToStart = 0;
     let best = null;
+    let bestLatSq = Infinity;
 
     for (let entryIndex = 0; entryIndex < this.entries.length; entryIndex++) {
       const item = this.entries[entryIndex].item;
@@ -603,39 +675,53 @@ export class RouteCursor {
         continue;
       }
 
-      for (let segmentIndex = 0; segmentIndex < item.points.length - 1; segmentIndex++) {
-        const a = item.points[segmentIndex];
-        const b = item.points[segmentIndex + 1];
-        const dx = b[0] - a[0];
-        const dz = b[2] - a[2];
-        const segmentLength = Math.hypot(dx, dz);
-        if (!(segmentLength > 1e-9)) continue;
-        const segmentStart = item.cumulative[segmentIndex];
+      const segCount = item.points.length - 1;
+      const segDx = item.segDx;
+      const segDz = item.segDz;
+      const segLen = item.segLen;
+      const segLenSq = item.segLenSq;
+      const segHeading = item.segHeading;
+      for (let segmentIndex = 0; segmentIndex < segCount; segmentIndex++) {
         const segmentEnd = item.cumulative[segmentIndex + 1];
-        const rangeStart = Math.max(segmentStart, localStart);
-        const rangeEnd = Math.min(segmentEnd, localEnd);
-        if (rangeEnd < rangeStart) continue;
+        if (segmentEnd < localStart) continue;
+        const segmentStart = item.cumulative[segmentIndex];
+        if (segmentStart > localEnd) break;
 
-        const lenSq = dx * dx + dz * dz;
+        const segmentLength = segLen ? segLen[segmentIndex] : Math.hypot(item.points[segmentIndex + 1][0] - item.points[segmentIndex][0], item.points[segmentIndex + 1][2] - item.points[segmentIndex][2]);
+        if (!(segmentLength > 1e-9)) continue;
+
+        const a = item.points[segmentIndex];
+        const dx = segDx ? segDx[segmentIndex] : item.points[segmentIndex + 1][0] - a[0];
+        const dz = segDz ? segDz[segmentIndex] : item.points[segmentIndex + 1][2] - a[2];
+        const lenSq = segLenSq ? segLenSq[segmentIndex] : dx * dx + dz * dz;
+        const rangeStart = segmentStart > localStart ? segmentStart : localStart;
+        const rangeEnd = segmentEnd < localEnd ? segmentEnd : localEnd;
+
         const rawT = ((x - a[0]) * dx + (z - a[2]) * dz) / lenSq;
         const rangeT0 = (rangeStart - segmentStart) / segmentLength;
         const rangeT1 = (rangeEnd - segmentStart) / segmentLength;
-        const t = Math.max(rangeT0, Math.min(rangeT1, rawT));
-        const px = a[0] + dx * t;
-        const pz = a[2] + dz * t;
-        const lateral = Math.hypot(x - px, z - pz);
-        const distanceOnItem = segmentStart + segmentLength * t;
-        const deltaArc = entryIndex === 0
-          ? Math.max(0, distanceOnItem - this.distance)
-          : Math.max(0, offsetToStart + distanceOnItem);
+        const t = rawT <= rangeT0 ? rangeT0 : rawT >= rangeT1 ? rangeT1 : rawT;
+        const ldx = x - (a[0] + dx * t);
+        const ldz = z - (a[2] + dz * t);
+        const latSq = ldx * ldx + ldz * ldz;
+
         let headingErr = 0;
         if (referenceHeading != null) {
-          let deltaHeading = Math.atan2(dx, dz) - referenceHeading;
+          const segH = segHeading ? segHeading[segmentIndex] : Math.atan2(dx, dz);
+          let deltaHeading = segH - referenceHeading;
           while (deltaHeading > Math.PI) deltaHeading -= 2 * Math.PI;
           while (deltaHeading < -Math.PI) deltaHeading += 2 * Math.PI;
           headingErr = Math.abs(deltaHeading);
         }
         const headingCompatible = referenceHeading == null || headingErr <= Math.PI / 3;
+        if (best && !headingCompatible && best.headingCompatible) continue;
+        if (best && headingCompatible === best.headingCompatible && latSq > bestLatSq + 1e-6) continue;
+
+        const lateral = Math.sqrt(latSq);
+        const distanceOnItem = segmentStart + segmentLength * t;
+        const deltaArc = entryIndex === 0
+          ? Math.max(0, distanceOnItem - this.distance)
+          : Math.max(0, offsetToStart + distanceOnItem);
         if (
           !best
           || (headingCompatible && !best.headingCompatible)
@@ -648,6 +734,7 @@ export class RouteCursor {
           )
         ) {
           best = { deltaArc, lateral, headingErr, headingCompatible };
+          bestLatSq = latSq;
         }
       }
 
@@ -663,6 +750,7 @@ export class RouteCursor {
     const lookAhead = Math.max(0, Number.isFinite(maxAhead) ? maxAhead : 6);
     let offsetToStart = 0;
     let best = null;
+    let bestLatSq = Infinity;
 
     for (let entryIndex = 0; entryIndex < this.entries.length; entryIndex++) {
       const item = this.entries[entryIndex].item;
@@ -675,27 +763,38 @@ export class RouteCursor {
         continue;
       }
 
-      for (let segmentIndex = 0; segmentIndex < item.points.length - 1; segmentIndex++) {
-        const a = item.points[segmentIndex];
-        const b = item.points[segmentIndex + 1];
-        const dx = b[0] - a[0];
-        const dz = b[2] - a[2];
-        const segmentLength = Math.hypot(dx, dz);
-        if (!(segmentLength > 1e-9)) continue;
-        const segmentStart = item.cumulative[segmentIndex];
+      const segCount = item.points.length - 1;
+      const segDx = item.segDx;
+      const segDz = item.segDz;
+      const segLen = item.segLen;
+      const segLenSq = item.segLenSq;
+      const segHeading = item.segHeading;
+      for (let segmentIndex = 0; segmentIndex < segCount; segmentIndex++) {
         const segmentEnd = item.cumulative[segmentIndex + 1];
-        const rangeStart = Math.max(segmentStart, localStart);
-        const rangeEnd = Math.min(segmentEnd, localEnd);
-        if (rangeEnd < rangeStart) continue;
+        if (segmentEnd < localStart) continue;
+        const segmentStart = item.cumulative[segmentIndex];
+        if (segmentStart > localEnd) break;
 
-        const lenSq = dx * dx + dz * dz;
+        const segmentLength = segLen ? segLen[segmentIndex] : Math.hypot(item.points[segmentIndex + 1][0] - item.points[segmentIndex][0], item.points[segmentIndex + 1][2] - item.points[segmentIndex][2]);
+        if (!(segmentLength > 1e-9)) continue;
+
+        const a = item.points[segmentIndex];
+        const dx = segDx ? segDx[segmentIndex] : item.points[segmentIndex + 1][0] - a[0];
+        const dz = segDz ? segDz[segmentIndex] : item.points[segmentIndex + 1][2] - a[2];
+        const lenSq = segLenSq ? segLenSq[segmentIndex] : dx * dx + dz * dz;
+        const rangeStart = segmentStart > localStart ? segmentStart : localStart;
+        const rangeEnd = segmentEnd < localEnd ? segmentEnd : localEnd;
+
         const rawT = ((x - a[0]) * dx + (z - a[2]) * dz) / lenSq;
         const rangeT0 = (rangeStart - segmentStart) / segmentLength;
         const rangeT1 = (rangeEnd - segmentStart) / segmentLength;
-        const t = Math.max(rangeT0, Math.min(rangeT1, rawT));
-        const px = a[0] + dx * t;
-        const pz = a[2] + dz * t;
-        const lateral = Math.hypot(x - px, z - pz);
+        const t = rawT <= rangeT0 ? rangeT0 : rawT >= rangeT1 ? rangeT1 : rawT;
+        const ldx = x - (a[0] + dx * t);
+        const ldz = z - (a[2] + dz * t);
+        const latSq = ldx * ldx + ldz * ldz;
+        if (best && latSq > bestLatSq + 1e-6) continue;
+
+        const lateral = Math.sqrt(latSq);
         const distanceOnItem = segmentStart + segmentLength * t;
         const arcAhead = entryIndex === 0
           ? Math.max(0, distanceOnItem - this.distance)
@@ -708,8 +807,9 @@ export class RouteCursor {
           best = {
             arcAhead,
             lateral,
-            segmentHeading: Math.atan2(dx, dz),
+            segmentHeading: segHeading ? segHeading[segmentIndex] : Math.atan2(dx, dz),
           };
+          bestLatSq = latSq;
         }
       }
 

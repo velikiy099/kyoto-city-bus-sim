@@ -475,6 +475,29 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
     height: agent.height,
   });
 
+  const AGENT_CELL_SIZE = 32;
+  const agentGrid = new Map();
+  const activeAgentCells = [];
+  const buildAgentGrid = () => {
+    for (let i = 0; i < activeAgentCells.length; i++) {
+      activeAgentCells[i].length = 0;
+    }
+    activeAgentCells.length = 0;
+    for (const agent of agents) {
+      if (!agent.active) continue;
+      const cx = Math.floor(agent.outer.position.x / AGENT_CELL_SIZE) + 4096;
+      const cz = Math.floor(agent.outer.position.z / AGENT_CELL_SIZE) + 4096;
+      const key = cx * 8192 + cz;
+      let cell = agentGrid.get(key);
+      if (!cell) {
+        cell = [];
+        agentGrid.set(key, cell);
+      }
+      if (cell.length === 0) activeAgentCells.push(cell);
+      cell.push(agent);
+    }
+  };
+
   const buildPathBuckets = () => {
     const buckets = new Map();
     for (const agent of agents) {
@@ -760,6 +783,7 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         }
       }
       updateLod(busPoint, bus.heading);
+      buildAgentGrid();
       const buckets = buildPathBuckets();
       junctionPriority.update(agents, bus, simulationTime, stoppedForPlayer);
       stoppedForPlayer.clear();
@@ -897,57 +921,68 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
         const ownPose = agent.cursor.pose();
         const bypassingYield = simulationTime < agent.yieldBypassUntil;
         if (ownPose && (!bypassingYield || junctionQueue.requiresBodyClearance(agent.cursor))) {
-          for (const other of agents) {
-            if (other === agent || !other.active) continue;
-            if (Math.abs(other.outer.position.y - agent.outer.position.y) >= 3.0) continue;
-            const ox = other.outer.position.x, oz = other.outer.position.z;
-            if (Math.hypot(ox - ownPose.x, oz - ownPose.z) > 28) continue;
+          const baseCx = Math.floor(ownPose.x / AGENT_CELL_SIZE) + 4096;
+          const baseCz = Math.floor(ownPose.z / AGENT_CELL_SIZE) + 4096;
+          const ownY = agent.outer.position.y;
+          for (let dcx = -1; dcx <= 1; dcx++) {
+            const rowOffset = (baseCx + dcx) * 8192;
+            for (let dcz = -1; dcz <= 1; dcz++) {
+              const cell = agentGrid.get(rowOffset + baseCz + dcz);
+              if (!cell || !cell.length) continue;
+              for (let ci = 0; ci < cell.length; ci++) {
+                const other = cell[ci];
+                if (other === agent || !other.active) continue;
+                if (Math.abs(other.outer.position.y - ownY) >= 3.0) continue;
+                const ox = other.outer.position.x, oz = other.outer.position.z;
+                const ddx = ox - ownPose.x, ddz = oz - ownPose.z;
+                if (ddx * ddx + ddz * ddz > 784) continue;
 
-            if (bypassingYield) {
-              // A timeout can release two misleading centreline projections.
-              // It cannot release space occupied by the other vehicle's body.
-              const obstacle = playerBusObstacle(agent, { ...agentPose(other), speed: 0 }, speed, path);
-              const clearance = obstacle && Math.max(0, obstacle.gap - 0.8) + CFG.traffic.driver.minGap;
-              if (clearance != null && clearance < gap) {
-                gap = clearance;
-                leadSpeed = 0;
-                leadIsNpc = true;
-              }
-              continue;
-            }
-            const proj = agent.cursor.projectPoint(ox, oz, 22);
-            if (proj && proj.arcAhead > 0.5) {
-              const otherH = other.outer.rotation.y;
-              const dot = Math.sin(otherH) * Math.sin(proj.segmentHeading)
-                + Math.cos(otherH) * Math.cos(proj.segmentHeading);
-              const bothOnEdges = !current.connector && !other.cursor?.current?.connector;
-              const sameWay = bothOnEdges
-                && current.edge?.wayId != null
-                && other.cursor?.current?.edge?.wayId === current.edge.wayId;
-              const samePathFuture = agent.cursor.entries.some(
-                (entry, idx) => idx > 0 && entry.item?.id === other.cursor?.current?.id,
-              );
-              const skipParallel = sameWay && (
-                dot < -0.65
-                || (dot > 0.7 && other.cursor.current.id !== current.id && !samePathFuture)
-              );
-              const latThreshold = bothOnEdges && Math.abs(dot) > 0.65
-                ? (agent.width + other.width) * 0.45
-                : (agent.width + other.width) * 0.55;
-              if (!skipParallel && proj.lateral < latThreshold) {
-                const crossGap = Math.max(0, proj.arcAhead - (agent.length + other.length) * 0.55);
-                if (crossGap < gap) {
-                  gap = crossGap;
-                  leadSpeed = dot > 0.5 ? other.v : 0;
-                  leadIsNpc = true;
-                  if (dot <= 0.5 || (other.cursor?.current?.id !== current.id && crossGap < 4.0)) {
-                    yieldingToCrossNpc = true;
-                    blockingNpc = other;
+                if (bypassingYield) {
+                  // A timeout can release two misleading centreline projections.
+                  // It cannot release space occupied by the other vehicle's body.
+                  const obstacle = playerBusObstacle(agent, { ...agentPose(other), speed: 0 }, speed, path);
+                  const clearance = obstacle && Math.max(0, obstacle.gap - 0.8) + CFG.traffic.driver.minGap;
+                  if (clearance != null && clearance < gap) {
+                    gap = clearance;
+                    leadSpeed = 0;
+                    leadIsNpc = true;
+                  }
+                  continue;
+                }
+                const proj = agent.cursor.projectPoint(ox, oz, 22);
+                if (proj && proj.arcAhead > 0.5) {
+                  const otherH = other.outer.rotation.y;
+                  const dot = Math.sin(otherH) * Math.sin(proj.segmentHeading)
+                    + Math.cos(otherH) * Math.cos(proj.segmentHeading);
+                  const bothOnEdges = !current.connector && !other.cursor?.current?.connector;
+                  const sameWay = bothOnEdges
+                    && current.edge?.wayId != null
+                    && other.cursor?.current?.edge?.wayId === current.edge.wayId;
+                  const samePathFuture = agent.cursor.entries.some(
+                    (entry, idx) => idx > 0 && entry.item?.id === other.cursor?.current?.id,
+                  );
+                  const skipParallel = sameWay && (
+                    dot < -0.65
+                    || (dot > 0.7 && other.cursor.current.id !== current.id && !samePathFuture)
+                  );
+                  const latThreshold = bothOnEdges && Math.abs(dot) > 0.65
+                    ? (agent.width + other.width) * 0.45
+                    : (agent.width + other.width) * 0.55;
+                  if (!skipParallel && proj.lateral < latThreshold) {
+                    const crossGap = Math.max(0, proj.arcAhead - (agent.length + other.length) * 0.55);
+                    if (crossGap < gap) {
+                      gap = crossGap;
+                      leadSpeed = dot > 0.5 ? other.v : 0;
+                      leadIsNpc = true;
+                      if (dot <= 0.5 || (other.cursor?.current?.id !== current.id && crossGap < 4.0)) {
+                        yieldingToCrossNpc = true;
+                        blockingNpc = other;
+                      }
+                    }
                   }
                 }
               }
             }
-
           }
         }
 
@@ -1200,8 +1235,12 @@ export function createTrafficAgents(scene, path, runtime, events = {}, signalsAp
       );
       // Check every active vehicle after its final pose, including stopped and
       // repositioned vehicles whose update above ended early.
-      return agents.some((agent) =>
-        agent.active && orientedBoxesOverlap(agentPose(agent), bus));
+      for (const agent of agents) {
+        if (!agent.active) continue;
+        if (Math.abs(agent.outer.position.x - bus.x) >= 25 || Math.abs(agent.outer.position.z - bus.z) >= 25) continue;
+        if (orientedBoxesOverlap(agentPose(agent), bus)) return true;
+      }
+      return false;
     },
 
     leadGapAhead(busS, busLat, maxDist = 80, bus = null, lateralAt = null, includeSpeed = false) {
