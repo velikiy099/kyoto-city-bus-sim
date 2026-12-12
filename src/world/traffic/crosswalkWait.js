@@ -26,16 +26,23 @@ function crossingBody(stripes) {
 export function createCrosswalkWait(crossings) {
   if (!crossings?.length) return null;
   const cells = new Map();
-  const cell = coordinate => Math.floor(coordinate / 32);
+  const cell = coordinate => Math.floor(coordinate / 32) + 4096;
   for (const { stripes } of crossings) {
     const box = crossingBody(stripes);
     if (!box) continue;
     const radius = Math.hypot(box.halfLength, box.halfWidth);
-    for (let x = cell(box.x - radius); x <= cell(box.x + radius); x++) {
-      for (let z = cell(box.z - radius); z <= cell(box.z + radius); z++) {
-        const key = x + "," + z;
-        if (!cells.has(key)) cells.set(key, []);
-        cells.get(key).push(box);
+    const x0 = cell(box.x - radius), x1 = cell(box.x + radius);
+    const z0 = cell(box.z - radius), z1 = cell(box.z + radius);
+    for (let x = x0; x <= x1; x++) {
+      const row = x * 8192;
+      for (let z = z0; z <= z1; z++) {
+        const key = row + z;
+        let list = cells.get(key);
+        if (!list) {
+          list = [];
+          cells.set(key, list);
+        }
+        list.push(box);
       }
     }
   }
@@ -44,13 +51,24 @@ export function createCrosswalkWait(crossings) {
     if (!(proposed > 0) || !Number.isFinite(proposed)) return proposed;
     const halfLength = vehicle.length / 2 + 0.4, halfWidth = vehicle.width / 2 + 0.2;
     const reach = Math.hypot(halfLength, halfWidth);
+    const footprint = { x: 0, z: 0, y: 0, heading: 0, halfLength, halfWidth, height: 1 };
     function onCrosswalk(distance) {
       const pose = poseAt(distance);
       if (!pose) return false;
-      const footprint = { ...pose, halfLength, halfWidth, height: 1 };
-      for (let x = cell(pose.x - reach); x <= cell(pose.x + reach); x++) {
-        for (let z = cell(pose.z - reach); z <= cell(pose.z + reach); z++) {
-          if (cells.get(x + "," + z)?.some(c => orientedBoxesOverlap(c, footprint))) return true;
+      footprint.x = pose.x;
+      footprint.z = pose.z;
+      footprint.y = pose.y;
+      footprint.heading = pose.heading;
+      const x0 = cell(pose.x - reach), x1 = cell(pose.x + reach);
+      const z0 = cell(pose.z - reach), z1 = cell(pose.z + reach);
+      for (let x = x0; x <= x1; x++) {
+        const row = x * 8192;
+        for (let z = z0; z <= z1; z++) {
+          const list = cells.get(row + z);
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            if (orientedBoxesOverlap(list[i], footprint)) return true;
+          }
         }
       }
       return false;

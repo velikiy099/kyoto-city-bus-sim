@@ -348,7 +348,7 @@ const camera = new THREE.PerspectiveCamera(
   62,
   window.innerWidth / window.innerHeight,
   0.1,
-  1400,
+  1000,
 );
 const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();

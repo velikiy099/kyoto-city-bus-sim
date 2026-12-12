@@ -84,7 +84,6 @@ function addInstancedTemplate(parent, templateRoot, transforms) {
     if (!obj.isMesh) return;
     childLocal.multiplyMatrices(invRoot, obj.matrixWorld);
     const inst = new THREE.InstancedMesh(obj.geometry, obj.material, transforms.length);
-    inst.frustumCulled = false;
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
       dummy.position.set(tr.x, tr.y, tr.z);
@@ -95,6 +94,7 @@ function addInstancedTemplate(parent, templateRoot, transforms) {
       inst.setMatrixAt(i, instMat);
     }
     inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
     parent.add(inst);
   });
 }

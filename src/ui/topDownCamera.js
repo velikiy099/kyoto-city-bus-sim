@@ -106,7 +106,6 @@ export function createTopDownController({
   let savedFog = null;
   let hasSavedBusVis = false;
   let savedBusVis = true;
-  const savedFrustumCulled = new Map();
   const savedBuildingVis = new Map();
 
   // Orthographic camera configured for North-Up (-Z = up, +X = right, looking straight down -Y)
@@ -200,11 +199,8 @@ export function createTopDownController({
     }
 
     scene.traverse((obj) => {
-      if (obj.isInstancedMesh) {
-        if (!savedFrustumCulled.has(obj)) {
-          savedFrustumCulled.set(obj, obj.frustumCulled);
-        }
-        obj.frustumCulled = false;
+      if (obj.isInstancedMesh && !obj.boundingSphere) {
+        obj.computeBoundingSphere();
       }
       if (typeof obj.name === "string" && obj.name.startsWith("plateau-buildings:")) {
         if (!savedBuildingVis.has(obj)) {
@@ -232,11 +228,6 @@ export function createTopDownController({
       busModel.root.visible = savedBusVis;
       hasSavedBusVis = false;
     }
-    for (const [obj, prev] of savedFrustumCulled.entries()) {
-      obj.frustumCulled = prev;
-    }
-    savedFrustumCulled.clear();
-
     for (const [obj, prev] of savedBuildingVis.entries()) {
       obj.visible = prev;
     }
