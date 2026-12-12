@@ -134,6 +134,18 @@ function spanPlazaEntrance(frame, edge, crossings, laneWidth) {
   }
 }
 
+// A skew crosswalk can intersect a corner of the bar even if its
+// centre passes the initial longitudinal setback test.
+export function barCrossesStripe(bar, stripe) {
+  if (Math.abs(bar[0][1] - stripe[0][1]) > 2) return false;
+  return [bar, stripe].every(rect => [0, 1].every(i => {
+    const a = rect[i], b = rect[i + 1];
+    const project = p => (p[0] - a[0]) * (b[2] - a[2]) - (p[2] - a[2]) * (b[0] - a[0]);
+    const u = bar.map(project), v = stripe.map(project);
+    return Math.min(...u) < Math.max(...v) && Math.min(...v) < Math.max(...u);
+  }));
+}
+
 export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal = dividedSignalLinks(graph)) {
   const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
   const edges = new Map(graph.edges.map(edge => [edge.id, edge]));
@@ -215,13 +227,22 @@ export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal =
       while (setback < limit && conflicts.some(other => laneDistance(approachPose(edge.points, setback), other) < 3.55)) {
         setback = Math.min(limit, setback + 0.25);
       }
-      const frame = stopFrame(lanes, setback, laneWidth);
-      spanPlazaEntrance(frame, edge, crossings, laneWidth);
-      const quad = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([side, along]) => [
-        +(frame.x - side * frame.halfWidth * frame.tz + along * 0.225 * frame.tx).toFixed(3),
-        +frame.y.toFixed(3),
-        +(frame.z + side * frame.halfWidth * frame.tx + along * 0.225 * frame.tz).toFixed(3),
-      ]);
+      const barAt = distance => {
+        const frame = stopFrame(lanes, distance, laneWidth);
+        spanPlazaEntrance(frame, edge, crossings, laneWidth);
+        return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([side, along]) => [
+          +(frame.x - side * frame.halfWidth * frame.tz + along * 0.225 * frame.tx).toFixed(3),
+          +frame.y.toFixed(3),
+          +(frame.z + side * frame.halfWidth * frame.tx + along * 0.225 * frame.tz).toFixed(3),
+        ]);
+      };
+      let quad = barAt(setback);
+      const nearby = crossings.flatMap(cw => cw.stripes ?? []).filter(stripe =>
+        Math.abs(stripe[0][0] - quad[0][0]) < 25 && Math.abs(stripe[0][2] - quad[0][2]) < 25);
+      while (setback < limit && nearby.some(stripe => barCrossesStripe(quad, stripe))) {
+        setback = Math.min(limit, setback + 0.25);
+        quad = barAt(setback);
+      }
       result.push({ id: `stop-${lanes[0].id}`, kind: node.signal ? "graph" : "stop",
         ...(node.signal ? { signalNode: node.id } : { junctionNode: node.id }),
         ...(node.signal && setback > ordinarySetback + 1 ? { earlyEntry: true } : {}),

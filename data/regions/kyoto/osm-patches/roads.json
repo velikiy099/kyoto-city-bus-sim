@@ -100,7 +100,7 @@
   "WAY_LANE_OVERRIDES": {
     "157229578": { "lanesF": 2, "lanesB": 0, "oneWay": true, "center": "none", "wL": 3.6, "wR": 3.6 },
     "968042876": { "lanesF": 3, "lanesB": 0, "oneWay": true, "center": "none", "wL": 6.6, "wR": 3.0 },
-    "968070115": { "lanesF": 2, "lanesB": 0, "oneWay": true, "center": "none", "wL": 3.6, "wR": 3.6 },
+    "968070115": { "departureShift": { "left": 1.4, "hold": 18, "end": 55 }, "lanesF": 2, "lanesB": 0, "oneWay": true, "center": "none", "wL": 3.6, "wR": 3.6 },
     "968070112": { "lanesF": 2, "lanesB": 0, "oneWay": true, "center": "none", "wL": 3.6, "wR": 3.6 },
     "968070111": { "lanesF": 2, "lanesB": 0, "oneWay": true, "center": "none", "wL": 3.6, "wR": 3.6 },
     "724814700": { "lanesF": 3, "lanesB": 3, "oneWay": false, "center": "line", "wL": 9.6, "wR": 9.6 },
@@ -315,9 +315,10 @@
     {
       "id": "t35-akaike-west-pocket",
       "wayId": 27829717,
-      "note": "T35 赤池西詰(伏見向日線): 1->2右折ポケット + 中央ゼブラ導流帯",
-      "laneWidth": 3.0,
-      "totalWidth": 9.0,
+      "note": "T35 赤池西詰(伏見向日線): 京川橋南側の歩道を除いた車道に右折ポケットと中央ゼブラを配置",
+      "lateralShift": 1.5,
+      "laneWidth": 2.85,
+      "totalWidth": 8.55,
       "baseLanes": { "forward": 1, "backward": 1 },
       "transitions": [
         { "direction": 1, "kind": "add", "side": "inner", "fromOffsetM": 25, "toOffsetM": 52, "easing": "linear" },

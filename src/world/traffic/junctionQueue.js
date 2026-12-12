@@ -5,10 +5,15 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict, tur
   const medians = new Map(), competingMoves = new Map(), entryByCursor = new WeakMap();
   const rightTurn = move => move.right || move.turnDirection === "right";
   for (const edge of runtime.edgeById.values()) {
-    if (!runtime.nodeById.get(edge.from)?.signal || !runtime.nodeById.get(edge.to)?.signal ||
-        !signals?.sameSignal?.(edge.from, edge.to)) continue;
+    const near = runtime.nodeById.get(edge.from), far = runtime.nodeById.get(edge.to);
+    // Two offset T junctions can share less than a car length of road.
+    // Side streets must not start opposing right turns into it together.
+    const staggered = near && far && !near.signal && !far.signal && edge.laneCount === 1 &&
+      edge.length < minGap && near.incoming?.length >= 2 && far.incoming?.length >= 2 &&
+      far.outgoing?.some(id => runtime.edgeById.get(id)?.to === near.id);
+    if (!staggered && (!near?.signal || !far?.signal || !signals?.sameSignal?.(edge.from, edge.to))) continue;
     const exits = runtime.connectorsByEdge.get(edge.id) ?? [];
-    medians.set(edge.id, { length: runtime.paths.get(edge.id).length, exits,
+    medians.set(edge.id, { staggered, length: runtime.paths.get(edge.id).length, exits,
       rightExits: new Set(exits.filter(rightTurn).map(c => c.id)) });
   }
   // Competing parallel green lanes occur where a divided multi-lane road
@@ -50,8 +55,14 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict, tur
   // median. A straight-through driver also needs to clear a right turn from
   // the other end until its rear has reached the far side.
   function oncomingFirst(median, agent, distance, move, buckets, time) {
-    const conflicts = (other, entry) => entry && (rightTurn(move) || rightTurn(entry)) &&
-      turnConflict(move, agent, entry, other);
+    // A fitted right turn at the far exit already bends across the
+    // opposing through lane on the nominally straight entry.
+    const fitted = (car, entry) => sharedTurnNodes.has(entry.node) && car.cursor.entries.some(({ item }) =>
+      runtime.dividedTurns?.get(entry.id)?.has(item.id));
+    const turnsAtExit = fitted(agent, move);
+    const conflicts = (other, entry) => entry &&
+      (turnsAtExit || fitted(other, entry) || rightTurn(move) || rightTurn(entry)) &&
+      ((median.staggered && rightTurn(move) && rightTurn(entry)) || turnConflict(move, agent, entry, other));
     function occupiedMedian(other, id) {
       const cursor = other.cursor, remembered = entryByCursor.get(cursor);
       if (remembered?.to === id) return conflicts(other, remembered);
@@ -70,8 +81,8 @@ export function createJunctionQueue(runtime, signals, minGap, pathsConflict, tur
         other.cursor.distance < other.length / 2 + minGap && occupiedMedian(other, id)))) return true;
     }
     for (const entry of median.oncomingEntries) {
-      if (!rightTurn(move) && !rightTurn(entry)) continue;
       if (occupied(buckets, entry.id, other => conflicts(other, entry))) return true;
+      if (!turnsAtExit && !rightTurn(move) && !rightTurn(entry)) continue;
       if (signals.shouldNpcStop?.(entry.node, runtime.edgeEndHeading.get(entry.from), time)) continue;
       if (occupied(buckets, entry.from, other => other.cursor.entries[1]?.item.id === entry.id &&
           arrivesFirst(other, agent, distance, Math.max(8, other.v * 2)) && conflicts(other, entry))) return true;

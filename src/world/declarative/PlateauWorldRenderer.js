@@ -1,3 +1,4 @@
+import { junctionPaint } from "../traffic/roadLaneMarkings.js";
 import { centerMarkingGaps, junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, distToPolyline, riverDipDepthAt } from "../riverGeometry.js";
@@ -1160,7 +1161,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
   }
 
   const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));
-  const through = [...junctions.values()].flatMap(junction => junction.markings);
+  const through = junctionPaint(junctions.values(), worldLaneMarkings);
   for (const [kind, dividers] of [
     ["lane", [...(details.graphLaneDividers ?? []), ...through.filter(line => line.kind === "lane")]],
     ["center", through.filter(line => line.kind === "center")],

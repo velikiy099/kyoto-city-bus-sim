@@ -237,7 +237,19 @@ export function playerBusObstacle(agent, bus, speed, path) {
 /** pure pursuit操舵。cursor.poseAt(Ld)の点を狙う。返り値-1..1。 */
 export function steerInput(phys, cursor, distanceAhead = 0) {
   const D = CFG.traffic.driver;
-  const Ld = Math.max(D.lookAheadMin, Math.min(D.lookAheadMax, 4 + phys.v * 1.5));
+  let Ld = Math.max(D.lookAheadMin, Math.min(D.lookAheadMax, 4 + phys.v * 1.5));
+  // Keep the chord of the pursuit arc close to the lane on tight bends.
+  // Use the same preview in the collision predictor as in live steering.
+  if (cursor.headingAt) {
+    const start = cursor.headingAt(distanceAhead);
+    for (const d of [Ld / 2, Ld]) {
+      const heading = cursor.headingAt(distanceAhead + d);
+      if (start == null || heading == null) continue;
+      const curvature = Math.abs(wrapAngle(heading - start)) / d;
+      const minimum = Math.max(phys.p.wheelbase * 0.9, phys.v * 0.55);
+      Ld = Math.min(Ld, Math.max(minimum, Math.sqrt(0.8 / Math.max(0.001, curvature))));
+    }
+  }
   const target = cursor.poseAt(distanceAhead + Ld);
   if (!target) return 0;
   const dx = target.x - phys.x;

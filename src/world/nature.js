@@ -17,6 +17,26 @@ const DEFAULT_NATURE_DEFS = {
   PARKS: [],
 };
 
+// Use the same sloping boxes for the in-game barrier and clearance tests.
+export function addCompiledRail(g, edgePoints, spec, collisions) {
+  for (let i = 1; i < edgePoints.length; i++) {
+    const a = edgePoints[i - 1], b = edgePoints[i];
+    const dx = b[0] - a[0], dz = b[2] - a[2];
+    const length = Math.hypot(dx, dz);
+    if (length < 0.05) continue;
+    const rail = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM, spec.heightM, length + 0.04),
+      mat(0xdfe3e6),
+    );
+    rail.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + spec.heightM / 2, (a[2] + b[2]) / 2);
+    rail.rotation.order = "YXZ";
+    rail.rotation.y = Math.atan2(dx, dz);
+    rail.rotation.x = -Math.atan2(b[1] - a[1], length);
+    g.add(rail);
+    collisions?.addStaticObject(rail);
+  }
+}
+
 // Free space around a tree measured against the bus body along the compiled
 // driving lane. The road-surface centerline can be several metres away.
 function treeClearance(drivePath, x, z, crownRadius) {
@@ -162,22 +182,7 @@ export function buildNature(scene, path, options = {}) {
   /** 道路の曲線に追従する欄干を短い箱の連続として描く */
   function addBridgeRail(side, fromS, toS, deckHalfWidth = null, edgePoints = null) {
     if (edgePoints?.length >= 2) {
-      for (let i = 1; i < edgePoints.length; i++) {
-        const a = edgePoints[i - 1], b = edgePoints[i];
-        const dx = b[0] - a[0], dz = b[2] - a[2];
-        const length = Math.hypot(dx, dz);
-        if (length < 0.05) continue;
-        const rail = new THREE.Mesh(
-          new THREE.BoxGeometry(BRIDGE_RAIL_WIDTH, BRIDGE_RAIL_HEIGHT, length + 0.04),
-          mat(0xdfe3e6),
-        );
-        rail.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + BRIDGE_RAIL_HEIGHT / 2, (a[2] + b[2]) / 2);
-        rail.rotation.order = "YXZ";
-        rail.rotation.y = Math.atan2(dx, dz);
-        rail.rotation.x = -Math.atan2(b[1] - a[1], length);
-        g.add(rail);
-        options.collisions?.addStaticObject(rail);
-      }
+      addCompiledRail(g, edgePoints, defs.BRIDGE_RAIL, options.collisions);
       return;
     }
     for (let s = fromS; s < toS; s += RAIL_SEGMENT_LENGTH) {

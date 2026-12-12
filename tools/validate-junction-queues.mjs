@@ -53,6 +53,16 @@ const oncoming = place(17, [fromEast, southMedian, southExit], rt.paths.get(from
 function gapAgainst(a, b) { return queueGap(a, new Map([[b.cursor.current.id, [b]]])); }
 assert.equal(gapAgainst(waiting, oncoming), Infinity,
   "The revised opposing right turns leave room for a car and a truck together");
+// Kujo-Shin-Senbon: the far-side right turn starts in the straight connector.
+{
+  const approach = "way-27211288-11-f-lane-0";
+  const turning = place(72, [approach, northMedian, "way-26513679-0-f-lane-0"], rt.paths.get(approach).length - 9);
+  const through = place(18, [southMedian, southExit], rt.paths.get(southMedian).length + 4.5);
+  assert.ok(Number.isFinite(gapAgainst(turning, through)));
+  through.cursor.advance(through.cursor.remainingOnCurrent() + 6);
+  assert.equal(gapAgainst(turning, through), Infinity);
+  turning.active = through.active = false;
+}
 // Two full-size buses still share space here. They must use it one at a time,
 // including while the leader's rear is still beside the far turn.
 const busBody = { length: CFG.bus.length, width: CFG.bus.width, height: CFG.bus.height,
@@ -93,6 +103,16 @@ for (const [from, straight, left] of [
 
 // A stopped truck turning from the same lane can have its rear across the
 // straight connector. Releasing a projection timeout must not release its body.
+// Shirogamaecho: two unsignalised T junctions are linked by only
+// 2.8 metres. After both cars entered, neither could finish turning.
+const westArm = "way-116803108-0-r-lane-0", eastArm = "way-116803187-0-f-lane-0";
+const south = [westArm, "way-968070098-7-f-lane-0", "way-968070098-8-f-lane-0"];
+const north = [eastArm, "way-968070098-7-r-lane-0", "way-968070098-6-r-lane-0"];
+const westCar = place(34, south, rt.paths.get(westArm).length - 6);
+const eastCar = place(73, north, rt.paths.get(eastArm).length + 1);
+assert.ok(Number.isFinite(gapAgainst(westCar, eastCar)), "Reserve the short link for the first right turn");
+eastCar.active = false;
+assert.equal(gapAgainst(westCar, eastCar), Infinity, "Release the short link after the turn clears");
 traffic.reset();
 const truck = place(22, [fromEast, southMedian, southExit], rt.paths.get(fromEast).length + 6.83);
 truck.outer.rotation.y = truck.displayHeading = -1.53;

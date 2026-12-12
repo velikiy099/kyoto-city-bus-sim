@@ -170,7 +170,7 @@ function buildEdgeLineRuns({
   const bridgeDeckFallback = Boolean(surfaceExtent) && smallExtCount > exts.length * 0.5;
   const validExts = exts.filter((v) => v >= 1.25 && v <= 11.0);
   const medianExt = medianValue(validExts);
-  const isOnewayMedianSide = outwardSign < 0;
+  const isOnewayMedianSide = outwardSign < 0 && sameSegCums.length > 1;
   const defaultShoulderOffset = isOnewayMedianSide
     ? Math.max(1.45, laneWidth * 0.5 + 0.10)
     : Math.max(1.45, laneWidth * 0.5 + 0.55);
@@ -190,7 +190,7 @@ function buildEdgeLineRuns({
       return Math.max(1.45, laneWidth * 0.5 + 0.05);
     }
     if (ext < 0.95) return null;
-    return Math.max(1.3, Math.min(ext - 0.22, maxSampleOffset));
+    return Math.max(1.5, Math.min(ext - 0.22, maxSampleOffset));
   });
   const maxStepDelta = 2.0 * 0.15;
   for (let i = 1; i < rawOffsets.length; i++) {
@@ -315,7 +315,7 @@ function convexHull2D(pts) {
   return [...lower, ...upper];
 }
 
-function buildCrosswalkOBBs(crosswalks, margin = 0.35) {
+export function buildCrosswalkOBBs(crosswalks, margin = 0.35) {
   const out = [];
   for (const cw of crosswalks ?? []) {
     const pts = [];
@@ -488,14 +488,35 @@ function buildConnectorsByNode(connectors = []) {
   return byNode;
 }
 
-function pointHitsClipZone(pt, kind, line, state) {
-  const [x, y, z] = pt;
-  for (const cw of state.crosswalkBoxes) {
+export function crosswalkContains(crosswalkBoxes, [x, y, z]) {
+  for (const cw of crosswalkBoxes) {
     if (Math.abs(y - cw.y) >= 2.5) continue;
     const u = x * cw.ux + z * cw.uz;
     if (u < cw.minU || u > cw.maxU) continue;
     const v = x * cw.vx + z * cw.vz;
     if (v >= cw.minV && v <= cw.maxV) return true;
+  }
+  return false;
+}
+
+function overlapsLane([x, y, z], points) {
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    if (Math.abs(y - a[1]) < 2.5 &&
+        pointToSegmentDist2D(x, z, a[0], a[2], b[0], b[2]) < 1.3) return true;
+  }
+  return false;
+}
+
+function pointHitsClipZone(pt, kind, line, state) {
+  const [x, y, z] = pt;
+  if (crosswalkContains(state.crosswalkBoxes, pt)) return true;
+  // At a split two lane paths may share an endpoint. A midpoint there
+  // would paint directly through the vehicle before the lanes separate.
+  if (line.adjacentLanes?.some(points => overlapsLane(pt, points))) return true;
+  if (kind === "edge") {
+    const lanes = state.nearbyLanes.get(Math.floor(x / 10) + "," + Math.floor(z / 10));
+    if (lanes?.some(points => overlapsLane(pt, points))) return true;
   }
   for (const island of state.islandPolys) {
     if (Math.abs(y - island.y) >= 2.5) continue;
@@ -590,13 +611,35 @@ function applyStopLineTrimOrExtend(line, stopEntry, state) {
   const pts = [...line.points];
   const bar = stopEntry.center;
   // Determine which end of `line.points` approaches `stopEntry.edge.to`
-  const dStart = xzDist(pts[0], bar);
-  const dEnd = xzDist(pts.at(-1), bar);
-  const atEnd = dEnd <= dStart;
+  // On a short skew arm the setback may exceed half the segment.
+  // The bar can then be closer to the upstream end.
+  const atEnd = line.to === stopEntry.edge.to;
   const ordered = atEnd ? pts : [...pts].reverse();
   const cum = polylineCum(ordered);
   const total = cum.at(-1);
   if (total < 1.0) return line.points;
+
+  // Intersect the actual transverse bar plane, not the tangent at
+  // the mouth of a bend. The incoming side is behind the painted bar.
+  const [a, b, c] = stopEntry.stopLine.quad;
+  const depth = xzDist(b, c);
+  if (depth > 0) {
+    const side = p => ((p[0] - bar[0]) * (c[0] - b[0]) + (p[2] - bar[2]) * (c[2] - b[2])) / depth;
+    // A crossing may push the stop bar upstream of the trimmed edge.
+    // In that case the entire remaining stub lies inside the junction.
+    if (side(ordered[0]) >= 0 && side(ordered.at(-1)) > side(ordered[0]) &&
+        xzDist(ordered[0], bar) < xzDist(a, b) / 2 + 8) return [];
+    for (let i = 1; i < ordered.length; i++) {
+      const u = side(ordered[i - 1]), v = side(ordered[i]);
+      if (u > 0 || v < 0 || v <= u) continue;
+      const d = cum[i - 1] - (cum[i] - cum[i - 1]) * u / (v - u);
+      if (xzDist(sampleAtDist(ordered, cum, d), bar) > xzDist(a, b) / 2 + 1) continue;
+      const end = Math.max(0, d - depth / 2);
+      const trimmed = ordered.filter((_, k) => cum[k] < end);
+      trimmed.push(sampleAtDist(ordered, cum, end));
+      return atEnd ? trimmed : trimmed.reverse();
+    }
+  }
 
   const tailIdx = Math.max(0, ordered.length - 2);
   const pPrev = ordered[tailIdx];
@@ -848,6 +891,22 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
     else entry.reverse.push(edge);
   }
 
+  // Adjacent carriageways can have separate OSM nodes even where a
+  // median tapers to zero. Index the lane segments at their actual height.
+  const nearbyLanes = new Map();
+  for (const edge of eligibleEdges) {
+    for (let i = 1; i < edge.points.length; i++) {
+      const a = edge.points[i - 1], b = edge.points[i];
+      const cell = v => Math.floor(v / 10);
+      for (let x = cell(Math.min(a[0], b[0]) - 1.3); x <= cell(Math.max(a[0], b[0]) + 1.3); x++) {
+        for (let z = cell(Math.min(a[2], b[2]) - 1.3); z <= cell(Math.max(a[2], b[2]) + 1.3); z++) {
+          const key = x + "," + z;
+          if (!nearbyLanes.has(key)) nearbyLanes.set(key, []);
+          nearbyLanes.get(key).push([a, b]);
+        }
+      }
+    }
+  }
   const rawLines = [];
   for (const [segKey, { forward, reverse, edge: sampleEdge }] of bySegment) {
     forward.sort((a, b) => a.lane - b.lane);
@@ -896,6 +955,7 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
             wayId: ea.wayId,
             segmentIndex: ea.segmentIndex,
             direction: ea.direction,
+            adjacentLanes: [ea.points, eb.points],
             points: divPts,
           });
         }
@@ -1003,7 +1063,9 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
   for (const [nodeId, segSet] of nodeSegs) {
     if (segSet.size < 3 || continuationNodes.has(nodeId)) continue;
     const maxDist = nodeMaxTrim.get(nodeId) ?? 0;
-    if (maxDist > 0) edgeTrimRadiusByNode.set(nodeId, Math.min(14, maxDist + 1.5));
+    // Leave room for the rear overhang at offset, multi-arm junctions.
+    const overhang = segSet.size >= 4 ? 3.5 : 1.5;
+    if (maxDist > 0) edgeTrimRadiusByNode.set(nodeId, Math.min(14, maxDist + overhang));
   }
 
   const signalClipByNode = new Map();
@@ -1052,6 +1114,7 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
 
   const edgesById = new Map((trafficGraph?.edges ?? []).map((e) => [e.id, e]));
   const clipState = {
+    nearbyLanes,
     crosswalkBoxes: buildCrosswalkOBBs(roadOverlays.crosswalks, 0.35),
     islandPolys: buildIslandPolys(roadOverlays.channelizingIslands, 0.25),
     medianQuads: buildMedianQuads(roadOverlays.medians, 0.15),
@@ -1081,7 +1144,13 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
     const flushClipped = () => {
       if (current.length >= 2) {
         const cum = polylineCum(current);
-        if (cum.at(-1) >= 1.2) {
+        // A fragment between the junction cut and the first zebra would
+        // paint an isolated stripe across a turning vehicle's path.
+        const atMouth = [line.from, line.to].some(id => {
+          const j = clipState.junctionsByNode.get(id);
+          return j && current.some(p => xzDist(p, j.point) < j.radius + 9);
+        });
+        if (cum.at(-1) >= (atMouth && !line.isBridge ? 6 : 1.2)) {
           const simplified = simplifyLinearPoints(current, 0.012).map(roundPoint);
           if (simplified.length >= 2) {
             out.push({
@@ -1112,4 +1181,67 @@ export function buildRoadLaneMarkings(trafficGraph, roadOverlays = {}, options =
   }
 
   return out;
+}
+
+// Priority is established on the untrimmed OSM arms. Their coordinates may
+// differ from the fitted lanes by more than a metre. Join only the unpainted
+// gap between the two matching World stripes, never redraw the approaches.
+export function junctionPaint(junctions, lines) {
+  const byNode = new Map();
+  for (const line of lines) {
+    if (line.kind === "edge") continue;
+    for (const node of [line.from, line.to]) {
+      if (!byNode.has(node)) byNode.set(node, []);
+      byNode.get(node).push(line);
+    }
+  }
+  const result = [];
+  for (const junction of junctions) {
+    const candidates = byNode.get(junction.node) ?? [];
+    const used = new Set();
+    for (const marking of junction.markings) {
+      const { points, kind } = marking;
+      if (!lines.length) {
+        result.push(marking);
+        continue;
+      }
+      const a = points[0], b = points.at(-1);
+      const span = Math.hypot(b[0] - a[0], b[2] - a[2]);
+      if (span < 1) continue;
+      const tx = (b[0] - a[0]) / span, tz = (b[2] - a[2]) / span;
+      const ends = [null, null];
+      for (const line of candidates) {
+        if (line.kind !== kind || used.has(line)) continue;
+        const pts = line.points;
+        for (const [p, q] of [[pts[0], pts[1]], [pts.at(-1), pts.at(-2)]]) {
+          const dx = q[0] - p[0], dz = q[2] - p[2];
+          const dot = dx * tx + dz * tz;
+          if (Math.abs(dot) < 0.9 * Math.hypot(dx, dz)) continue;
+          const side = dot < 0 ? 0 : 1;
+          const ref = side ? b : a;
+          const x = p[0] - ref[0], z = p[2] - ref[2];
+          const lateral = Math.abs(x * tz - z * tx);
+          const along = Math.abs(x * tx + z * tz);
+          if (lateral > 2 || along > span / 2 + 1 || Math.abs(p[1] - ref[1]) > 1.5) continue;
+          const score = lateral + along * 0.15;
+          if (!ends[side] || score < ends[side].score) ends[side] = { p, line, score, dx, dz };
+        }
+      }
+      if (!ends[0] || !ends[1]) continue;
+      const [{ p }, { p: q }] = ends;
+      const length = Math.hypot(q[0] - p[0], q[2] - p[2]);
+      if (length < 0.3 || length > span + 1 ||
+          (q[0] - p[0]) * tx + (q[2] - p[2]) * tz < 0.94 * length) continue;
+      const [start, end] = ends;
+      const cosine = -(start.dx * end.dx + start.dz * end.dz) /
+        (Math.hypot(start.dx, start.dz) * Math.hypot(end.dx, end.dz));
+      // A chord through a bend cuts across the inside lane.
+      if (cosine < 0.94) continue;
+      ends.forEach(end => used.add(end.line));
+      const steps = Math.ceil(length);
+      result.push({ kind, points: Array.from({ length: steps + 1 }, (_, i) =>
+        p.map((v, k) => v + (q[k] - v) * i / steps)) });
+    }
+  }
+  return result;
 }

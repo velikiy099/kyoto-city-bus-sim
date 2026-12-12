@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { Scene } from "three";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { centerMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
+import { barCrossesStripe } from "../src/world/traffic/roadStopLines.js";
 import { buildRoadLaneMarkings } from "../src/world/traffic/roadLaneMarkings.js";
 import { PlateauWorldRenderer } from "../src/world/declarative/PlateauWorldRenderer.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
@@ -259,7 +260,7 @@ const marks = {
 };
 
 // No rendered world-road-markings stripe may intersect any crosswalk OBB
-for (const meshName of ["world-road-markings:center", "world-road-markings:lane", "world-road-markings:edge"]) {
+for (const meshName of ["nijo-rotary-lane-divider", "world-road-markings:center", "world-road-markings:lane", "world-road-markings:edge"]) {
   const mesh = scene.getObjectByName(meshName);
   const vertex = mesh.geometry.attributes.position;
   const indices = mesh.geometry.index.array;
@@ -390,6 +391,69 @@ function crossSectionAt(node, segments) {
   const paint = segments.filter((row) => row.from <= node.s && node.s < row.to)
     .map((row) => lateral(interpolate(row.a, row.b, (node.s - row.from) / (row.to - row.from))));
   return { lateral, paint };
+}
+
+// A joint at the end of a strip is valid. Parallel paint in the same
+// lane is not. Check the actual rendered through-stripes at Koga.
+for (const s of [10700, 10777]) {
+  const node = nodes.find(n => n.s >= s);
+  const { paint } = crossSectionAt(node, marks.center);
+  assert.equal(paint.length, 1, `Expected one centre stripe at ${s}m`);
+  assert.ok(paint[0] > 1.35 && paint[0] < 2.3, `Centre stripe enters the lane at ${s}m`);
+}
+function distanceToSegment(x, z, a, b) {
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(a[0] + t * dx - x, a[1] + t * dz - z);
+}
+
+// The eastbound turn pocket at Senbon-Oike shares the median with
+// westbound through traffic. Both directions must fit side by side.
+const [east, west] = ["968042876-2", "968070115-0"].map(id =>
+  network.trafficGraph.edges.find(edge => edge.id === `way-${id}-f-lane-0`).points.map(([x, , z]) => [x, z]));
+for (const [x, z] of east) {
+  for (let i = 1; i < west.length; i++) {
+    assert.ok(distanceToSegment(x, z, west[i - 1], west[i]) > 3.2, "Senbon-Oike opposing lanes converge");
+  }
+}
+
+// These samples are on the outer bus lane of a taper and the skew
+// approach beside the elevated road, respectively.
+for (const [kind, x, y, z] of [
+  ["lane", 25.317, -0.53, -3970.594],
+  ["edge", -1160.529, -21.116, 3006.73],
+]) {
+  for (const { a, b, midY } of marks[kind]) {
+    if (Math.abs(y - midY) > 2) continue;
+    assert.ok(distanceToSegment(x, z, a, b) > 1.25,
+      `${kind} stripe crosses a traffic lane near ${x}, ${z}`);
+  }
+}
+const roads = network.overlays.roads;
+for (const bar of roads.stopLines) {
+  for (const walk of roads.crosswalks) {
+    for (const stripe of walk.stripes) {
+      if (Math.abs(bar.quad[0][0] - stripe[0][0]) > 30 || Math.abs(bar.quad[0][2] - stripe[0][2]) > 30) continue;
+      assert.ok(!barCrossesStripe(bar.quad, stripe), `${bar.id} overlaps ${walk.id}`);
+    }
+  }
+}
+for (const stop of network.stops) {
+  const { x, z, heading } = stop.pose;
+  const [a, , b] = stop.frame;
+  const cx = (a[0] + b[0]) / 2, cz = (a[1] + b[1]) / 2;
+  const along = (cx - x) * Math.sin(heading) + (cz - z) * Math.cos(heading);
+  assert.ok(Math.abs(along + 4.335) < 0.002, `Frame not centred on docked body at ${stop.name}`);
+  assert.ok(stop.anchor.side * stop.dockLateral >= 0, `Dock moves away from ${stop.name}`);
+  for (const { from, to, a, b } of marks.center) {
+    if (to < stop.s - 20 || from > stop.s + 10) continue;
+    for (const [px, pz] of [a, b]) {
+      const longitudinal = (px - cx) * Math.sin(heading) + (pz - cz) * Math.cos(heading);
+      if (Math.abs(longitudinal) > 6) continue;
+      const lateral = (pz - cz) * Math.sin(heading) - (px - cx) * Math.cos(heading);
+      assert.ok(Math.abs(lateral) > 1.37, `Frame crosses centre stripe at ${stop.name}`);
+    }
+  }
 }
 
 // Check route-wide edge enclosure, route-wide centerline positioning, and Shijō-Ōmiya dividers

@@ -4,6 +4,7 @@
  * surfaces.  Nothing in the simulator is allowed to re-snap this route: a
  * missing or ambiguous surface is a map-build error.
  */
+import { CFG } from "../../src/config.js";
 import fs from "node:fs";
 import path from "node:path";
 import { valueAfter, writeJson } from "./lib.mjs";
@@ -28,7 +29,7 @@ import {
 import { RoutePath } from "../../src/route/path.js";
 import { bindPaintedStopSigns, projectRouteStopLines } from "../../src/world/traffic/stopLines.js";
 import { buildRoadStopLines, dividedSignalLinks } from "../../src/world/traffic/roadStopLines.js";
-import { buildRoadLaneMarkings } from "../../src/world/traffic/roadLaneMarkings.js";
+import { buildRoadLaneMarkings, buildCrosswalkOBBs, crosswalkContains } from "../../src/world/traffic/roadLaneMarkings.js";
 import { archedDeckElevation } from "../../src/route/structureProfiles.js";
 
 const ctx = loadPipelineContext(routeIdFromArgv());
@@ -1455,7 +1456,7 @@ function nijoVegetation() {
   return (osmSource.vegetation?.greenAreas ?? []).filter((area) => (area.polygon ?? []).some(([x, z]) => x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ));
 }
 
-function nijoRoadOverlay() {
+function nijoRoadOverlay(crosswalks) {
   if (!nijoRotary) return null;
   const laneWidth = LANE_WIDTH;
   const outerSide = Math.sign(nijoRotary.busLateral || -1);
@@ -1471,12 +1472,20 @@ function nijoRoadOverlay() {
     const b = [point[0] + nx * to, point[1] + nz * to];
     return [[+a[0].toFixed(3), +gridHeight(...a).toFixed(3), +a[1].toFixed(3)], [+b[0].toFixed(3), +gridHeight(...b).toFixed(3), +b[1].toFixed(3)]];
   });
-  const dividerEnd = Math.max(2, nijoRotary.centerline.length - 7);
+  // The rotary starts inside the intersection. Begin paint only after
+  // both sides of the entrance crossing have cleared the divider.
+  const rows = rowsAt(divider - 0.06, divider + 0.06);
+  const boxes = buildCrosswalkOBBs(crosswalks);
+  const hitsWalk = row => row.some(p => crosswalkContains(boxes, p));
+  const middle = Math.floor(rows.length / 2);
+  const dividerStart = rows.slice(0, middle).findLastIndex(hitsWalk) + 1;
+  const exitWalk = rows.findIndex((row, i) => i >= middle && hitsWalk(row));
+  const dividerEnd = Math.min(rows.length - 7, exitWalk < 0 ? rows.length : exitWalk);
   return {
     lanes: 2,
     oneWay: true,
     rows: rowsAt(outer, inner),
-    laneDividerRows: rowsAt(divider - 0.06, divider + 0.06).slice(0, dividerEnd),
+    laneDividerRows: rows.slice(dividerStart, dividerEnd),
   };
 }
 
@@ -1935,6 +1944,10 @@ function graphLanePoints(points, offset, alignContext = null) {
   const alignedShifts = [];
   const sharpTurnFlags = [];
   const tangents = [];
+  // A right-turn pocket on the opposite carriageway can displace the
+  // first part of a one-way departure from the mapped way centre.
+  const shift = alignContext?.oneway && effectiveLaneOverride(alignContext.wayId)?.departureShift;
+  const distances = shift && graphCum(points);
   const canAlignHighway = alignContext && !["service", "living_street"].includes(alignContext.highway);
   for (let i = 0; i < points.length; i++) {
     const a = points[Math.max(0, i - 1)], b = points[Math.min(points.length - 1, i + 1)];
@@ -1944,7 +1957,10 @@ function graphLanePoints(points, offset, alignContext = null) {
     tangents.push([tx, tz]);
     // x=east, z=south.  [dz, -dx] is the left-hand normal for the
     // oriented travel direction, matching Japan's left-side traffic.
-    const rawCand = [points[i][0] + tz * offset, points[i][1] + (-dx / length) * offset];
+    const lateral = shift
+      ? offset + shift.left * clamp((shift.end - distances[i]) / (shift.end - shift.hold), 0, 1)
+      : offset;
+    const rawCand = [points[i][0] + tz * lateral, points[i][1] - tx * lateral];
     let alignedPt = null;
     let isSharpTurn = false;
     const profileEntry = alignContext?.wayId != null ? laneProfileByWayId.get(Number(alignContext.wayId)) : null;
@@ -2093,6 +2109,41 @@ function graphLanePoints(points, offset, alignContext = null) {
     if (Math.hypot(x - point[0], z - point[2]) > LANE_WIDTH || !onPlateauRoad(x, z)) continue;
     const corrected = [+x.toFixed(3), +graphSurfaceYAt(x, z, ...tangents[i]).toFixed(3), +z.toFixed(3)];
     if (along(prev, corrected, a, b) > 0 && along(corrected, next, b, c) > 0) result[i] = corrected;
+  }
+  // On a continuous two-way bend, do not carry an approach's Cartesian
+  // shift around a corner. Resample both directions from the same fitted
+  // cross-sections. Leave crossings, branches and the end trims intact.
+  if (canAlignHighway && !alignContext.oneway && alignContext.laneCount === 1 &&
+      alignedUsed && sharpTurnFlags.some(Boolean) && result.length >= 6) {
+    const first = projectToRouteCenter(...points[0]);
+    const last = projectToRouteCenter(...points.at(-1));
+    const step = Math.sign(last.idx - first.idx);
+    const main = (step > 0 ? alignContext.mainForwardPaths : alignContext.mainReversePaths)[0];
+    const fitted = [result[0]];
+    const matches = (x, z) => points.some(([a, b], i) => {
+      if (i === 0) return false;
+      const dx = points[i - 1][0] - a, dz = points[i - 1][1] - b;
+      const t = clamp(((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+      return Math.hypot(x - a - t * dx, z - b - t * dz) < 2.5;
+    });
+    if (main && Math.abs(last.idx - first.idx) >= 8 && first.dist < 2 && last.dist < 2) {
+      for (let i = first.idx + step; i !== last.idx; i += step) {
+        const row = physicalLaneRows[i];
+        if (!main.active[i] || row.forwardCount !== 1 || row.backwardCount !== 1 ||
+            !matches(roadCenter[i].x, roadCenter[i].z)) {
+          fitted.length = 0;
+          break;
+        }
+        const [x, z] = main.points[i];
+        if (Math.hypot(x - result[0][0], z - result[0][2]) < 1 ||
+            Math.hypot(x - result.at(-1)[0], z - result.at(-1)[2]) < 1) continue;
+        fitted.push([+x.toFixed(3), nodes[i].y, +z.toFixed(3)]);
+      }
+      if (fitted.length > 2) {
+        fitted.push(result.at(-1));
+        if (graphMaxHeadingJump(fitted) < graphMaxHeadingJump(result)) return { samples: result, aligned: true, fitted };
+      }
+    }
   }
   return { samples: result, aligned: alignedUsed > 0 };
 }
@@ -2284,6 +2335,7 @@ function buildJunctionRoads(segments) {
   return graph;
 }
 function buildTrafficGraph() {
+  const bendFits = new Map();
   const mainForwardPaths = trafficPaths
     .filter((item) => item.role === "main" && item.direction === 1)
     .sort((a, b) => a.lane - b.lane);
@@ -2731,6 +2783,7 @@ function buildTrafficGraph() {
               ?? numberTag(tags.maxspeed, tags.highway === "service" ? 20 : 40),
           ) / 3.6,
         };
+        if (laneResult.fitted) bendFits.set(edge, laneResult.fitted);
         edges.push(edge);
         nodesByKey.get(edge.from).outgoing.push(id);
         nodesByKey.get(edge.to).incoming.push(id);
@@ -2745,6 +2798,20 @@ function buildTrafficGraph() {
     `${edge.wayId}:${edge.segmentIndex}:${edge.direction}:${edge.lane}`,
     edge,
   ]));
+  // The separator and the opposing-lane clearance check pair samples
+  // by index. Replace both sides atomically or keep the original pair.
+  for (const [forward, points] of bendFits) {
+    if (forward.direction !== 1) continue;
+    const reverse = edgeByLaneKey.get(`${forward.wayId}:${forward.segmentIndex}:-1:0`);
+    if (bendFits.get(reverse)?.length !== points.length) continue;
+    for (const edge of [forward, reverse]) {
+      edge.points = bendFits.get(edge);
+      edge.length = +graphCum(edge.points.map(([x, , z]) => [x, z])).at(-1).toFixed(3);
+      const turn = graphMaxHeadingJump(edge.points);
+      edge.physicsSafe = turn < Math.PI / 4;
+      edge.extremeFold = turn >= 3 * Math.PI / 4;
+    }
+  }
   const unsafeTwoWaySegments = new Set();
   for (const edge of edges) {
     if (edge.extremeFold) unsafeTwoWaySegments.add(`${edge.wayId}:${edge.segmentIndex}`);
@@ -3615,19 +3682,27 @@ const stops = (route.stops ?? []).map((stop, stopIdx, stopArr) => {
   const platformLateral = (px - node.x) * nx + (pz - node.z) * nz;
   const platformSide = Math.sign(platformLateral || -1);
   const bounds = driveBounds[hit.index] ?? { left: BUS_HALF_WIDTH + 0.5, right: BUS_HALF_WIDTH + 0.5 };
-  const dockMin = -Math.max(0, bounds.left - BUS_HALF_WIDTH - 0.25);
+  // A platform mapped too close to the lane cannot require moving away
+  // from the curb. Keep the full frame inside the narrowest approach.
+  const approach = driveBounds.slice(Math.max(0, hit.index - 12), hit.index + 1)
+    .filter(row => row.s >= node.s - 12);
+  const available = Math.min(...approach.map(row => row.left));
+  // Allow room for the painted edge and for the tail while pulling out.
+  const dockMin = -Math.max(0, Math.min(available, LANE_WIDTH / 2 + 1.1) - BUS_HALF_WIDTH - 0.3);
   const dockMax = Math.max(0, bounds.right - BUS_HALF_WIDTH - 0.25);
   const dockLateral = clamp(
-    platformLateral - platformSide * (BUS_HALF_WIDTH + 0.35),
+    platformSide * Math.max(0, Math.abs(platformLateral) - BUS_HALF_WIDTH - 0.35),
     dockMin,
     dockMax,
   );
   const dockX = node.x + nx * dockLateral;
   const dockZ = node.z + nz * dockLateral;
   const halfWidth = 1.3;
+  // stop.s locates the front door, not the centre of the body.
+  const frameOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang - (CFG.bus.wheelbase + 1.3);
   const length = 6;
   const corners = [[-halfWidth, -length], [halfWidth, -length], [halfWidth, length], [-halfWidth, length]]
-    .map(([l, a]) => [+(dockX + nx * l + tx * a).toFixed(3), +(dockZ + nz * l + tz * a).toFixed(3)]);
+    .map(([l, a]) => [+(dockX + nx * l + tx * (a + frameOffset)).toFixed(3), +(dockZ + nz * l + tz * (a + frameOffset)).toFixed(3)]);
   return {
     ...stop,
     s: node.s,
@@ -3694,7 +3769,6 @@ function railEdgesForBridge(bridge) {
   const span = Number(center.length ?? 0);
   const from = Math.max(0, center.s - span / 2);
   const to = Math.min(nodes.at(-1).s, center.s + span / 2);
-  const bridgeSec = sectionsList.find((item) => center.s >= item.from && center.s <= item.to) ?? sectionsList.at(-1);
   const headingDiff = (a, b) => {
     let d = a - b;
     while (d > Math.PI) d -= Math.PI * 2;
@@ -3747,8 +3821,11 @@ function railEdgesForBridge(bridge) {
   const insideEntrySide = entryTurnDelta > 0.15 ? -1 : entryTurnDelta < -0.15 ? 1 : 0;
   const insideExitSide = exitTurnDelta > 0.15 ? -1 : exitTurnDelta < -0.15 ? 1 : 0;
 
-  let dividedLeft = null, dividedRight = null;
-  if (bridgeSec?.oneWay || Number(bridgeSec?.lanesB) === 0) {
+  const section = sectionsList.find(item => center.s >= item.from && center.s <= item.to);
+  let deckLeft = null, deckRight = null;
+  // Measure the shoulder on divided decks and on bridges with a turn
+  // lane. A lane boundary at an entering taper is not the deck edge.
+  if (section?.oneWay || section?.lanesB === 0 || section?.lanes > 2) {
     const lExt = [], rExt = [];
     const innerFrom = Math.max(straightFrom, from + span * 0.15);
     const innerTo = Math.min(straightTo, to - span * 0.15);
@@ -3760,8 +3837,11 @@ function railEdgesForBridge(bridge) {
         rExt.push(corridorSurfaceExtent({ x: sp.x, z: sp.z, overlay: false }, sp.nx, sp.nz, 1));
       }
       if (lExt.length && rExt.length) {
-        dividedLeft = Math.max(2.0, median(lExt) - 0.2);
-        dividedRight = Math.max(2.0, median(rExt) - 0.2);
+        deckLeft = Math.max(2.0, median(lExt) - 0.2);
+        // At the opposing taper leave the barrier outside the traffic
+        // surface. A divided deck instead borders the median.
+        const inset = section.lanesB > 0 ? -0.25 : 0.2;
+        deckRight = Math.max(2.0, median(rExt) - inset);
       }
     }
   }
@@ -3780,8 +3860,8 @@ function railEdgesForBridge(bridge) {
     }
     const tx = Math.sin(sp.heading), tz = Math.cos(sp.heading);
     const w = side < 0
-      ? (dividedLeft != null ? Math.max(sp.left, dividedLeft) : sp.left)
-      : (dividedRight != null ? Math.max(sp.right, dividedRight) : sp.right);
+      ? (deckLeft != null ? Math.max(sp.left, deckLeft) : sp.left)
+      : (deckRight != null ? Math.max(sp.right, deckRight) : sp.right);
     const cx = sp.x + tx * ds + sp.nx * side * w;
     const cz = sp.z + tz * ds + sp.nz * side * w;
     return [+cx.toFixed(3), +yPose.y.toFixed(3), +cz.toFixed(3)];
@@ -3796,6 +3876,25 @@ function railEdgesForBridge(bridge) {
     if (!prevL || Math.hypot(lPt[0] - prevL[0], lPt[2] - prevL[2]) > 0.2) left.push(lPt);
     if (!prevR || Math.hypot(rPt[0] - prevR[0], rPt[2] - prevR[2]) > 0.2) right.push(rPt);
     if (s >= to) break;
+  }
+  // On an undivided bridge the mapped sidewalk gives a more precise
+  // railing alignment than a projection of the merging traffic lane.
+  if (section?.lanesB > 0 && section.lanes > 2) {
+    const mid = samplePose(midS);
+    for (const walk of roadOverlays.bridgeSidewalks) {
+      const rows = walk.rows;
+      const distance = p => Math.hypot(p[0] - mid.x, p[2] - mid.z);
+      if (!rows.some(row => distance(row[0]) < 10)) continue;
+      const sign = (rows[0][0][0] - mid.x) * mid.nx + (rows[0][0][2] - mid.z) * mid.nz;
+      const edge = rows.map(pair => pair.reduce((a, b) => distance(a) > distance(b) ? a : b));
+      if (Math.abs(Math.hypot(edge[0][0] - edge.at(-1)[0], edge[0][2] - edge.at(-1)[2]) - span) > 5) continue;
+      if (distanceToEntry(edge[0]) > distanceToEntry(edge.at(-1))) edge.reverse();
+      const side = sign < 0 ? left : right;
+      side.splice(0, side.length, ...edge);
+    }
+  }
+  function distanceToEntry(p) {
+    return Math.hypot(p[0] - anchorEntry.x, p[2] - anchorEntry.z);
   }
   return { ...center, railEdges: { left, right } };
 }
@@ -4514,7 +4613,7 @@ const network = {
       centerline: nijoRotary?.centerline ?? [],
       laneCount: nijoRotary ? 2 : 0,
       oneWay: Boolean(nijoRotary),
-      road: nijoRoadOverlay(),
+      road: nijoRoadOverlay(roadOverlays.crosswalks),
       vegetation: nijoVegetation(),
     },
     roads: roadOverlays,

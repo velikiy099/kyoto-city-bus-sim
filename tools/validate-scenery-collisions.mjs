@@ -7,6 +7,7 @@ import { BusPhysics } from "../src/bus/busPhysics.js";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { createCollisionWorld } from "../src/world/collisions.js";
 import { buildRailways } from "../src/world/railways.js";
+import { addCompiledRail } from "../src/world/nature.js";
 import { buildLandmarks } from "../src/world/landmarks.js";
 import { configureTerrainGrid, configureWorldHeightSamplers, snapHierarchyToTerrain } from "../src/world/declarative/continuousTerrain.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
@@ -66,7 +67,8 @@ assert.equal(bridge.intersects({ ...bus, z: 40 }), false);
 // approaches, and the terminal U-turn swept into a parked bus and a fence.
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const { paths } = loadPipelineContext("kyoto-18");
-const runtime = createRouteRuntime(read(paths.generatedRoute), read(paths.drivingNetwork));
+const network = read(paths.drivingNetwork);
+const runtime = createRouteRuntime(read(paths.generatedRoute), network);
 const { path, surfacePath, railStructures } = runtime.route;
 configureTerrainGrid(read(paths.terrainGrid));
 configureWorldHeightSamplers(path, runtime.terrainElevationAt, runtime.elevationAt, runtime.roadAttachmentHalfWidthAt, surfacePath);
@@ -95,6 +97,37 @@ for (const lot of terminal.children) {
   routeCollisions.addStaticObject(lot);
   fullCollisions.addStaticObject(lot);
 }
+const railSpec = read("src/data/definitions/nature.json").BRIDGE_RAIL;
+const rails = new Group();
+for (const bridge of network.bridges) {
+  for (const points of Object.values(bridge.railEdges)) {
+    addCompiledRail(rails, points, railSpec, routeCollisions);
+  }
+}
+assert.ok(rails.children.length > 0, "Missing compiled bridge rails");
+// The Kyo-gawa sidewalk used to run through the outer lane. Test the
+// usable deck, not just clearance to the solid rail at its far edge.
+const sidewalk = network.overlays.roads.bridgeSidewalks.find(walk => walk.wayId === 621846876);
+assert.ok(sidewalk?.rows.length > 1);
+const kerb = createCollisionWorld();
+for (let i = 1; i < sidewalk.rows.length; i++) {
+  const [a, b] = sidewalk.rows[i - 1], [c, d] = sidewalk.rows[i];
+  kerb.addPrism([a, b, d, c].map(([x, , z]) => [x, z]), a[1] - 0.5, a[1] + 0.5);
+}
+const bridgeLanes = network.trafficGraph.edges.filter(edge => edge.wayId === 27829717);
+assert.ok(bridgeLanes.length > 0);
+for (const edge of bridgeLanes) {
+  for (let i = 1; i < edge.points.length; i++) {
+    const [x, y, z] = edge.points[i - 1], [u, , v] = edge.points[i];
+    const steps = Math.ceil(Math.hypot(u - x, v - z) / 0.25);
+    for (let j = 0; j <= steps; j++) {
+      const body = { x: x + (u - x) * j / steps, z: z + (v - z) * j / steps,
+        y: y + CFG.bus.height / 2, heading: Math.atan2(u - x, v - z),
+        halfWidth: CFG.bus.width / 2, halfLength: CFG.bus.length / 2, height: CFG.bus.height };
+      assert.ok(!kerb.intersects(body) && !routeCollisions.intersects(body), `Blocked bridge lane ${edge.id}`);
+    }
+  }
+}
 const centerOffset = CFG.bus.length / 2 - CFG.bus.rearOverhang;
 for (let s = 0; s < runtime.route.stops.at(-1).s; s += 0.25) {
   const [x, z] = path.getPoint(s), [fx, fz] = path.getTangent(s);
@@ -102,6 +135,7 @@ for (let s = 0; s < runtime.route.stops.at(-1).s; s += 0.25) {
     x: x + fx * centerOffset, z: z + fz * centerOffset, y: runtime.surfaceElevationAt(s) + CFG.bus.height / 2,
     heading: Math.atan2(fx, fz), halfWidth: CFG.bus.width / 2, halfLength: CFG.bus.length / 2, height: CFG.bus.height,
   };
+  assert.equal(kerb.intersects(busPose), false, `Bus enters sidewalk at ${s} m`);
   assert.equal(routeCollisions.intersects(busPose), false, `Blocked nominal route at ${s} m`);
   assert.equal(fullCollisions.intersects(busPose), false, `Blocked nominal route (full railways/expressways) at ${s} m`);
 }
