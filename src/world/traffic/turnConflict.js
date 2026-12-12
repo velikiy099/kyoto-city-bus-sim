@@ -18,16 +18,23 @@ export function createTurnConflict(runtime) {
   function sweep(move, vehicle, plan) {
     const { length = 4.5, width = 1.82, height = 1.8 } = vehicle;
     let parts = plan;
-    for (const { item } of parts ? [] : vehicle.cursor?.entries ?? []) {
-      const candidate = compoundByPiece.get(item);
-      if (candidate && (candidate[0].id === move.id || candidate[2].id === move.id)) {
-        parts = candidate;
-        break;
+    if (!parts && vehicle.cursor?.entries) {
+      for (const { item } of vehicle.cursor.entries) {
+        const candidate = compoundByPiece.get(item);
+        if (candidate && (candidate[0].id === move.id || candidate[2].id === move.id)) {
+          parts = candidate;
+          break;
+        }
       }
     }
-    parts ??= [runtime.paths.get(move.id)];
-    const key = [move.id, parts.map(idFor).join(":"), length, width, height, vehicle.wheelbase,
-      vehicle.maxSteerRad, vehicle.steerSpeedFactor].join("/");
+    const single = !parts;
+    if (single) parts = [runtime.paths.get(move.id)];
+    const partKey = single
+      ? idFor(parts[0])
+      : parts.length === 3
+        ? `${idFor(parts[0])}:${idFor(parts[1])}:${idFor(parts[2])}`
+        : parts.map(idFor).join(":");
+    const key = `${move.id}/${partKey}/${length}/${width}/${height}/${vehicle.wheelbase}/${vehicle.maxSteerRad}/${vehicle.steerSpeedFactor}`;
     if (sweeps.has(key)) return sweeps.get(key);
     const from = runtime.paths.get(parts[0].connector.from), to = runtime.paths.get(parts.at(-1).connector.to);
     const turnLength = parts.reduce((sum, item) => sum + item.length, 0);
@@ -56,7 +63,7 @@ export function createTurnConflict(runtime) {
 
   // first and last are vehicle-centre distances from the connector start.
   return function turnConflict(move, car, otherMove, otherCar, plan, otherPlan) {
-    const a = sweep(move, car, plan), b = sweep(otherMove, otherCar, otherPlan), key = a.id + "|" + b.id;
+    const a = sweep(move, car, plan), b = sweep(otherMove, otherCar, otherPlan), key = a.id * 65536 + b.id;
     if (!pairs.has(key)) {
       let first = Infinity, last = -Infinity, otherFirst = Infinity, otherLast = -Infinity;
       for (const p of a.points) {
@@ -69,7 +76,7 @@ export function createTurnConflict(runtime) {
         }
       }
       pairs.set(key, Number.isFinite(first) ? { first, last } : null);
-      pairs.set(b.id + "|" + a.id, Number.isFinite(otherFirst) ? { first: otherFirst, last: otherLast } : null);
+      pairs.set(b.id * 65536 + a.id, Number.isFinite(otherFirst) ? { first: otherFirst, last: otherLast } : null);
     }
     return pairs.get(key);
   };

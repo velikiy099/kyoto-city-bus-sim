@@ -1991,26 +1991,37 @@ export function isBuildingExcluded(building, exclusions) {
 }
 
 function buildingMeshes(document, exclusions, heightAt, collisions) {
+  const BUILDING_CHUNK_SIZE = 450;
   const groups = new Map();
   const preparedExclusions = prepareExclusions(exclusions);
   for (const building of document.features ?? []) {
     if (isBuildingExcluded(building, preparedExclusions)) continue;
     const name = building.material ?? "lowrise";
-    if (!groups.has(name)) groups.set(name, { positions: [], indices: [] });
-    const target = groups.get(name);
+    const anchor = building.center ?? building.footprint?.[0] ?? [0, 0];
+    const cx = Math.floor((anchor[0] ?? 0) / BUILDING_CHUNK_SIZE);
+    const cz = Math.floor((anchor[1] ?? 0) / BUILDING_CHUNK_SIZE);
+    const key = `${name}:${cx},${cz}`;
+    if (!groups.has(key)) groups.set(key, { name, cx, cz, positions: [], indices: [] });
+    const target = groups.get(key);
     appendBuilding(building, target.positions, target.indices, heightAt, collisions);
   }
   const sourceMaterials = { ...DEFAULT_MATERIALS, ...(document.materials ?? {}) };
+  const materialsByName = new Map();
   const meshes = [];
-  for (const [name, data] of groups) {
+  for (const data of groups.values()) {
     if (!data.indices.length) continue;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(data.positions, 3));
     geometry.setIndex(data.indices);
     geometry.computeVertexNormals();
-    const material = new THREE.MeshLambertMaterial({ color: colorValue(sourceMaterials[name], DEFAULT_MATERIALS.lowrise) });
+    geometry.computeBoundingSphere();
+    let material = materialsByName.get(data.name);
+    if (!material) {
+      material = new THREE.MeshLambertMaterial({ color: colorValue(sourceMaterials[data.name], DEFAULT_MATERIALS.lowrise) });
+      materialsByName.set(data.name, material);
+    }
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = `plateau-buildings:${name}`;
+    mesh.name = `plateau-buildings:${data.name}:${data.cx},${data.cz}`;
     meshes.push(mesh);
   }
   return meshes;

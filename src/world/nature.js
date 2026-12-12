@@ -759,27 +759,41 @@ export function buildNature(scene, path, options = {}) {
         plants.push({ x, z, matrix: dummy.matrix.clone() });
       }
       if (!plants.length) return;
+      const TREE_CHUNK_SIZE = 400;
+      const chunks = new Map();
+      for (const plant of plants) {
+        const key = `${Math.floor(plant.x / TREE_CHUNK_SIZE)},${Math.floor(plant.z / TREE_CHUNK_SIZE)}`;
+        let list = chunks.get(key);
+        if (!list) {
+          list = [];
+          chunks.set(key, list);
+        }
+        list.push(plant);
+      }
       root.traverse((part) => {
         if (!part.isMesh) return;
         const isFoliage = part.name.includes("Foliage") || part.material?.name?.includes("Foliage");
-        const inst = new THREE.InstancedMesh(part.geometry, part.material, plants.length);
-        if (isFoliage && foliageName) inst.name = foliageName;
-        plants.forEach(({ x, z, matrix }, i) => {
-          inst.setMatrixAt(i, matrix);
-          if (isFoliage) {
-            const shade = 0.82 + rnd(x, z, 9) * 0.26;
-            tint.setRGB(
-              shade * (0.93 + rnd(x, z, 10) * 0.12),
-              shade * (0.98 + rnd(x, z, 12) * 0.08),
-              shade * (0.88 + rnd(x, z, 13) * 0.12),
-            );
-            inst.setColorAt(i, tint);
-          }
-        });
-        inst.instanceMatrix.needsUpdate = true;
-        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        g.add(inst);
-        options.collisions?.addStaticObject(inst);
+        for (const cellPlants of chunks.values()) {
+          const inst = new THREE.InstancedMesh(part.geometry, part.material, cellPlants.length);
+          if (isFoliage && foliageName) inst.name = foliageName;
+          cellPlants.forEach(({ x, z, matrix }, i) => {
+            inst.setMatrixAt(i, matrix);
+            if (isFoliage) {
+              const shade = 0.82 + rnd(x, z, 9) * 0.26;
+              tint.setRGB(
+                shade * (0.93 + rnd(x, z, 10) * 0.12),
+                shade * (0.98 + rnd(x, z, 12) * 0.08),
+                shade * (0.88 + rnd(x, z, 13) * 0.12),
+              );
+              inst.setColorAt(i, tint);
+            }
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.computeBoundingSphere();
+          g.add(inst);
+          options.collisions?.addStaticObject(inst);
+        }
       });
     };
 

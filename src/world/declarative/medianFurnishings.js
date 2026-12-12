@@ -27,6 +27,18 @@ function loadMedianAssets() {
 
 function addInstancedTemplate(parent, templateRoot, transforms) {
   if (!templateRoot || !transforms.length) return;
+  const MEDIAN_CHUNK_SIZE = 400;
+  const chunks = new Map();
+  for (const tr of transforms) {
+    const key = `${Math.floor(tr.x / MEDIAN_CHUNK_SIZE)},${Math.floor(tr.z / MEDIAN_CHUNK_SIZE)}`;
+    let list = chunks.get(key);
+    if (!list) {
+      list = [];
+      chunks.set(key, list);
+    }
+    list.push(tr);
+  }
+
   templateRoot.updateWorldMatrix(true, true);
   const invRoot = new THREE.Matrix4().copy(templateRoot.matrixWorld).invert();
   const childLocal = new THREE.Matrix4();
@@ -36,19 +48,21 @@ function addInstancedTemplate(parent, templateRoot, transforms) {
   templateRoot.traverse((obj) => {
     if (!obj.isMesh) return;
     childLocal.multiplyMatrices(invRoot, obj.matrixWorld);
-    const inst = new THREE.InstancedMesh(obj.geometry, obj.material, transforms.length);
-    inst.frustumCulled = false;
-    for (let i = 0; i < transforms.length; i++) {
-      const tr = transforms[i];
-      dummy.position.set(tr.x, tr.y, tr.z);
-      dummy.rotation.set(0, tr.ry ?? 0, 0);
-      dummy.scale.set(tr.sx ?? 1, tr.sy ?? 1, tr.sz ?? 1);
-      dummy.updateMatrix();
-      instMat.multiplyMatrices(dummy.matrix, childLocal);
-      inst.setMatrixAt(i, instMat);
+    for (const cellTransforms of chunks.values()) {
+      const inst = new THREE.InstancedMesh(obj.geometry, obj.material, cellTransforms.length);
+      for (let i = 0; i < cellTransforms.length; i++) {
+        const tr = cellTransforms[i];
+        dummy.position.set(tr.x, tr.y, tr.z);
+        dummy.rotation.set(0, tr.ry ?? 0, 0);
+        dummy.scale.set(tr.sx ?? 1, tr.sy ?? 1, tr.sz ?? 1);
+        dummy.updateMatrix();
+        instMat.multiplyMatrices(dummy.matrix, childLocal);
+        inst.setMatrixAt(i, instMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      parent.add(inst);
     }
-    inst.instanceMatrix.needsUpdate = true;
-    parent.add(inst);
   });
 }
 

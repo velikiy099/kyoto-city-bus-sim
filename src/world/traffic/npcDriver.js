@@ -269,8 +269,29 @@ export function pedalsForAccel(phys, accel) {
 
 /** 前方カーブによる速度上限。cursorの先読み経路を2m刻みで走査し、減速距離も考慮して算出。 */
 export function curveSpeedLimit(cursor, v) {
+  const first = cursor.entries?.[0]?.item;
+  if (first?.isStraight && cursor.distance + 40 <= first.length) return Infinity;
   const D = CFG.traffic.driver;
   let limit = Infinity;
+  if (typeof cursor.headingAt === "function") {
+    let prevHeading = cursor.headingAt(0);
+    if (prevHeading == null) return limit;
+    for (let ahead = 0; ahead <= 38; ahead += 2) {
+      const nextHeading = cursor.headingAt(ahead + 2);
+      if (nextHeading == null) break;
+      let dh = nextHeading - prevHeading;
+      while (dh > Math.PI) dh -= 2 * Math.PI;
+      while (dh < -Math.PI) dh += 2 * Math.PI;
+      const k = Math.abs(dh) * 0.5;
+      if (k > 1e-4) {
+        const vCurve = Math.max(2.2, Math.sqrt(D.maxLatAccel / k));
+        const vAllowed = Math.sqrt(vCurve * vCurve + 4.4 * ahead);
+        if (vAllowed < limit) limit = vAllowed;
+      }
+      prevHeading = nextHeading;
+    }
+    return limit;
+  }
   for (let ahead = 0; ahead <= 38; ahead += 2) {
     const a = cursor.poseAt(ahead);
     const b = cursor.poseAt(ahead + 2);

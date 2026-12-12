@@ -37,23 +37,21 @@ export function orientedBoxesOverlap(a, b) {
   if (Math.abs((a.y ?? 0) - (b.y ?? 0)) >= ((a.height ?? 2) + (b.height ?? 2)) * 0.5) return false;
   const dx = b.x - a.x;
   const dz = b.z - a.z;
-  const reach = a.halfLength + a.halfWidth + b.halfLength + b.halfWidth;
+  const aHL = a.halfLength;
+  const aHW = a.halfWidth;
+  const bHL = b.halfLength;
+  const bHW = b.halfWidth;
+  const reach = aHL + aHW + bHL + bHW;
   if (Math.abs(dx) > reach || Math.abs(dz) > reach) return false;
-  const axes = [
-    [Math.sin(a.heading), Math.cos(a.heading)],
-    [Math.cos(a.heading), -Math.sin(a.heading)],
-    [Math.sin(b.heading), Math.cos(b.heading)],
-    [Math.cos(b.heading), -Math.sin(b.heading)],
-  ];
-  const cornersRadius = (box, axis) => {
-    const f = [Math.sin(box.heading), Math.cos(box.heading)];
-    const r = [Math.cos(box.heading), -Math.sin(box.heading)];
-    return Math.abs(axis[0] * f[0] + axis[1] * f[1]) * box.halfLength
-      + Math.abs(axis[0] * r[0] + axis[1] * r[1]) * box.halfWidth;
-  };
-  for (const axis of axes) {
-    const centerDistance = Math.abs(dx * axis[0] + dz * axis[1]);
-    if (centerDistance > cornersRadius(a, axis) + cornersRadius(b, axis)) return false;
-  }
+  const sa = Math.sin(a.heading);
+  const ca = Math.cos(a.heading);
+  const sb = Math.sin(b.heading);
+  const cb = Math.cos(b.heading);
+  const absDotFF = Math.abs(sa * sb + ca * cb);
+  const absDotFR = Math.abs(sa * cb - ca * sb);
+  if (Math.abs(dx * sa + dz * ca) > aHL + absDotFF * bHL + absDotFR * bHW) return false;
+  if (Math.abs(dx * ca - dz * sa) > aHW + absDotFR * bHL + absDotFF * bHW) return false;
+  if (Math.abs(dx * sb + dz * cb) > bHL + absDotFF * aHL + absDotFR * aHW) return false;
+  if (Math.abs(dx * cb - dz * sb) > bHW + absDotFR * aHL + absDotFF * aHW) return false;
   return true;
 }
