@@ -34,6 +34,8 @@ export function dividedSignalLinks(graph) {
     });
     if (oneWayCross(a) && oneWayCross(b)) {
       links.add(edge.id);
+    } else if (distance < 18 && edge.length < 10) {
+      links.add(edge.id);
     } else if (distance < 18) {
       const sideOfStreet = node => {
         const sides = new Set();
@@ -132,8 +134,52 @@ function spanPlazaEntrance(frame, edge, crossings, laneWidth) {
   }
 }
 
+// A skew crosswalk can intersect a corner of the bar even if its
+// centre passes the initial longitudinal setback test.
+export function barCrossesStripe(bar, stripe) {
+  if (Math.abs(bar[0][1] - stripe[0][1]) > 2) return false;
+  return [bar, stripe].every(rect => [0, 1].every(i => {
+    const a = rect[i], b = rect[i + 1];
+    const project = p => (p[0] - a[0]) * (b[2] - a[2]) - (p[2] - a[2]) * (b[0] - a[0]);
+    const u = bar.map(project), v = stripe.map(project);
+    return Math.min(...u) < Math.max(...v) && Math.min(...v) < Math.max(...u);
+  }));
+}
+
 export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal = dividedSignalLinks(graph)) {
+  const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
   const edges = new Map(graph.edges.map(edge => [edge.id, edge]));
+  const isInteriorPlazaShortApproach = (lanes, node, end) => {
+    const minLen = Math.min(...lanes.map(l => l.length));
+    if (minLen < 5.5) return true;
+    if (minLen >= 30 || !node.signal) return false;
+    const edge = lanes[0];
+    const fromNode = nodesById.get(edge.from);
+    if (!fromNode) return false;
+    if (minLen < 18 && edge.oneway && edge.highway === "residential" && (fromNode.incoming?.length ?? 0) >= 1 && (fromNode.outgoing?.length ?? 0) >= 1) return true;
+    const nodeDist = Math.hypot(node.point[0] - fromNode.point[0], node.point[1] - fromNode.point[1]);
+    if (nodeDist >= 30) return false;
+    const hasUpstreamSameRoad = (fromNode.incoming ?? []).some(id => {
+      const up = edges.get(id);
+      if (!up || up.from === edge.to) return false;
+      return up.wayId === edge.wayId || (edge.name && up.name === edge.name);
+    });
+    if (!hasUpstreamSameRoad) return false;
+    // Check if a crosswalk sits near or upstream of the `from` node (plaza boundary)
+    // meaning this short segment lies entirely inside the crosswalk-bounded intersection.
+    return (crossings ?? []).some(({ stripes }) => {
+      if (!stripes?.length) return false;
+      const [sa, sb] = stripes[0];
+      const dx = sb[0] - sa[0], dz = sb[2] - sa[2];
+      if (Math.abs(dx * end.tx + dz * end.tz) < 0.7 * Math.hypot(dx, dz)) return false;
+      return stripes.some(stripe => stripe.some(([px, py, pz]) => {
+        if (Math.abs(py - end.y) > 2) return false;
+        const dFrom = Math.hypot(px - fromNode.point[0], pz - fromNode.point[1]);
+        const dNode = Math.hypot(px - node.point[0], pz - node.point[1]);
+        return dFrom < 18 && dNode > 8;
+      }));
+    });
+  };
   const result = [];
   for (const node of graph.nodes) {
     const roads = new Map();
@@ -150,6 +196,7 @@ export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal =
       lanes.sort((a, b) => a.lane - b.lane);
       const edge = lanes[Math.floor(lanes.length / 2)], end = approachPose(edge.points, 0);
       if (!end) continue;
+      if (node.signal && isInteriorPlazaShortApproach(lanes, node, end)) continue;
       const nodeDistance = (node.point[0] - end.x) * end.tx + (node.point[1] - end.z) * end.tz;
       const signSetback = node.signal ? 0 : edge.length - edge.junctionStopDistance;
       let crossSetback = 0;
@@ -180,13 +227,22 @@ export function buildRoadStopLines(graph, crossings, laneWidth = 3.2, internal =
       while (setback < limit && conflicts.some(other => laneDistance(approachPose(edge.points, setback), other) < 3.55)) {
         setback = Math.min(limit, setback + 0.25);
       }
-      const frame = stopFrame(lanes, setback, laneWidth);
-      spanPlazaEntrance(frame, edge, crossings, laneWidth);
-      const quad = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([side, along]) => [
-        +(frame.x - side * frame.halfWidth * frame.tz + along * 0.225 * frame.tx).toFixed(3),
-        +frame.y.toFixed(3),
-        +(frame.z + side * frame.halfWidth * frame.tx + along * 0.225 * frame.tz).toFixed(3),
-      ]);
+      const barAt = distance => {
+        const frame = stopFrame(lanes, distance, laneWidth);
+        spanPlazaEntrance(frame, edge, crossings, laneWidth);
+        return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([side, along]) => [
+          +(frame.x - side * frame.halfWidth * frame.tz + along * 0.225 * frame.tx).toFixed(3),
+          +frame.y.toFixed(3),
+          +(frame.z + side * frame.halfWidth * frame.tx + along * 0.225 * frame.tz).toFixed(3),
+        ]);
+      };
+      let quad = barAt(setback);
+      const nearby = crossings.flatMap(cw => cw.stripes ?? []).filter(stripe =>
+        Math.abs(stripe[0][0] - quad[0][0]) < 25 && Math.abs(stripe[0][2] - quad[0][2]) < 25);
+      while (setback < limit && nearby.some(stripe => barCrossesStripe(quad, stripe))) {
+        setback = Math.min(limit, setback + 0.25);
+        quad = barAt(setback);
+      }
       result.push({ id: `stop-${lanes[0].id}`, kind: node.signal ? "graph" : "stop",
         ...(node.signal ? { signalNode: node.id } : { junctionNode: node.id }),
         ...(node.signal && setback > ordinarySetback + 1 ? { earlyEntry: true } : {}),

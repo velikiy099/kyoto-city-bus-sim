@@ -439,6 +439,13 @@ function autoStopTarget() {
 }
 
 function autoDockLateralAt(s, stop) {
+  // The next stop advances as soon as the doors close. Keep the previous
+  // berth in the steering preview while the tail is still leaving it.
+  const previous = route.stops[state.nextStopIndex - 1];
+  if (previous?.dockLateral && s < previous.s - DOOR_OFFSET + 24 && !laneGuideAt(s)) {
+    const departure = (s - previous.s + DOOR_OFFSET) / 24;
+    return previous.dockLateral * (1 - smoothstep01(departure));
+  }
   if (!stop?.dockLateral || state.waitingDepart) return 0;
   const target = stop.s - DOOR_OFFSET;
   const approach = 60;

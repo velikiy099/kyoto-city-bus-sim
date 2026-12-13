@@ -111,9 +111,9 @@ const carFirst = skewPriority(10385, 12);
 assert.equal(carFirst.carStop, undefined);
 assert.ok(carFirst.busStop >= 10385 && carFirst.busStop < 10397);
 for (const [name, edgeId] of [
-  ["四条大宮", "way-296684661-3-f-lane-0"],
-  ["五条大宮", "way-531155907-0-f-lane-0"],
-  ["大宮七条", "way-296206310-9-f-lane-0"],
+  ["四条大宮", "way-296684661-4-f-lane-0"],
+  ["五条大宮", "way-531155907-1-f-lane-0"],
+  ["大宮七条", "way-296206310-11-f-lane-0"],
 ]) {
   const signal = network.signals.find(signal => signal.name === name);
   const stripe = lines.find(line => line.id === signal.stopLineId);
@@ -125,7 +125,21 @@ for (const [name, edgeId] of [
   const [x, z] = path.getPoint(signal.stopLineS);
   assert.ok(onStripe(stripe, { x, z }), `${name} bus arc position must touch the same paint`);
   const vehicleLength = 4.5;
-  const cursor = new RouteCursor(runtime, item, distance - vehicleLength / 2 - 40);
+  const startDist = distance - vehicleLength / 2 - 40;
+  let cursor;
+  if (startDist >= 0) {
+    cursor = new RouteCursor(runtime, item, startDist);
+  } else {
+    const prevEdge = [...runtime.edgeById.values()].find(
+      (e) => e.wayId === item.edge.wayId && e.direction === item.edge.direction && e.lane === 0
+        && (runtime.connectorsByEdge.get(e.id) ?? []).some((c) => c.to === edgeId),
+    );
+    const prevPath = prevEdge && runtime.paths.get(prevEdge.id);
+    const conn = prevEdge && (runtime.connectorsByEdge.get(prevEdge.id) ?? []).find((c) => c.to === edgeId);
+    const connLen = conn ? (runtime.paths.get(conn.id)?.length ?? 0) : 0;
+    cursor = new RouteCursor(runtime, prevPath, Math.max(0, prevPath.length + connLen + startDist), [prevEdge.id, edgeId], 0, true);
+    cursor.ensureHorizon(80);
+  }
   let speed = 8;
   for (let step = 0; step < 2400; step++) {
     const gap = npcRedStopGap(cursor, vehicleLength, red, step / 60);
@@ -135,8 +149,8 @@ for (const [name, edgeId] of [
   assert.equal(speed, 0);
   assert.ok(Math.abs(npcRedStopGap(cursor, vehicleLength, red, 40) - SIGNAL_STOP_GAP) < 0.3);
   assert.equal(npcRedStopGap(cursor, vehicleLength, green, 40), Infinity);
-  cursor.distance = distance - vehicleLength / 2 + 0.01;
-  assert.equal(npcRedStopGap(cursor, vehicleLength, red, 40), Infinity, `passed stripe at ${name}`);
+  const pastCursor = new RouteCursor(runtime, item, distance - vehicleLength / 2 + 0.01);
+  assert.equal(npcRedStopGap(pastCursor, vehicleLength, red, 40), Infinity, `passed stripe at ${name}`);
 }
 const median = runtime.paths.get("way-531155903-0-f-lane-0");
 assert.equal(median.signalStops, undefined, "no second red-light stop in the Gojō-Ōmiya median");

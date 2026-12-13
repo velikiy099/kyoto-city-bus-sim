@@ -1,3 +1,4 @@
+import { junctionPaint } from "../traffic/roadLaneMarkings.js";
 import { centerMarkingGaps, junctionMarkingGaps, roadEdgeMarking, roadMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../../route/roadMarkings.js";
 import * as THREE from "three";
 import { RIVER_TERRAIN_DIP_DEPTH, buildRiverDips, distToPolyline, riverDipDepthAt } from "../riverGeometry.js";
@@ -979,6 +980,29 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
       result.push(islandMesh);
     }
   }
+  if (details.pavementArrows?.length) {
+    const arrowPositions = [];
+    const arrowIndices = [];
+    for (const arrow of details.pavementArrows) {
+      for (const poly of arrow.polygons ?? []) {
+        if (!poly || poly.length < 3) continue;
+        const base = arrowPositions.length / 3;
+        for (const [x, y, z] of poly) arrowPositions.push(x, y + 0.058, z);
+        for (let k = 1; k + 1 < poly.length; k++) {
+          arrowIndices.push(base, base + k, base + k + 1);
+        }
+      }
+    }
+    if (arrowIndices.length) {
+      const arrowGeo = new THREE.BufferGeometry();
+      arrowGeo.setAttribute("position", new THREE.Float32BufferAttribute(arrowPositions, 3));
+      arrowGeo.setIndex(arrowIndices);
+      arrowGeo.computeVertexNormals();
+      const arrowMesh = new THREE.Mesh(arrowGeo, white);
+      arrowMesh.name = "osm-pavement-arrows";
+      result.push(arrowMesh);
+    }
+  }
   if (details.junctionGuideLines?.length) {
     const guidePositions = [];
     const guideIndices = [];
@@ -1137,7 +1161,7 @@ function compiledRoadDetailMeshes(network, terrainHeightAtWorld, routePath = nul
   }
 
   const junctions = new Map((details.junctionMarkings ?? []).map(junction => [junction.node, junction]));
-  const through = [...junctions.values()].flatMap(junction => junction.markings);
+  const through = junctionPaint(junctions.values(), worldLaneMarkings);
   for (const [kind, dividers] of [
     ["lane", [...(details.graphLaneDividers ?? []), ...through.filter(line => line.kind === "lane")]],
     ["center", through.filter(line => line.kind === "center")],

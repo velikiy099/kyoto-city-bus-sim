@@ -27,7 +27,7 @@
       },
       {
         "id": "kujo-dori-east-wide",
-        "match": { "name": "九条通り", "minAvgX": 100, "minAvgW": 2.3 },
+        "match": { "name": "九条通り", "minAvgX": 645, "minAvgW": 2.3 },
         "style": {
           "curbH": 0.18,
           "grassTop": true,
@@ -40,7 +40,7 @@
       },
       {
         "id": "kujo-dori-east-narrow",
-        "match": { "name": "九条通り", "minAvgX": 100 },
+        "match": { "name": "九条通り", "minAvgX": 645 },
         "style": {
           "curbH": 0.18,
           "grassTop": true,
@@ -127,6 +127,32 @@
             "centerTile": { "model": "MedianGuardrailSilver", "inset": 3.0, "scaleX": 1.0, "scaleY": 1.0 },
             "lights": { "model": "MedianLightSilverDual", "spacing": 36.0, "inset": 6.0 },
             "highwayNoses": { "delineatorModel": "MedianDelineatorOrange", "signModel": "MedianSignKeepLeft", "delineatorInset": 0.7, "signInset": 2.0, "minLenBoth": 5.0 }
+          }
+        }
+      },
+      {
+        "id": "kyoto-minami-ic-side-road",
+        "match": { "name": "京都南IC側道" },
+        "style": {
+          "curbH": 0.18,
+          "grassTop": true,
+          "furnishing": {
+            "shrubLine": { "model": "Shrub", "spacing": 8.0, "inset": 4.0, "minLen": 10.0, "scale": 0.65 },
+            "trees": { "spacing": 20.0, "inset": 8.0, "minScale": 0.78, "maxScale": 0.92, "minWidth": 2.0 },
+            "lights": { "model": "MedianLightSilverDual", "spacing": 34.0, "inset": 6.0 },
+            "tipDelineators": { "model": "MedianDelineatorOrange", "inset": 0.7 },
+            "noseBollards": { "model": "MedianNoseZebra", "inset": 1.6, "minLen": 5.0 }
+          }
+        }
+      },
+      {
+        "id": "koeda-bridge-median",
+        "match": { "name": "小枝橋" },
+        "style": {
+          "curbH": 0.12,
+          "grassTop": false,
+          "furnishing": {
+            "delineatorLine": { "model": "MedianDelineatorOrange", "spacing": 4.0, "inset": 1.5 }
           }
         }
       }

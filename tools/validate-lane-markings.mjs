@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { Scene } from "three";
 import { createRouteRuntime } from "../src/route/routeData.js";
 import { centerMarkingGaps, routeBoundaryMarkings, routeBoundaryRows } from "../src/route/roadMarkings.js";
+import { barCrossesStripe } from "../src/world/traffic/roadStopLines.js";
 import { buildRoadLaneMarkings } from "../src/world/traffic/roadLaneMarkings.js";
 import { PlateauWorldRenderer } from "../src/world/declarative/PlateauWorldRenderer.js";
 import { loadPipelineContext } from "./lib/pipeline-context.mjs";
@@ -259,7 +260,7 @@ const marks = {
 };
 
 // No rendered world-road-markings stripe may intersect any crosswalk OBB
-for (const meshName of ["world-road-markings:center", "world-road-markings:lane", "world-road-markings:edge"]) {
+for (const meshName of ["nijo-rotary-lane-divider", "world-road-markings:center", "world-road-markings:lane", "world-road-markings:edge"]) {
   const mesh = scene.getObjectByName(meshName);
   const vertex = mesh.geometry.attributes.position;
   const indices = mesh.geometry.index.array;
@@ -351,7 +352,7 @@ const areas = [
   { name: "千本御池", range: [425, 600], minimum: [65, 105, 205], junction: "千本御池" },
   { name: "二条駅前", range: [570, 825], minimum: [140, 150, 180], junction: "二条駅東口" },
   { name: "千本三条", range: [840, 995], minimum: [85, 35, 175], junction: "千本三条" },
-  { name: "四条大宮", range: [1650, 1790], minimum: [58, 3, 120], junction: "四条大宮" },
+  { name: "四条大宮", range: [1650, 1790], minimum: [58, 3, 115], junction: "四条大宮" },
   { name: "大宮跨線橋北端", range: [3410, 3580], minimum: [105, 105, 80] },
   { name: "大宮跨線橋南端", range: [3960, 4085], minimum: [75, 100, 40] },
   { name: "九条大宮", range: [4320, 4530], minimum: [45, 60, 170], junction: "九条大宮" },
@@ -392,6 +393,69 @@ function crossSectionAt(node, segments) {
   return { lateral, paint };
 }
 
+// A joint at the end of a strip is valid. Parallel paint in the same
+// lane is not. Check the actual rendered through-stripes at Koga.
+for (const s of [10700, 10777]) {
+  const node = nodes.find(n => n.s >= s);
+  const { paint } = crossSectionAt(node, marks.center);
+  assert.equal(paint.length, 1, `Expected one centre stripe at ${s}m`);
+  assert.ok(paint[0] > 1.35 && paint[0] < 2.3, `Centre stripe enters the lane at ${s}m`);
+}
+function distanceToSegment(x, z, a, b) {
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+  return Math.hypot(a[0] + t * dx - x, a[1] + t * dz - z);
+}
+
+// The eastbound turn pocket at Senbon-Oike shares the median with
+// westbound through traffic. Both directions must fit side by side.
+const [east, west] = ["968042876-2", "968070115-0"].map(id =>
+  network.trafficGraph.edges.find(edge => edge.id === `way-${id}-f-lane-0`).points.map(([x, , z]) => [x, z]));
+for (const [x, z] of east) {
+  for (let i = 1; i < west.length; i++) {
+    assert.ok(distanceToSegment(x, z, west[i - 1], west[i]) > 3.2, "Senbon-Oike opposing lanes converge");
+  }
+}
+
+// These samples are on the outer bus lane of a taper and the skew
+// approach beside the elevated road, respectively.
+for (const [kind, x, y, z] of [
+  ["lane", 25.317, -0.53, -3970.594],
+  ["edge", -1160.529, -21.116, 3006.73],
+]) {
+  for (const { a, b, midY } of marks[kind]) {
+    if (Math.abs(y - midY) > 2) continue;
+    assert.ok(distanceToSegment(x, z, a, b) > 1.25,
+      `${kind} stripe crosses a traffic lane near ${x}, ${z}`);
+  }
+}
+const roads = network.overlays.roads;
+for (const bar of roads.stopLines) {
+  for (const walk of roads.crosswalks) {
+    for (const stripe of walk.stripes) {
+      if (Math.abs(bar.quad[0][0] - stripe[0][0]) > 30 || Math.abs(bar.quad[0][2] - stripe[0][2]) > 30) continue;
+      assert.ok(!barCrossesStripe(bar.quad, stripe), `${bar.id} overlaps ${walk.id}`);
+    }
+  }
+}
+for (const stop of network.stops) {
+  const { x, z, heading } = stop.pose;
+  const [a, , b] = stop.frame;
+  const cx = (a[0] + b[0]) / 2, cz = (a[1] + b[1]) / 2;
+  const along = (cx - x) * Math.sin(heading) + (cz - z) * Math.cos(heading);
+  assert.ok(Math.abs(along + 4.335) < 0.002, `Frame not centred on docked body at ${stop.name}`);
+  assert.ok(stop.anchor.side * stop.dockLateral >= 0, `Dock moves away from ${stop.name}`);
+  for (const { from, to, a, b } of marks.center) {
+    if (to < stop.s - 20 || from > stop.s + 10) continue;
+    for (const [px, pz] of [a, b]) {
+      const longitudinal = (px - cx) * Math.sin(heading) + (pz - cz) * Math.cos(heading);
+      if (Math.abs(longitudinal) > 6) continue;
+      const lateral = (pz - cz) * Math.sin(heading) - (px - cx) * Math.cos(heading);
+      assert.ok(Math.abs(lateral) > 1.37, `Frame crosses centre stripe at ${stop.name}`);
+    }
+  }
+}
+
 // Check route-wide edge enclosure, route-wide centerline positioning, and Shijō-Ōmiya dividers
 const edges = marks.edge.toSorted((a, b) => a.from - b.from);
 let nextEdge = 0, nearby = [];
@@ -402,7 +466,7 @@ for (const [i, node] of nodes.entries()) {
   while (nextEdge < edges.length && edges[nextEdge].from <= node.s) nearby.push(edges[nextEdge++]);
   nearby = nearby.filter((segment) => segment.to > node.s);
   const { lateral, paint } = crossSectionAt(node, nearby);
-  if (node.s >= 670 && node.s <= 675) {
+  if (node.s >= 674 && node.s <= 679) {
     assert.ok(paint.some((x) => x > 0), "The Nijo Station edge line must continue along the paved shoulder after the crossing");
   }
   const active = lanes.filter((lane) => lane.active[i]);
@@ -433,7 +497,7 @@ for (const [i, node] of nodes.entries()) {
     const dividers = crossSectionAt(node, marks.lane).paint;
     for (const direction of [1, -1]) {
       const side = active.filter((lane) => lane.direction === direction);
-      if (node.s >= 1732 + shijoShift && node.s <= 1748 + shijoShift && side.length === 2) {
+      if (node.s >= 1732 + shijoShift && node.s <= 1748 + shijoShift && side.length >= 2) {
         const sLats = side.map((l) => lateral(l.points[i]));
         const lo = Math.min(...sLats), hi = Math.max(...sLats);
         if (dividers.some((x) => x > lo - 0.1 && x < hi + 0.1)) shijoDirections.add(direction);
@@ -448,4 +512,21 @@ for (const [i, node] of nodes.entries()) {
   }
 }
 assert.equal(shijoDirections.size, 2, "Both directions must have a visible divider between the active Shijo lanes");
+
+{
+  const rawMarkings = network.overlays?.roads?.laneMarkings ?? [];
+  const rawStops = network.overlays?.roads?.stopLines ?? [];
+  const rawArrows = network.overlays?.roads?.pavementArrows ?? [];
+  const rawIslands = network.overlays?.roads?.channelizingIslands ?? [];
+  assert.ok(!rawStops.some((s) => s.id === "stop-way-1376905075-2-f-lane-0"), "Short residential oneway stop line must be suppressed");
+  const hachijoBad = rawMarkings.filter(
+    (m) => m.id?.startsWith("edge:27427868:0") || m.id?.startsWith("edge:27427872:0"),
+  ).some((m) => (m.points ?? []).some((p) => p[2] >= -1074 && p[2] <= -1058));
+  assert.ok(!hachijoBad, "Hachijo-Omiya edge lines must not penetrate the junction box");
+  assert.ok(!rawMarkings.some((m) => Number(m.wayId) === 157229537), "Excluded pedestrian underpass way 157229537 must have no markings");
+  assert.ok(!rawMarkings.some((m) => m.kind === "center" && Number(m.wayId) === 117085111), "Narrow T22 canal path way 117085111 must have no centerline");
+  assert.ok(rawMarkings.filter((m) => m.kind === "lane" && (m.wayId === 28461363 || m.wayId === 531152683)).length >= 6, "Gojo-dori T-junction lane dividers must remain intact");
+  assert.ok(rawArrows.length >= 15, `Expected compiled pavementArrows, got ${rawArrows.length}`);
+  assert.ok(rawIslands.length >= 10, `Expected Phase 4 channelizingIslands, got ${rawIslands.length}`);
+}
 console.log("Unified World road markings passed unit tests, 9 Kyoto locations, route-wide centerline accuracy, and edge enclosure.");

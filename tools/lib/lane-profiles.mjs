@@ -112,7 +112,11 @@ function directionSlotWidths(baseCount, transitions, direction, offsetM, laneWid
       }
     } else if (tr.kind === "add") {
       const w = laneWidth * p;
-      if (side === "outer") slots.unshift(w);
+      const zeroIdx = side === "outer"
+        ? slots.findIndex((sw) => sw <= 1e-4)
+        : slots.findLastIndex((sw) => sw <= 1e-4);
+      if (zeroIdx >= 0) slots[zeroIdx] = w;
+      else if (side === "outer") slots.unshift(w);
       else slots.push(w);
     }
   }
@@ -125,6 +129,35 @@ export function profileMaxLanes(profile) {
   const addF = (profile.transitions ?? []).filter((t) => Number(t.direction) === 1 && t.kind === "add").length;
   const addB = (profile.transitions ?? []).filter((t) => Number(t.direction) === -1 && t.kind === "add").length;
   return { forward: baseF + addF, backward: baseB + addB };
+}
+
+export function profileLaneRange(profile) {
+  const baseF = Number(profile.baseLanes?.forward) || 1;
+  const baseB = Number(profile.baseLanes?.backward) || 0;
+  const oneWay = Boolean(profile.oneWay) || baseB === 0;
+  const probe = new Set([0, 1e6]);
+  for (const tr of profile.transitions ?? []) {
+    const f = Number(tr.fromOffsetM);
+    const t = Number(tr.toOffsetM);
+    if (Number.isFinite(f)) probe.add(Math.max(0, f - 1));
+    if (Number.isFinite(t)) probe.add(t + 1);
+    if (Number.isFinite(f) && Number.isFinite(t)) probe.add((f + t) * 0.5);
+  }
+  let minF = Infinity, maxF = 0, minB = Infinity, maxB = 0;
+  for (const off of probe) {
+    const ev = evaluateLaneProfile(profile, off);
+    minF = Math.min(minF, ev.activeCountF);
+    maxF = Math.max(maxF, ev.activeCountF);
+    minB = Math.min(minB, ev.activeCountB);
+    maxB = Math.max(maxB, ev.activeCountB);
+  }
+  return {
+    oneWay,
+    minF: Math.max(1, minF),
+    maxF: Math.max(1, maxF),
+    minB: oneWay ? 0 : Math.max(1, minB),
+    maxB: oneWay ? 0 : Math.max(1, maxB),
+  };
 }
 
 function profileMaxWidth(profile, laneWidth) {
@@ -173,9 +206,13 @@ export function evaluateLaneProfile(profile, offsetM, availableWidth = null) {
   const effTotal = nominalTotal * scale;
   const effActiveMin = activeMinWidth * scale;
 
+  const lateralShift = (Number(profile.lateralShift) || 0) * scale;
+  const halfLeft = effTotal * 0.5 - lateralShift;
+  const halfRight = effTotal * 0.5 + lateralShift;
+
   const centersF = [];
   const activeF = [];
-  let cursorF = -effTotal * 0.5;
+  let cursorF = -halfLeft;
   for (const w of widthsF) {
     centersF.push(cursorF + w * 0.5);
     activeF.push(w >= effActiveMin);
@@ -185,7 +222,7 @@ export function evaluateLaneProfile(profile, offsetM, availableWidth = null) {
 
   const centersB = [];
   const activeB = [];
-  let cursorB = effTotal * 0.5;
+  let cursorB = halfRight;
   for (const w of widthsB) {
     centersB.push(cursorB - w * 0.5);
     activeB.push(w >= effActiveMin);
@@ -198,8 +235,8 @@ export function evaluateLaneProfile(profile, offsetM, availableWidth = null) {
 
   return {
     totalWidth: effTotal,
-    halfWidthLeft: effTotal * 0.5,
-    halfWidthRight: effTotal * 0.5,
+    halfWidthLeft: halfLeft,
+    halfWidthRight: halfRight,
     widthsF,
     widthsB,
     centersF,
@@ -267,23 +304,25 @@ export function buildLaneProfileZebraIslands(profiles = [], osmRoadsById, surfac
     if (!way?.points?.length || way.points.length < 2) continue;
     const cum = wayCumDistances(way.points);
     const total = cum.at(-1);
+    const inZebraRange = (s) => !profile.zebraRanges?.length
+      || profile.zebraRanges.some(([lo, hi]) => s >= Number(lo) && s <= Number(hi));
     const samples = [];
     for (let d = 0; ; d += 2) {
       const s = Math.min(d, total);
       const ev = evaluateLaneProfile(profile, s);
-      samples.push({ s, ev });
+      samples.push({ s, ev, gapActive: ev.centerGap >= GAP_THRESHOLD && inZebraRange(s) });
       if (s >= total) break;
     }
 
     let i = 0;
     let partIdx = 0;
     while (i < samples.length) {
-      if (samples[i].ev.centerGap < GAP_THRESHOLD) {
+      if (!samples[i].gapActive) {
         i++;
         continue;
       }
       let j = i;
-      while (j + 1 < samples.length && samples[j + 1].ev.centerGap >= GAP_THRESHOLD) j++;
+      while (j + 1 < samples.length && samples[j + 1].gapActive) j++;
       if (j - i >= 2) {
         const leftPts = [];
         const rightPts = [];

@@ -214,7 +214,7 @@ const height = viewBounds.maxZ - viewBounds.minZ;
 const selectedIds = new Set(network.selectedSurfaceIds ?? []);
 const layers = {
   terrain: [], water: [], osmRoads: [], vegetation: [], roads: [], sidewalks: [],
-  footbridges: [], crosswalks: [], channelizingIslands: [], junctionGuideLines: [],
+  footbridges: [], crosswalks: [], channelizingIslands: [], pavementArrows: [], junctionGuideLines: [],
   buildings: [], custom: [],
   structures: [], patches: [], graph: [], bounds: [], lanes: [], grades: [], labels: [],
 };
@@ -404,6 +404,14 @@ for (const island of network.overlays?.roads?.channelizingIslands ?? []) {
     if (stripe.length < 3) continue;
     const points = stripe.map(([x, , z]) => [x, z]);
     if (overlaps(boundsOfXZ(points), viewBounds)) layers.channelizingIslands.push(polygonSvg(points, 'fill="#fffdf1" stroke="#b9b8af" stroke-width="0.06"'));
+  }
+}
+
+for (const arrow of network.overlays?.roads?.pavementArrows ?? []) {
+  for (const poly of arrow.polygons ?? []) {
+    if (poly.length < 3) continue;
+    const points = poly.map(([x, , z]) => [x, z]);
+    if (overlaps(boundsOfXZ(points), viewBounds)) layers.pavementArrows.push(polygonSvg(points, 'fill="#fffdf1" stroke="none"'));
   }
 }
 
@@ -606,6 +614,7 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${number(viewBound
 <g id="surface-patches">${layers.patches.join("\n")}</g>
 <g id="crosswalks">${layers.crosswalks.join("\n")}</g>
 <g id="channelizing-islands">${layers.channelizingIslands.join("\n")}</g>
+<g id="pavement-arrows">${layers.pavementArrows.join("\n")}</g>
 <g id="junction-guide-lines">${layers.junctionGuideLines.join("\n")}</g>
 <g id="npc-graph">${layers.graph.join("\n")}</g>
 <g id="drive-bounds">${layers.bounds.join("\n")}</g>

@@ -21,6 +21,8 @@ const network = JSON.parse(fs.readFileSync(resolveRoot(ctx.paths.drivingNetwork)
 const runtime = createGraphRuntime(network.trafficGraph);
 const path = new RoutePath(network.path);
 const B = CFG.bus;
+const koedaShift = (network.signals.find(s => s.name === "小枝橋南詰・千本通")?.s ?? 8512.051) - 8512.051;
+const hishiShift = (network.signals.find(s => s.name === "伏見向日線(菱妻神社前東)")?.s ?? 10406.419) - 10406.419;
 
 // At Karatomachi the stopped bus blocks one cross lane while leaving enough
 // room for the other lane's truck to pass alongside its nose.
@@ -73,7 +75,7 @@ function startNpc(from, to, distance, speed, kind = "car", onward = []) {
 // Approaching Senbon-Oike, an overtaking car steers inside the bend before
 // reaching the connector. Its graph centre clears the stationary bus while
 // its steered body clips the bus at cruising speed.
-const nijoApproach = "way-968042876-1-f-lane-1";
+const nijoApproach = "way-968042876-2-f-lane-1";
 for (const exit of ["way-1214953113-0-f-lane-0", "way-1214953113-0-f-lane-1"]) {
   const car = startNpc(nijoApproach, exit, 1, 9.75);
   const busS = 473.7, heading = 2.059;
@@ -96,10 +98,11 @@ const kujoEntry = runtime.connectorsByEdge.get(kujoApproach).find(move => move.t
 const kujoCar = startNpc(kujoEntry.id, kujoExit, 13.962, 5.862, "car", ["way-968070112-0-f-lane-0"]);
 kujoCar.outer.rotation.y = kujoCar.displayHeading = -0.139859;
 const kujoHeading = -0.63081, axleToCenter = B.length / 2 - B.rearOverhang;
+const kujoBusS = path.closestS([642.418, -512.892], 4425, 40).s;
 const kujoBus = {
   ...waitingBus, x: 642.418 + Math.sin(kujoHeading) * axleToCenter,
   z: -512.892 + Math.cos(kujoHeading) * axleToCenter, y: -12.946 + B.height / 2,
-  heading: kujoHeading, speed: 0.753, s: 4420.4, lat: 0.03,
+  heading: kujoHeading, speed: 0.753, s: kujoBusS, lat: 0.03,
 };
 const sideGap = playerBusObstacle(kujoCar, kujoBus, kujoCar.v, path);
 assert.ok(sideGap && sideGap.gap > 5 && sideGap.gap <= 10, "The rear car should start yielding before it draws level");
@@ -118,7 +121,7 @@ assert.equal(alongsideCar.cursor.current.id, turningExit, "The car must turn out
 for (const startDistance of [2, 10, 22, 32, 46, 48, 50]) {
   const car = startNpc(from, to, startDistance, 6);
   for (let frame = 0; frame < 20 / dt; frame++) {
-    const s = 10480 + speed * frame * dt;
+    const s = 10480 + hishiShift + speed * frame * dt;
     const [x, z] = path.getPoint(s), [tx, tz] = path.getTangent(s);
     const center = B.length / 2 - B.rearOverhang;
     const hit = traffic.update(dt, s, [x + tx * center, z + tz * center, -20 + B.height / 2],
@@ -134,7 +137,7 @@ const mergingCar = startNpc(from, to, 42, 4.45);
 for (let frame = 0; frame < 25 / dt; frame++) {
   const wait = frame * dt < 8;
   const speed = wait ? 0 : 6;
-  const s = 10527.5 + Math.max(0, frame * dt - 8) * speed;
+  const s = 10527.5 + hishiShift + Math.max(0, frame * dt - 8) * speed;
   const [x, z] = path.getPoint(s), [tx, tz] = path.getTangent(s);
   const center = B.length / 2 - B.rearOverhang;
   assert.equal(traffic.update(dt, s, [x + tx * center, z + tz * center, -20 + B.height / 2],
@@ -149,7 +152,7 @@ const oncoming = "way-968070098-0-r-lane-0", sideStreet = "way-26580883-4-f-lane
 const turnEntry = runtime.paths.get(oncoming).length;
 for (const startedTurn of [false, true]) {
   const car = startNpc(oncoming, sideStreet, startedTurn ? turnEntry + 2.2 : 54.1, startedTurn ? 1.75 : 6.07);
-  const s0 = 6781.964, speed = 7.525, heading = 0.014417;
+  const s0 = path.closestS([16.15553, 1093.32554], 6788, 50).s, speed = 7.525, heading = 0.014417;
   const fx = Math.sin(heading), fz = Math.cos(heading);
   const x = 16.15553, z = 1093.32554;
   let stopped = false;
@@ -170,7 +173,7 @@ const accessRoad = "way-126856950-0-r-lane-0", oncomingLane = "way-118264772-11-
 for (const approachSpeed of [3, 6, 9]) {
   const truck = startNpc(accessRoad, oncomingLane, 1, approachSpeed, "truck");
   for (let frame = 0; frame < 15 / dt; frame++) {
-    const hit = traffic.update(dt, 10464, [-1201.794, 3003.448, -18.772],
+    const hit = traffic.update(dt, 10464 + hishiShift, [-1201.794, 3003.448, -18.772],
       0, -1.49228, 0);
     assert.equal(hit, false, "A turning truck struck the parked bus");
   }
@@ -183,7 +186,7 @@ const sideRoad = "way-126857330-0-r-lane-0", exitLane = "way-118264772-8-r-lane-
 const turningCar = startNpc(sideRoad, exitLane, runtime.paths.get(sideRoad).length + 3.04, 0.02);
 turningCar.outer.rotation.y = turningCar.displayHeading = 0.16168;
 for (let frame = 0; frame < 12 / dt; frame++) {
-  const hit = traffic.update(dt, 10334.9, [-1074.0578, 3016.1825, -19.6], 0, -2.11495, 0);
+  const hit = traffic.update(dt, 10334.9 + hishiShift, [-1074.0578, 3016.1825, -19.6], 0, -2.11495, 0);
   assert.equal(hit, false, "A turning car clipped the nose of the stationary bus");
 }
 assert.ok(turningCar.cursor.current.id !== exitLane || turningCar.cursor.distance >= 5,
@@ -197,7 +200,7 @@ const jonanApproach = "way-1061759795-0-f-lane-0", jonanExit = "way-1061759794-0
 for (const speed of [4.24, 7]) {
   const truck = startNpc(jonanApproach, jonanExit, 103.111, speed, "truck");
   for (let frame = 0; frame < 10 / dt; frame++) {
-    const hit = traffic.update(dt, 8247.245, [-98.0795, 2501.7328, -17.1854], 0, -5.99004, 0.013);
+    const hit = traffic.update(dt, 8247.245 + koedaShift, [-98.0795, 2501.7328, -17.1854], 0, -5.99004, 0.013);
     assert.equal(hit, false, "The oncoming truck must leave room beside the stopped bus");
     if (truck.cursor.current.id === jonanExit && truck.cursor.distance > 26) break;
   }
@@ -304,8 +307,6 @@ const { autoDriveInput, limitSignalApproach, limitTrafficApproach } = await impo
 delete globalThis.window;
 const world = createRouteRuntime({}, network);
 const curvePath = world.route.path;
-const koedaShift = (network.signals.find(s => s.name === "小枝橋南詰・千本通")?.s ?? 8512.051) - 8512.051;
-const hishiShift = (network.signals.find(s => s.name === "伏見向日線(菱妻神社前東)")?.s ?? 10406.419) - 10406.419;
 // In the Jonangumichi turn lane a stopped car alongside the rear is a real
 // obstruction: the rear corner swings into it after two metres of travel.
 const turnS = 8508.368 + koedaShift, turnLat = 1.083;

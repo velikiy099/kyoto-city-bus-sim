@@ -2,7 +2,9 @@ import { CFG } from "../config.js";
 
 /** カーブで長い弦を追うと、交差点に入る前から中央分離帯を横切ってしまう。 */
 export function autoSteerTargetS(bus, path, s) {
-  const localCurvature = Math.max(Math.abs(path.curvatureAt(s)), Math.abs(path.curvatureAt(s + 8)));
+  // Stay on the shorter preview until the rear axle has cleared the bend.
+  const localCurvature = Math.max(Math.abs(path.curvatureAt(Math.max(0, s - CFG.bus.wheelbase))),
+    Math.abs(path.curvatureAt(s)), Math.abs(path.curvatureAt(s + 8)));
   const speedLookahead = Math.max(localCurvature > 0.08 ? 4.2 : 6, Math.min(30, 3.2 + bus.v * 1.8));
   const curvature = Math.max(localCurvature, Math.abs(path.curvatureAt(s + speedLookahead, 4)));
   // 弧と弦のずれ ≈ 曲率 × 弦長² / 8。先読みを短くして内側への切り込みを抑える。

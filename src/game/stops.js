@@ -311,7 +311,9 @@ export function buildStops(scene, path, stops, options = {}) {
     const baseY = terminal
       ? terrainHeightAtWorld(poleX, poleZ)
       : (pose.y ?? elevationAt(stop.s));
-    const [framePx, framePz] = terminal && pose.x == null ? [terminal.x, terminal.z] : [px, pz];
+    const [framePx, framePz] = stop.frame?.length === 4
+      ? stop.frame[0].map((v, i) => (v + stop.frame[2][i]) / 2)
+      : [px, pz];
     const face = Math.atan2(-side * nx, -side * nz); // +Z_local が車道側を向く Y 回転
     const cosF = Math.cos(face),
       sinF = Math.sin(face);
