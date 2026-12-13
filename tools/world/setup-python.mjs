@@ -17,22 +17,16 @@ function hasCommand(command) {
   return spawnSync(probe, args, { encoding: "utf8" }).status === 0;
 }
 
-// Default: create the venv and install dependencies with uv (no pip inside the
-// venv). requirements.txt stays the single dependency definition so the pip
-// fallback path below installs from the exact same file.
+// The world-build Python environment is managed end to end by uv; pip is not
+// part of the toolchain. requirements.txt stays the dependency definition
+// consumed by `uv pip install -r`.
+if (!hasCommand("uv")) {
+  throw new Error("Required command is not available: uv (see https://docs.astral.sh/uv/)");
+}
 if (!fs.existsSync(python)) {
-  if (hasCommand("uv")) {
-    console.log("Creating .venv-world with uv...");
-    run("uv", ["venv", venv, "--python", PYTHON_VERSION]);
-  } else {
-    console.log("uv not found; falling back to python3 -m venv...");
-    run("python3", ["-m", "venv", venv]);
-  }
+  console.log("Creating .venv-world with uv...");
+  run("uv", ["venv", venv, "--python", PYTHON_VERSION]);
 }
 console.log("Installing world-build Python dependencies...");
-if (hasCommand("uv")) {
-  run("uv", ["pip", "install", "-p", python, "-r", requirements]);
-} else {
-  run(python, ["-m", "pip", "install", "--disable-pip-version-check", "-r", requirements]);
-}
+run("uv", ["pip", "install", "-p", python, "-r", requirements]);
 console.log(`Python environment ready: ${python}`);
